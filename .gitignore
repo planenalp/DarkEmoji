@@ -13,6 +13,9 @@ emoji-generate-tool/
 # 测试样本数据（体积大，页面不引用）
 test/
 
+# 本地 HTTPS 测试服务与证书（含私钥，绝不上传）
+dev/
+
 # === 系统/编辑器杂项 ===
 Thumbs.db
 .DS_Store
