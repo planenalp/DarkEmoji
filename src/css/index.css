@@ -264,7 +264,7 @@ body {
 /* } */
 #optionEmojiVersion, #optionDummyEmoji { /* EXTENDED selector */
     display: grid;
-    grid-template-columns: repeat(6, auto); /* 6 columns, auto width based on content */
+    grid-template-columns: repeat(5, 1fr); /* 5 columns (10 versions = 2 rows), equal width */
     gap: 0; /* No gap between grid cells */
     border: 1px solid var(--input-border);
     border-radius: 6px;
@@ -297,15 +297,15 @@ body {
     margin: 0;
 }
 
-/* Remove right border for the last button in each row (6th, 12th, etc.) */
-#optionEmojiVersion .mode-btn-menu:nth-child(6n),
-#optionDummyEmoji .mode-btn-menu:nth-child(6n) { /* EXTENDED selector */
+/* Remove right border for the last button in each row (5th, 10th) */
+#optionEmojiVersion .mode-btn-menu:nth-child(5n),
+#optionDummyEmoji .mode-btn-menu:nth-child(5n) { /* EXTENDED selector */
     border-right: none;
 }
 
-/* Remove bottom border for buttons in the last row (assuming exactly 12 buttons for now) */
-#optionEmojiVersion .mode-btn-menu:nth-child(n+7),
-#optionDummyEmoji .mode-btn-menu:nth-child(n+7) { /* EXTENDED selector */
+/* Remove bottom border for buttons in the last row (10 buttons = 2 rows of 5) */
+#optionEmojiVersion .mode-btn-menu:nth-child(n+6),
+#optionDummyEmoji .mode-btn-menu:nth-child(n+6) { /* EXTENDED selector */
     border-bottom: none;
 }
 
@@ -315,15 +315,15 @@ body {
     border-top-left-radius: 6px;
 }
 
-/* Apply top-right border radius to the 6th button (end of first row) */
-#optionEmojiVersion .mode-btn-menu:nth-child(6),
-#optionDummyEmoji .mode-btn-menu:nth-child(6) { /* EXTENDED selector */
+/* Apply top-right border radius to the 5th button (end of first row) */
+#optionEmojiVersion .mode-btn-menu:nth-child(5),
+#optionDummyEmoji .mode-btn-menu:nth-child(5) { /* EXTENDED selector */
     border-top-right-radius: 6px;
 }
 
-/* Apply bottom-left border radius to the 7th button (start of second row) */
-#optionEmojiVersion .mode-btn-menu:nth-child(7),
-#optionDummyEmoji .mode-btn-menu:nth-child(7) { /* EXTENDED selector */
+/* Apply bottom-left border radius to the 6th button (start of second row) */
+#optionEmojiVersion .mode-btn-menu:nth-child(6),
+#optionDummyEmoji .mode-btn-menu:nth-child(6) { /* EXTENDED selector */
     border-bottom-left-radius: 6px;
 }
 
@@ -1485,7 +1485,7 @@ input[type="text"]:focus {
         overflow-x: auto;
         /* Keep display: grid and grid-template-columns */
         display: grid; 
-        /* Keep grid-template-columns: repeat(6, auto); from base style */
+        /* Keep grid-template-columns: repeat(5, 1fr); from base style */
         /* Remove width: auto; to allow content to define scrollable width */
         /* width: auto; */ 
         /* Keep centering and margin */

@@ -68,8 +68,8 @@ let isEncryptMode = true;
 let isCopying = false; // Flag to prevent expansion during copy
 
 // ======== 预设：顶部三按钮 Standard / Max / Custom ========
-const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base2048', emoji: 'Emoji-v5.0' };
-const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-1024', encode: 'Base2048', emoji: 'Emoji-v5.0' };
+const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base2048', emoji: 'Emoji-v4.0' };
+const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-1024', encode: 'Base2048', emoji: 'Emoji-v4.0' };
 // Custom 首次点击时的初始值：AES + PBKDF2 100k + Base64 + Emoji v4.0；之后自动记住最近一次自定义选择
 const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-100k', argon2Mem: 'Argon2id-64', encode: 'Base64', emoji: 'Emoji-v4.0' };
 let activePreset = 'standard'; // 'standard' | 'max' | 'custom'
@@ -440,17 +440,6 @@ function setActiveOption(container, value) {
     });
 }
 
-// === Output Base 2048 ↔ Emoji Version v4.0 互斥 ===
-// v4.0 词库的 emoji 数量凑不够 Base2048 需要的 2048 个，两者不能同时生效：
-//  - 选中 2048 → v4.0 选项文字变黑；若当前正是 v4.0，则自动改选 v5.0
-//  - 选中 v4.0 → 2048 选项文字变黑；若当前正是 2048，则自动改选 1024
-//  - 选回其它选项 → 对方的文字颜色恢复
-// 注意：变黑只是视觉提示，选项仍然可点（点了就走上面的自动改选逻辑）。
-const BASE_2048 = 'Base2048';
-const BASE_1024 = 'Base1024';
-const EMOJI_V4 = 'Emoji-v4.0';
-const EMOJI_V5 = 'Emoji-v5.0';
-
 // 自适应单槽位：PBKDF2 显示「Iteration Count」，Argon2id 在同位置显示「Argon2id Memory」
 function syncKdfRowsVisibility() {
     const isArgon = currentKdf === 'Argon2id';
@@ -461,15 +450,8 @@ function syncKdfRowsVisibility() {
 }
 
 function syncOptionExclusionState() {
+    // v4.0 现有 2115 条（>2048），已可支撑 Base2048，不再需要版本/基数互斥
     syncKdfRowsVisibility();
-    if (optionBaseContainer) {
-        const b2048 = optionBaseContainer.querySelector(`[data-value="${BASE_2048}"]`);
-        if (b2048) b2048.classList.toggle('option-unavailable', currentEmoji === EMOJI_V4);
-    }
-    if (optionEmojiContainer) {
-        const v40 = optionEmojiContainer.querySelector(`[data-value="${EMOJI_V4}"]`);
-        if (v40) v40.classList.toggle('option-unavailable', currentEncode === BASE_2048);
-    }
 }
 
 // Helper function to set up option group behavior
@@ -527,23 +509,11 @@ setupOptionGroup(optionIterationsContainer, (value) => {
 
 setupOptionGroup(optionBaseContainer, (value) => {
     currentEncode = value;
-    // 互斥：选中 2048 时 v4.0 不可用；若当前正是 v4.0，自动改选 v5.0
-    if (value === BASE_2048 && currentEmoji === EMOJI_V4) {
-        currentEmoji = EMOJI_V5;
-        setActiveOption(optionEmojiContainer, currentEmoji);
-    }
-    syncOptionExclusionState();
     updateSubtitle();
 });
 
 setupOptionGroup(optionEmojiContainer, (value) => {
     currentEmoji = value;
-    // 互斥：选中 v4.0 时 2048 不可用；若当前正是 2048，自动改选 1024
-    if (value === EMOJI_V4 && currentEncode === BASE_2048) {
-        currentEncode = BASE_1024;
-        setActiveOption(optionBaseContainer, currentEncode);
-    }
-    syncOptionExclusionState();
     updateSubtitle();
 });
 
@@ -3864,7 +3834,7 @@ function getSelectedOptionValue(optionType) {
         case 'base':
             return currentEncode || 'Base64';
         case 'emojiVersion':
-            return currentEmoji || 'Emoji-v13.1';
+            return currentEmoji || 'Emoji-v4.0';
         default:
             console.warn(`Unsupported option type: ${optionType}`);
             return null;

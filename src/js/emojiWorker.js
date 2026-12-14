@@ -14,9 +14,18 @@ if (typeof self.argon2 === 'undefined') {
   }
 }
 
-// 用于存储预加载的表情符号库的全局变量
-let cachedEmojiLibraries = {};
-let currentEmojiLibrary = null;
+// 词表缓存：主线程每个词表只发送一次（registerEmojiLibrary），后续任务只带 libraryKey；
+// 兼容直接携带 emojiLibrary 的调用（例如回退到一次性 worker 的路径）。
+const __emojiLibraryCache = Object.create(null);
+function resolveEmojiLibrary(data) {
+  if (data && Array.isArray(data.emojiLibrary)) return data.emojiLibrary;
+  const key = data && data.libraryKey;
+  const lib = key ? __emojiLibraryCache[key] : null;
+  if (!lib) {
+    throw new Error('词表尚未注册到 worker' + (key ? '（libraryKey=' + key + '）' : '，且未携带 emojiLibrary'));
+  }
+  return lib;
+}
 
 // ChaCha20-Poly1305 的纯 JS 实现（@noble/ciphers 打包版）。
 // - http/https：worker 内用 importScripts 加载 src/js/chacha20-poly1305.js
@@ -1283,8 +1292,17 @@ self.onmessage = async function(e) {
 
   try {
 
+    // 注册词表（主线程每个版本只发一次完整词表）
+    if (data.task === 'registerEmojiLibrary') {
+      if (!data.libraryKey || !Array.isArray(data.emojiLibrary)) {
+        throw new Error('registerEmojiLibrary 缺少 libraryKey / emojiLibrary');
+      }
+      __emojiLibraryCache[data.libraryKey] = data.emojiLibrary;
+      self.postMessage({ success: true, type: 'result', task: 'registerEmojiLibrary' });
+    }
+
     // Handle PBKDF2 key derivation task
-    if (data.task === 'pbkdf2') {
+    else if (data.task === 'pbkdf2') {
       const { password, saltString, saltBytes, iterations } = data;
 
       self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 0 });
@@ -1379,11 +1397,11 @@ self.onmessage = async function(e) {
         key,
         algorithm,
         baseN,
-        emojiLibrary,
         realIndices,
         skipChars,
         bodyLength
       } = data;
+      const emojiLibrary = resolveEmojiLibrary(data);
 
       self.postMessage({ type: 'progress', task: 'decrypt', progress: 0 });
 
@@ -1427,7 +1445,7 @@ self.onmessage = async function(e) {
     // ---- 流式解密任务（大密文文件） ----
     else if (data.task === 'decryptStreamInit') {
       try {
-        streamDecodeSession = createEmojiStreamDecoder(data.realIndices, data.emojiLibrary, data.baseN, true, {
+        streamDecodeSession = createEmojiStreamDecoder(data.realIndices, resolveEmojiLibrary(data), data.baseN, true, {
           skipChars: data.skipChars || 0
         });
         streamDecodeSession.byteLimit = data.byteLimit;
@@ -1529,10 +1547,10 @@ self.onmessage = async function(e) {
       const {
         dataUint8ArrayBuffer,  // 原始二进制数据
         baseN,                 // 基数
-        emojiLibrary,          // 表情符号库
         emojiSeedRealIndices,  // BaseN使用的表情符号索引
         headerString           // 公开头字形（24 个）
       } = data;
+      const emojiLibrary = resolveEmojiLibrary(data);
 
       const bytes = new Uint8Array(dataUint8ArrayBuffer);
 

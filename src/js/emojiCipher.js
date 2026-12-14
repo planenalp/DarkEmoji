@@ -85,7 +85,8 @@ const ENVELOPE_HEADER_BYTES = 30;
 const ENVELOPE_HEADER_BASE = 1024;
 const ENVELOPE_HEADER_BITS_PER_CHAR = 10;
 const ENVELOPE_HEADER_CHARS = Math.ceil((ENVELOPE_HEADER_BYTES * 8) / ENVELOPE_HEADER_BITS_PER_CHAR); // 24
-const ENVELOPE_HEADER_ALPHABET_VERSION = 'Emoji-v4.0';
+// 公开头字母表已冻结为独立文件（build_emoji.py 首次从 v4.0 前 1024 个生成，之后不再变化）
+const ENVELOPE_HEADER_ALPHABET_KEY = 'header-alphabet';
 const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v3|no-password';
 
 const ENVELOPE_ALGORITHM_KEYS = Object.keys(optionAlgorithmSelectionMap);
@@ -107,17 +108,15 @@ const KDF_PARAMS = {
 };
 
 const ENVELOPE_VERSION_KEYS = [
-  'Emoji-v4.0', 'Emoji-v5.0', 'Emoji-v11.0', 'Emoji-v12.0', 'Emoji-v12.1',
-  'Emoji-v13.0', 'Emoji-v13.1', 'Emoji-v14.0', 'Emoji-v15.0', 'Emoji-v15.1',
-  'Emoji-v16.0', 'Emoji-v17.0', 'Emoji-v18.0', 'Emoji-v19.0', 'Emoji-v20.0',
-  'Emoji-v21.0', 'Emoji-v22.0', 'Emoji-v23.0', 'Emoji-v24.0'
+  'Emoji-v4.0', 'Emoji-v5.0', 'Emoji-v11.0', 'Emoji-v12.1', 'Emoji-v13.1',
+  'Emoji-v14.0', 'Emoji-v15.1', 'Emoji-v16.0', 'Emoji-v17.0', 'Emoji-v18.0'
 ];
 
 // ======== file:// 协议兼容层 ========
 // 当站点通过 file:// 直接打开（例如双击 index.html）时，浏览器因 origin 为 'null'
 // 会拦截 fetch()/XMLHttpRequest/new Worker('./xx.js')，但 <script src> 标签不受影响。
 // 因此提供等价加载通道（http/https 下仍走原有 fetch 路径，行为不变）：
-//   - Emoji 词表：assets/emoji/*.js 镜像文件，由 emoji-generate-tool/generate-file-protocol-fallback.py 生成
+//   - Emoji 词表：assets/emoji/*.js 镜像文件，由 emoji-generate-tool/build_emoji.py 生成
 //   - Worker 源码：src/js/worker-sources.js（同一生成器产出），经 Blob URL 创建 Worker
 
 // 主线程已加载的 emoji 词表缓存（避免重复 fetch/解析）
@@ -169,7 +168,7 @@ async function loadEmojiLibraryViaScriptTag(versionKey, jsonFilePath) {
   if (!Array.isArray(lib)) {
     throw new Error(
       `Emoji library for ${versionKey} not available via <script> loading (${jsFilePath}). ` +
-      `Missing generated mirror file? Run emoji-generate-tool/generate-file-protocol-fallback.py`
+      `Missing generated mirror file? Run emoji-generate-tool/build_emoji.py`
     );
   }
   return lib;
@@ -196,7 +195,7 @@ async function createWorkerCompat(workerPath, sourceKey, prefixSourceKeys) {
   if (!source) {
     throw new Error(
       `Worker source "${sourceKey}" not found. Missing src/js/worker-sources.js? ` +
-      `Run emoji-generate-tool/generate-file-protocol-fallback.py`
+      `Run emoji-generate-tool/build_emoji.py`
     );
   }
   let blobParts = '';
@@ -206,7 +205,7 @@ async function createWorkerCompat(workerPath, sourceKey, prefixSourceKeys) {
       if (!libSource) {
         throw new Error(
           `Worker prefix source "${key}" not found. ` +
-          `Run emoji-generate-tool/generate-file-protocol-fallback.py`
+          `Run emoji-generate-tool/build_emoji.py`
         );
       }
       blobParts += libSource + '\n;\n';
@@ -224,6 +223,8 @@ let persistentWorker = null;
 let workerReady = false;
 let pendingRequests = [];
 let persistentWorkerInitPromise = null; // 防止并发重复初始化
+// 当前 worker 实例已注册的词表版本键（worker 重建/报错后清空）
+const __registeredWorkerLibraries = new Set();
 
 // 不再自动初始化Worker，只在需要时才初始化
 // 这样可以避免不必要的资源占用
@@ -319,6 +320,7 @@ async function doInitializePersistentWorker() {
       
       // Clean up and try to restart
       persistentWorker = null;
+      __registeredWorkerLibraries.clear();
     };
     
     workerReady = true;
@@ -408,15 +410,16 @@ function secureRandomBytes(length) {
 
 // ---- 公开头编解码 ----
 // 头部必须在“还不知道密钥/词表版本”的时候就能读出来，所以用一套固定的公开字母表：
-// Emoji v4.0 词表的前 1024 个，Base1024（10 bit/字形）→ 29 字节固定编码成 24 个字形。
+// assets/emoji/header-alphabet.json（1024 个冻结字形，由 build_emoji.py 首次从 v4.0 前 1024 个生成，
+// 此后词表再怎么增删改版，都不会影响信封头），Base1024（10 bit/字形）→ 30 字节固定编码成 24 个字形。
 let __envelopeHeaderAlphabetPromise = null;
 function getEnvelopeHeaderAlphabet() {
   if (!__envelopeHeaderAlphabetPromise) {
-    __envelopeHeaderAlphabetPromise = loadEmojiLibrary(ENVELOPE_HEADER_ALPHABET_VERSION).then((lib) => {
-      if (!lib || lib.length < ENVELOPE_HEADER_BASE) {
-        throw new Error(`公开头字母表需要 ${ENVELOPE_HEADER_BASE} 个 Emoji，${ENVELOPE_HEADER_ALPHABET_VERSION} 只有 ${lib ? lib.length : 0} 个`);
+    __envelopeHeaderAlphabetPromise = loadEmojiLibrary(ENVELOPE_HEADER_ALPHABET_KEY).then((lib) => {
+      if (!lib || lib.length !== ENVELOPE_HEADER_BASE) {
+        throw new Error(`公开头字母表需要恰好 ${ENVELOPE_HEADER_BASE} 个 Emoji，header-alphabet.json 只有 ${lib ? lib.length : 0} 个`);
       }
-      return lib.slice(0, ENVELOPE_HEADER_BASE);
+      return lib.slice();
     }).catch((err) => {
       __envelopeHeaderAlphabetPromise = null; // 允许重试
       throw err;
@@ -570,24 +573,15 @@ async function loadEmojiLibrary(versionKey) {
     'Emoji-v4.0': 'Emoji-v4.0.json',
     'Emoji-v5.0': 'Emoji-v5.0.json',
     'Emoji-v11.0': 'Emoji-v11.0.json',
-    'Emoji-v12.0': 'Emoji-v12.0.json',
     'Emoji-v12.1': 'Emoji-v12.1.json',
-    'Emoji-v13.0': 'Emoji-v13.0.json',
     'Emoji-v13.1': 'Emoji-v13.1.json',
     'Emoji-v14.0': 'Emoji-v14.0.json',
-    'Emoji-v15.0': 'Emoji-v15.0.json',
     'Emoji-v15.1': 'Emoji-v15.1.json',
     'Emoji-v16.0': 'Emoji-v16.0.json',
     'Emoji-v17.0': 'Emoji-v17.0.json',
-    // Add mappings for v18.0 to v24.0 based on the maps above
-    'Emoji-v18.0': 'Emoji-v18.0.json', 
-    'Emoji-v19.0': 'Emoji-v19.0.json',
-    'Emoji-v20.0': 'Emoji-v20.0.json',
-    'Emoji-v21.0': 'Emoji-v21.0.json',
-    'Emoji-v22.0': 'Emoji-v22.0.json',
-    'Emoji-v23.0': 'Emoji-v23.0.json',
-    'Emoji-v24.0': 'Emoji-v24.0.json'
-    // Add future versions here if needed
+    'Emoji-v18.0': 'Emoji-v18.0.json',
+    // 内部专用：公开头字母表（不进入 UI，不是可选版本）
+    'header-alphabet': 'header-alphabet.json'
   };
   const fileName = versionMap[versionKey];
   if (!fileName) {
@@ -799,6 +793,24 @@ async function setupEncryption(options) {
  * @returns {Promise<any>} Promise resolving with the task result
  */
 async function callWorker(taskName, taskData, onProgress = () => {}, extraProgressTasks = null) {
+  // 持久化 worker 下：词表每个版本只注册一次，后续任务只带 libraryKey，
+  // 避免每次加解密/实时预览都把数千个字符串重新 structured clone 一遍。
+  // （回退到一次性 worker 时保持原样，把 emojiLibrary 直接随任务下发。）
+  if (taskData && Array.isArray(taskData.emojiLibrary) && persistentWorker && workerReady) {
+    const libraryKey = taskData.libraryKey || null;
+    if (libraryKey) {
+      if (!__registeredWorkerLibraries.has(libraryKey)) {
+        await callWorkerPersistent('registerEmojiLibrary', {
+          libraryKey,
+          emojiLibrary: taskData.emojiLibrary
+        }, () => {});
+        __registeredWorkerLibraries.add(libraryKey);
+      }
+      const { emojiLibrary, ...rest } = taskData;
+      taskData = rest;
+    }
+  }
+
   // 首先尝试使用持久化Worker
   if (persistentWorker && workerReady) {
     return callWorkerPersistent(taskName, taskData, onProgress, extraProgressTasks);
@@ -1010,6 +1022,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
             headerString: headerChars,
             dataUint8ArrayBuffer: body.buffer,
             baseN: params.baseN,
+            libraryKey: params.emojiVersionKey,
             emojiLibrary: params.emojiLibrary,
             emojiSeedRealIndices: derivedKeysAndSeeds.emojiSeedRealIndices
         }, updateProgress, ['baseN']);
@@ -1126,6 +1139,7 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
             // 流式：跳过开头 24 个字形（公开头），按头部记录的字节数精确截断
             await callWorker('decryptStreamInit', {
                 baseN: header.baseN,
+                libraryKey: header.versionKey,
                 emojiLibrary,
                 realIndices: derivedKeysAndSeeds.emojiSeedRealIndices,
                 skipChars: ENVELOPE_HEADER_CHARS,
@@ -1164,6 +1178,7 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
                 key: derivedKeysAndSeeds.cipherKey,
                 algorithm: header.algorithm,
                 baseN: header.baseN,
+                libraryKey: header.versionKey,
                 emojiLibrary,
                 realIndices: derivedKeysAndSeeds.emojiSeedRealIndices,
                 skipChars: ENVELOPE_HEADER_CHARS,
