@@ -71,23 +71,23 @@ const optionBaseValueMap = {
   
 
 // ======== 加密信封 v3 ========
-// 密文 = [公开头 24 个字形][正文 BaseN 字形（密钥派生字母表）]
+// 密文 = [公开头 24 个字形][正文 BaseN 字形（公开成本字母表：该版本字节数最少的 baseN 个字形）]
 // 公开头固定 30 字节（240 bit，正好 24 个 Base1024 字形），用「Emoji v4.0 词表前 1024 个」编码：
-//   [0..1] 0xDE 0x03 魔数/版本   [2] flags（bit0 = 使用了密码，其余位必须为 0）
+//   [0..1] 0xDE 0x04 魔数/版本   [2] flags（bit0 = 使用了密码，其余位必须为 0）
 //   [3..18] 16 字节随机盐        [19] 算法档 [20] 迭代档 [21] 基数档 [22] 词表版本档
 //   [23] KDF 档（0=PBKDF2，1=Argon2id 64MiB/t3/p1）
 //   [24..29] 正文字节数（IV+密文，uint48 LE）
 // 头部本身不保密，但会被并入 KDF 盐：篡改任一字段 → 派生密钥不同 → AEAD 校验失败。
-// 不做旧格式兼容（用户明确要求）：版本不是 0x03、flags 高位非 0、KDF 档未知，一律拒绝。
+// 不做旧格式兼容（用户明确要求）：版本不是 0x04、flags 高位非 0、KDF 档未知，一律拒绝。
 const ENVELOPE_MAGIC_HI = 0xDE;
-const ENVELOPE_VERSION = 0x03;
+const ENVELOPE_VERSION = 0x04;
 const ENVELOPE_HEADER_BYTES = 30;
 const ENVELOPE_HEADER_BASE = 1024;
 const ENVELOPE_HEADER_BITS_PER_CHAR = 10;
 const ENVELOPE_HEADER_CHARS = Math.ceil((ENVELOPE_HEADER_BYTES * 8) / ENVELOPE_HEADER_BITS_PER_CHAR); // 24
 // 公开头字母表已冻结为独立文件（build_emoji.py 首次从 v4.0 前 1024 个生成，之后不再变化）
 const ENVELOPE_HEADER_ALPHABET_KEY = 'header-alphabet';
-const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v3|no-password';
+const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v4|no-password';
 
 const ENVELOPE_ALGORITHM_KEYS = Object.keys(optionAlgorithmSelectionMap);
 const ENVELOPE_ITERATION_KEYS = Object.keys(optionIterationsCountMap);
@@ -672,6 +672,38 @@ async function loadEmojiLibrary(versionKey) {
 
 
 /**
+ * 当前版本、当前基数下正文字母表的平均字形字节数（只取字节数最少的 baseN 个）。
+ * 与 worker 的 getCostOrderedIndices 同一规则，仅用于 UI 输出体积预测。
+ * @param {string} versionKey Emoji 版本键，例如 'Emoji-v4.0'
+ * @param {number} baseN 基数
+ * @returns {Promise<{count:number, avgBytes:number}|null>}
+ */
+const __alphabetStatsCache = Object.create(null);
+async function getAlphabetStats(versionKey, baseN) {
+  const cacheKey = versionKey + '|' + baseN;
+  if (__alphabetStatsCache[cacheKey]) return __alphabetStatsCache[cacheKey];
+  let library;
+  try {
+    library = await loadEmojiLibrary(versionKey);
+  } catch (e) {
+    return null;
+  }
+  if (!Array.isArray(library) || !library.length) return null;
+  const encoder = new TextEncoder();
+  const lengths = new Array(library.length);
+  for (let i = 0; i < library.length; i++) {
+    lengths[i] = encoder.encode(library[i]).length;
+  }
+  lengths.sort((a, b) => a - b);
+  const count = Math.min(baseN, lengths.length);
+  let sum = 0;
+  for (let i = 0; i < count; i++) sum += lengths[i];
+  const stats = { count, avgBytes: count ? sum / count : 0 };
+  __alphabetStatsCache[cacheKey] = stats;
+  return stats;
+}
+
+/**
  * 按 KDF 档位派生主密钥材料。
  * - PBKDF2：iterations 来自 UI/头部
  * - Argon2id：按档位取 KDF_PARAMS（内存 32..1024 MiB，统一 t=3 / p=1）
@@ -924,8 +956,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
     const STAGE_WEIGHTS = [
         ['setup', 2],
         ['pbkdf2', 16],
-        ['hkdf', 3],
-        ['shuffle', 3],
+        ['hkdf', 6],
         ['compress', 12],
         ['encrypt', 12],
         ['baseN', 48],
@@ -981,12 +1012,12 @@ async function encrypt(input, password, options, onProgress = () => {}) {
             updateProgress
         );
 
-        const allIndices = params.emojiLibrary.map((_, index) => index);
-        const derivedKeysAndSeeds = await callWorker('deriveKeysAndSeeds', {
+        const derivedKeysAndSeeds = await callWorker('deriveCipherKeyAndAlphabet', {
             keyMaterial,
             baseN: params.baseN,
-            allIndices
-        }, updateProgress, ['hkdf', 'shuffle']);
+            libraryKey: params.emojiVersionKey,
+            emojiLibrary: params.emojiLibrary
+        }, updateProgress, ['hkdf']);
 
         // 载荷（文件名/类型/原始字节）在 worker 内被打包、压缩、加密
         const payloadBytes = (input && input.bytes instanceof Uint8Array) ? input.bytes : null;
@@ -1069,8 +1100,7 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
     const DECRYPT_RANGES = {
         header: [0, 4],
         pbkdf2: [4, 18],
-        hkdf: [18, 22],
-        shuffle: [22, 26],
+        hkdf: [18, 26],
         decode: [26, 62],
         baseNDecode: [26, 62],
         decrypt: [62, 96],
@@ -1126,15 +1156,14 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
             (task, progress) => report('pbkdf2', progress)
         );
 
-        const allIndices = emojiLibrary.map((_, index) => index);
-        const derivedKeysAndSeeds = await callWorker('deriveKeysAndSeeds', {
+        const derivedKeysAndSeeds = await callWorker('deriveCipherKeyAndAlphabet', {
             keyMaterial,
             baseN: header.baseN,
-            allIndices,
-            uniqueSaltIndices: []
+            libraryKey: header.versionKey,
+            emojiLibrary
         }, (task, progress) => {
-            report(task === 'hkdf' || task === 'shuffle' ? task : 'shuffle', progress);
-        }, ['hkdf', 'shuffle']);
+            report('hkdf', progress);
+        }, ['hkdf']);
         onProgress(26);
 
         // 5. 解码 + 解密
@@ -1352,7 +1381,7 @@ async function callWorkerPersistent(taskName, taskData, onProgress = () => {}, e
   }
   
   // 设置进度回调（除本任务外，还可按需转发 worker 内部子任务的进度，
-  // 例如 combineBaseN 内部会上报 baseN，deriveKeysAndSeeds 内部会上报 hkdf / shuffle）
+  // 例如 combineBaseN 内部会上报 baseN，deriveCipherKeyAndAlphabet 内部会上报 hkdf）
   const forwardTasks = new Set([taskName, ...(extraProgressTasks || [])]);
   const originalUpdateProgress = window.updateProgress;
   window.updateProgress = function(task, progress, subtask, compressionInfo) {

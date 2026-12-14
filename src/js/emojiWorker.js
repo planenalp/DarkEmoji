@@ -27,6 +27,28 @@ function resolveEmojiLibrary(data) {
   return lib;
 }
 
+// 字母表选取顺序：按字形 UTF-8 字节数升序（同字节数按词表原序，即码位升序）。
+// 加密端与解密端对同一份词表算出完全相同的顺序，取前 baseN 个作为正文字母表。
+// 选最便宜的字形 = 每个字形占的字节最少，因此密文最小；该顺序是公开规则，不依赖密钥。
+const __alphabetOrderCache = Object.create(null);
+function getCostOrderedIndices(libraryKey, emojiLibrary) {
+  const key = libraryKey || '';
+  const cached = key ? __alphabetOrderCache[key] : null;
+  if (cached && cached.library === emojiLibrary && cached.order.length === emojiLibrary.length) {
+    return cached.order;
+  }
+  const encoder = new TextEncoder();
+  const byteLengths = new Uint8Array(emojiLibrary.length);
+  for (let i = 0; i < emojiLibrary.length; i++) {
+    byteLengths[i] = encoder.encode(emojiLibrary[i]).length;
+  }
+  const order = new Array(emojiLibrary.length);
+  for (let i = 0; i < emojiLibrary.length; i++) order[i] = i;
+  order.sort((a, b) => byteLengths[a] - byteLengths[b] || a - b);
+  if (key) __alphabetOrderCache[key] = { library: emojiLibrary, order };
+  return order;
+}
+
 // ChaCha20-Poly1305 的纯 JS 实现（@noble/ciphers 打包版）。
 // - http/https：worker 内用 importScripts 加载 src/js/chacha20-poly1305.js
 // - file://：Blob worker 无法 importScripts 相对路径，由 createWorkerCompat 把同一份
@@ -573,76 +595,6 @@ async function hkdfExpand(ikm, info, length) {
   }
 
   return okm.buffer.slice(0, length);
-}
-
-/**
- * Generates pseudo-random bytes
- * @param {ArrayBuffer} seed The seed material
- * @param {number} numBytes Bytes to generate
- * @returns {Promise<Uint8Array>} Generated random bytes
- */
-async function generatePseudoRandomBytes(seed, numBytes) {
-  const hmacKey = await crypto.subtle.importKey(
-    'raw', 
-    seed, 
-    { name: 'HMAC', hash: 'SHA-256' }, 
-    false, 
-    ['sign']
-  );
-  
-  const hashLen = 32;
-  const numBlocks = Math.ceil(numBytes / hashLen);
-  const output = new Uint8Array(numBlocks * hashLen);
-  let currentData = new Uint8Array(0);
-
-  for (let i = 0; i < numBlocks; i++) {
-    const counter = new Uint8Array(4);
-    new DataView(counter.buffer).setUint32(0, i, false);
-    
-    const input = new Uint8Array(currentData.length + counter.length);
-    input.set(currentData, 0);
-    input.set(counter, currentData.length);
-
-    currentData = new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, input));
-    output.set(currentData, i * hashLen);
-    
-    // Report progress
-    const progress = Math.floor((i / numBlocks) * 100);
-    self.postMessage({ type: 'progress', task: 'prng', progress });
-  }
-
-  return output.slice(0, numBytes);
-}
-
-/**
- * Deterministic array shuffle
- * @param {ArrayBuffer} seed The seed for randomness
- * @param {number[]} indices Array to shuffle
- * @returns {Promise<number[]>} Shuffled array
- */
-async function seededShuffleIndices(seed, indices) {
-  const n = indices.length;
-  if (n <= 1) return indices.slice();
-
-  const shuffledIndices = indices.slice();
-  const bytesNeeded = (n - 1) * 4;
-  const randomBytes = await generatePseudoRandomBytes(seed, bytesNeeded);
-  const randomDataView = new DataView(randomBytes.buffer);
-
-  for (let i = n - 1; i > 0; i--) {
-    const randomUint32 = randomDataView.getUint32((n - 1 - i) * 4, false);
-    const j = Math.floor((randomUint32 / (0xFFFFFFFF + 1)) * (i + 1));
-    [shuffledIndices[i], shuffledIndices[j]] = [shuffledIndices[j], shuffledIndices[i]];
-    
-    // Report progress every 5% of operations
-    if (i % Math.max(1, Math.floor(n * 0.05)) === 0) {
-      const progress = Math.floor(((n - i) / n) * 100);
-      self.postMessage({ type: 'progress', task: 'shuffle', progress });
-    }
-  }
-  
-  self.postMessage({ type: 'progress', task: 'shuffle', progress: 100 });
-  return shuffledIndices;
 }
 
 /* ==================== ChaCha20-Poly1305 双路径实现 ====================
@@ -1298,6 +1250,7 @@ self.onmessage = async function(e) {
         throw new Error('registerEmojiLibrary 缺少 libraryKey / emojiLibrary');
       }
       __emojiLibraryCache[data.libraryKey] = data.emojiLibrary;
+      delete __alphabetOrderCache[data.libraryKey];
       self.postMessage({ success: true, type: 'result', task: 'registerEmojiLibrary' });
     }
 
@@ -1512,32 +1465,25 @@ self.onmessage = async function(e) {
       }, [hash.buffer]);
     }
 
-    // Handle key derivation and seeds task
-    else if (data.task === 'deriveKeysAndSeeds') {
-      const {
-        keyMaterial,
-        allIndices
-      } = data;
+    // 派生 cipherKey，并按「字节数最少优先」选出正文 BaseN 字母表
+    else if (data.task === 'deriveCipherKeyAndAlphabet') {
+      const { keyMaterial, baseN } = data;
+      const emojiLibrary = resolveEmojiLibrary(data);
+      const order = getCostOrderedIndices(data.libraryKey, emojiLibrary);
+      if (!(baseN >= 1) || baseN > order.length) {
+        throw new Error(`基数 ${baseN} 超出词表容量 ${order.length}`);
+      }
 
-      // HKDF for cipher key
       self.postMessage({ type: 'progress', task: 'hkdf', progress: 0, subtask: 'cipher' });
       const cipherKey = await hkdfExpand(keyMaterial, "cipherKey", 32);
-
-      // HKDF for real emoji key
-      self.postMessage({ type: 'progress', task: 'hkdf', progress: 0, subtask: 'real' });
-      const emojiKeyReal = await hkdfExpand(keyMaterial, "emojiKeyReal", 32);
-
-      // Shuffle indices for real emojis（排列由密钥派生，每条消息不同）
-      self.postMessage({ type: 'progress', task: 'shuffle', progress: 0, subtask: 'real' });
-      const shuffledRealIndices = await seededShuffleIndices(emojiKeyReal, allIndices);
 
       self.postMessage({
         success: true,
         type: 'result',
-        task: 'deriveKeysAndSeeds',
+        task: 'deriveCipherKeyAndAlphabet',
         result: {
           cipherKey: cipherKey,
-          emojiSeedRealIndices: shuffledRealIndices.slice(0, data.baseN)
+          emojiSeedRealIndices: order.slice(0, baseN)
         }
       }, [cipherKey]);
     }

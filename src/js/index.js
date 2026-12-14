@@ -68,8 +68,8 @@ let isEncryptMode = true;
 let isCopying = false; // Flag to prevent expansion during copy
 
 // ======== 预设：顶部三按钮 Standard / Max / Custom ========
-const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base2048', emoji: 'Emoji-v4.0' };
-const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-1024', encode: 'Base2048', emoji: 'Emoji-v4.0' };
+const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base1024', emoji: 'Emoji-v4.0' };
+const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-1024', encode: 'Base1024', emoji: 'Emoji-v4.0' };
 // Custom 首次点击时的初始值：AES + PBKDF2 100k + Base64 + Emoji v4.0；之后自动记住最近一次自定义选择
 const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-100k', argon2Mem: 'Argon2id-64', encode: 'Base64', emoji: 'Emoji-v4.0' };
 let activePreset = 'standard'; // 'standard' | 'max' | 'custom'
@@ -514,7 +514,10 @@ setupOptionGroup(optionBaseContainer, (value) => {
 
 setupOptionGroup(optionEmojiContainer, (value) => {
     currentEmoji = value;
-    updateSubtitle();
+    // 每个版本的体积最优基数都是 Base1024（字母表取该版本字节数最少的 1024 个字形），
+    // 点选任一版本时自动切回 Base1024；之后仍可手动改其它基数，再点版本又会复位。
+    currentEncode = 'Base1024';
+    setActiveOption(optionBaseContainer, currentEncode);
 });
 
 // Close dropdown when clicking outside (Handles BOTH menus now)
@@ -627,35 +630,6 @@ function switchMode(mode, saveState = true) {
 // === 加密输出体积预测（按当前算法/基数，显示在 Output 框） ===
 let __predictTimer = null;
 let __predictSeq = 0;
-let __emojiUnitStatsCache = null;
-
-// 统计当前表情库平均“每字形簇占用多少 UTF-16 单元 / 多少 UTF-8 字节”，
-// 用于把“会生成多少个 emoji”换算成“文件多少 MB”。
-function getEmojiUnitStats(emojiLibrary) {
-    if (__emojiUnitStatsCache && __emojiUnitStatsCache.version === (window.currentEmojiVersionForStats || '') && __emojiUnitStatsCache.size === emojiLibrary.length) {
-        return __emojiUnitStatsCache;
-    }
-    const encoder = new TextEncoder();
-    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-    let units = 0, utf8 = 0, count = 0;
-    const step = Math.max(1, Math.floor(emojiLibrary.length / 600)); // 抽样 600 个足够稳定
-    for (let i = 0; i < emojiLibrary.length; i += step) {
-        const e = emojiLibrary[i];
-        if (typeof e !== 'string' || !e) continue;
-        let u = 0;
-        for (const _ of segmenter.segment(e)) u += _.segment.length;
-        units += u; utf8 += encoder.encode(e).length; count++;
-    }
-    const stats = {
-        unitsPerGlyph: count ? units / count : 5.3,
-        utf8PerUnit: count ? utf8 / Math.max(1, units) : 2.15,
-        version: window.currentEmojiVersionForStats || '',
-        size: emojiLibrary.length
-    };
-    __emojiUnitStatsCache = stats;
-    return stats;
-}
-
 async function estimateCompressedBytes(file) {
     // 取中段样本做一次真实 gzip，估算整体压缩率（比拍脑袋的比例准得多）
     const sampleSize = Math.min(file.size, 2 * 1024 * 1024);
@@ -709,15 +683,18 @@ async function updateEncryptedSizePrediction() {
     if (seq !== __predictSeq) return; // 期间又变了，丢弃这次结果
 
     const glyphs = compressedBytes * 8 / Math.log2(baseValue);
-    let stats = { unitsPerGlyph: 5.3, utf8PerUnit: 2.15 };
+    // 正文字母表 = 当前版本字节数最少的 baseN 个字形，平均字节数按实际子集算；
+    // 另加公开头 24 个字形（固定字母表）的字节数。
+    let avgBytes = 4, headerAvgBytes = 4;
     try {
-        if (typeof currentEmojiLibrary !== 'undefined' && currentEmojiLibrary && currentEmojiLibrary.length) {
-            stats = getEmojiUnitStats(currentEmojiLibrary);
-        }
+        const stats = await getAlphabetStats(currentEmoji, baseValue);
+        if (stats && stats.avgBytes) avgBytes = stats.avgBytes;
+        const headerStats = await getAlphabetStats(ENVELOPE_HEADER_ALPHABET_KEY, ENVELOPE_HEADER_BASE);
+        if (headerStats && headerStats.avgBytes) headerAvgBytes = headerStats.avgBytes;
     } catch (e) { /* 忽略：用默认系数 */ }
+    if (seq !== __predictSeq) return;
 
-    const chars = glyphs * stats.unitsPerGlyph;
-    const outMB = (chars * stats.utf8PerUnit) / (1024 * 1024);
+    const outMB = (glyphs * avgBytes + ENVELOPE_HEADER_CHARS * headerAvgBytes) / (1024 * 1024);
 
     const shown = outMB >= 0.1 ? outMB.toFixed(1) : outMB.toFixed(2);
     const text = window.getTranslation('outputSizePrediction', shown, String(baseValue));
