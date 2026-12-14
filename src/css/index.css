@@ -1598,10 +1598,11 @@ input[type="text"]:focus {
     border-right: 1px solid var(--input-border);
 }
 
-/* 纯黑矢量图标：与文字同色（默认 #000），高亮/按下时跟随按钮文字色 */
+/* 图标统一用内联 SVG：固定尺寸、跟随 currentColor（纯黑/悬停反色），
+   避免 iOS 把 ⏸/⏹ 当彩色 Emoji 渲染 */
 .progress-ctrl-btn svg {
-    width: 16px;
-    height: 16px;
+    width: 14px;
+    height: 14px;
     display: block;
     fill: currentColor;
     stroke: none;

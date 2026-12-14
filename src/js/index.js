@@ -11,33 +11,6 @@ const outputText = document.getElementById('outputText');
 const actionBtn = document.getElementById('actionBtn');
 const fileDropArea = document.getElementById('fileDropArea');
 let fileInput = document.getElementById('fileInput');
-
-// iOS Safari 的一个老毛病：用 Blob + <a download> 触发过保存（系统弹出“存储到文件”面板）之后，
-// 页面里的 <input type="file"> 有时会彻底失去反应，点它不再弹选择器，直到刷新。
-// 处理方式很保守：下载结束后把 input 整个换成一份全新的克隆节点（事件监听挂在容器上用委托，
-// 所以换节点不需要重新绑定），并在页面重新可见时再检查一次。
-function refreshFileInput() {
-    try {
-        const host = document.getElementById('fileDropArea');
-        const current = document.getElementById('fileInput');
-        if (!host || !current || !current.parentNode) return;
-        const fresh = current.cloneNode(false);
-        fresh.value = '';
-        current.parentNode.replaceChild(fresh, current);
-        fileInput = fresh;
-    } catch (e) {
-        console.warn('refreshFileInput failed:', e);
-    }
-}
-
-// 下载会打断 iOS 的页面手势状态：等系统面板关闭、页面重新可见时再换节点最稳
-function scheduleFileInputRefresh() {
-    setTimeout(refreshFileInput, 400);
-    setTimeout(refreshFileInput, 1500);
-}
-document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) scheduleFileInputRefresh();
-});
 const downloadFileArea = document.getElementById('downloadFileArea');
 const password = document.getElementById('password');
 const cipherSubtitle = document.getElementById('cipherSubtitle');
@@ -325,22 +298,6 @@ function updatePasswordVisibilityState() {
         showTextSpan.style.opacity = '1';
         showTextSpan.style.pointerEvents = 'auto';
     }
-}
-
-// 进度条控制按钮图标：内联 SVG（currentColor 上色）。
-// 用 Unicode 的 ▶/⏸/⏹ 在 iOS 上会被渲染成彩色 emoji，只有播放键碰巧是黑的，必须换成矢量。
-const PROGRESS_ICONS = {
-    resume: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6l11-6.8z"/></svg>',
-    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.6" y="5" width="3.8" height="14" rx="1.1"></rect><rect x="13.6" y="5" width="3.8" height="14" rx="1.1"></rect></svg>',
-    stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.6"></rect></svg>'
-};
-function progressControlsHTML(lblResume, lblPause, lblStop) {
-    return `
-                <div class="progress-controls">
-                    <button class="progress-ctrl-btn active" data-action="resume" title="${lblResume}" aria-label="${lblResume}">${PROGRESS_ICONS.resume}</button>
-                    <button class="progress-ctrl-btn" data-action="pause" title="${lblPause}" aria-label="${lblPause}">${PROGRESS_ICONS.pause}</button>
-                    <button class="progress-ctrl-btn" data-action="stop" title="${lblStop}" aria-label="${lblStop}">${PROGRESS_ICONS.stop}</button>
-                </div>`;
 }
 
 // Update subtitle text
@@ -1602,9 +1559,7 @@ async function handleFileDrop(e) {
                 if (isEncryptMode) scheduleEncryptedSizePrediction();
                     } catch (error) {
                 console.error('Error processing file:', error);
-                         if (!String((error && error.message) || '').includes('__STOPPED__')) {
-                            alert(window.getTranslation('alertReadFileError', error.message || String(error)));
-                        }
+                         if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
                          inputText.value = '';
                          inputText.readOnly = false;
                          inputText.classList.remove('filename-display');
@@ -1629,9 +1584,7 @@ async function handleFileDrop(e) {
                     inputText.classList.add('filename-display');
                     } catch (error) {
                     console.error('Error processing file:', error);
-                    if (!String((error && error.message) || '').includes('__STOPPED__')) {
-                            alert(window.getTranslation('alertReadFileError', error.message || String(error)));
-                        }
+                    if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
                     inputText.value = '';
                         inputText.readOnly = false;
                         inputText.classList.remove('filename-display');
@@ -1656,7 +1609,7 @@ async function handleFileDrop(e) {
     }
 }
 
-async function handleFileInputChange(e) {
+async function onFileInputChange(e) {
     const file = e.target.files[0];
     if (file) {
         // Add processing state for visual feedback
@@ -1684,9 +1637,7 @@ async function handleFileInputChange(e) {
                 if (isEncryptMode) scheduleEncryptedSizePrediction();
                     } catch (error) {
                 console.error('Error processing file:', error);
-                         if (!String((error && error.message) || '').includes('__STOPPED__')) {
-                            alert(window.getTranslation('alertReadFileError', error.message || String(error)));
-                        }
+                         if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
                         inputText.value = '';
                         inputText.readOnly = false;
                         inputText.classList.remove('filename-display');
@@ -1711,9 +1662,7 @@ async function handleFileInputChange(e) {
                     inputText.classList.add('filename-display');
                     } catch (error) {
                     console.error('Error processing file:', error);
-                         if (!String((error && error.message) || '').includes('__STOPPED__')) {
-                            alert(window.getTranslation('alertReadFileError', error.message || String(error)));
-                        }
+                         if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
                          inputText.value = '';
                          inputText.readOnly = false;
                          inputText.classList.remove('filename-display');
@@ -1734,12 +1683,32 @@ async function handleFileInputChange(e) {
             }
         }
         // Clear file input value AFTER processing/error to allow re-selection
-        if (e.target) e.target.value = '';
+        fileInput.value = '';
+        // iOS 上 file input 选中过一次后有时会拒绝再次唤起选择器：
+        // 每次用完立刻换成一个全新的 input，下一次点击一定是“干净”的元素。
+        rebuildFileInput();
     }
 }
 
-// 事件委托挂在容器上：iOS 上替换 <input> 节点后无需重新绑定
-fileDropArea.addEventListener('change', handleFileInputChange);
+function bindFileInputChange(el) {
+    if (el) el.addEventListener('change', onFileInputChange);
+}
+
+// 用同属性、同位置的新 input 替换旧的（清掉 WebKit 里缓存的内部状态）
+function rebuildFileInput() {
+    if (!fileInput || !fileInput.parentNode) return fileInput;
+    const fresh = document.createElement('input');
+    fresh.type = 'file';
+    fresh.id = 'fileInput';
+    fresh.className = 'file-input';
+    if (fileInput.hasAttribute('accept')) fresh.setAttribute('accept', fileInput.getAttribute('accept'));
+    fileInput.parentNode.replaceChild(fresh, fileInput);
+    fileInput = fresh;
+    bindFileInputChange(fresh);
+    return fresh;
+}
+
+bindFileInputChange(fileInput);
 
 if (inputSection) {
     inputSection.addEventListener('dragenter', (e) => {
@@ -1789,12 +1758,9 @@ window.addEventListener('dragend', () => {
     setFileDragState(false);
 });
 
-// 添加点击事件给文件选择区域，设置焦点到输入框
-fileDropArea.addEventListener('click', () => {
-    // 这里故意不再动 fileInput.value：
-    // iOS 在这次点击里清空 value 有概率让系统选择器直接不弹出。
-    // “选同一个文件也要能触发 change” 由处理完 change 之后的清空保证。
-});
+// 文件选择区域的点击交给原生 input 处理。
+// 注意：这里不要再写 fileInput.value = ''——在 iOS 上，选择器弹出的同一拍里清空 value
+// 有可能让系统直接放弃这次唤起；value 的清空统一放在 change 处理完之后做。
 
 // Save file functionality
 // ---------------------------------------------------------------------------
@@ -1868,7 +1834,6 @@ function debugLogDownloadChunks(chunks) {
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 60000);
         setTimeout(() => downloadFileArea.classList.remove('is-processing'), 600);
-        scheduleFileInputRefresh();
     } catch (e) {
         console.error('分片下载失败:', e);
         alert(window.getTranslation('alertDownloadFailed'));
@@ -2125,11 +2090,12 @@ downloadFileArea.addEventListener('click', () => {
     a.click();
             
             // 延迟移除，确保下载已开始
-            // iOS：保存面板之后要把 file input 换成新节点，否则上传按钮可能点不动
-            scheduleFileInputRefresh();
             setTimeout(() => {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+                // iOS 上“Blob 下载 → 系统存储面板”关掉后，原生 file input 会进入不可唤起的状态。
+                // 下载结束时换一个新 input，下一次点上传就是全新的元素（实测刷新页面才恢复，正是这个原因）。
+                rebuildFileInput();
                 downloadFileArea.classList.remove('is-processing');
                 
                 // 显示成功状态
@@ -2288,8 +2254,8 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     <div class="progress-bar-fill" style="width: 0%"></div>
                 </div>
                 <div class="progress-text">0%</div>
-                ${progressControlsHTML(__lblResume, __lblPause, __lblStop)}
             `;
+            progressElement.appendChild(createProgressControls({ resume: __lblResume, pause: __lblPause, stop: __lblStop }));
             // 当前状态只靠按钮高亮表达：默认“继续/播放”，点哪个就高亮哪个
             const setControlActive = (action) => {
                 progressElement.querySelectorAll('.progress-ctrl-btn').forEach(b => {
@@ -3336,161 +3302,177 @@ let scrollTimeoutId = null;
 // Store the resize handler reference for removal
 let currentViewportResizeHandler = null;
 let elementWithActiveResizeListener = null;
+let currentViewportCleanup = null;
 
-// 让光标/尾部内容保持在文本框可视区内。
-// 关键优化：
-//  1) 光标在末尾（绝大多数打字场景）直接滚到底，不做任何测量；
-//  2) 非末尾时先用“行数 × 行高”粗估，已在可视区就直接返回，避免为长文本反复做全量镜像测量；
-//  3) 一律瞬时滚动（不经 smooth）：键盘弹起期间 smooth 会反复重启动画，横屏长距离滚动尤其卡。
-function ensureCursorVisibleInTextarea(textarea) {
+// 超过这个字符数就不再“镜像测量光标高度”：
+// 那是一次 O(n) 的文本复制 + 布局，长文本/横屏时会把主线程拖到卡顿。
+const MOBILE_CARET_MEASURE_LIMIT = 60000;
+
+// 把光标大致滚到文本框中间；instant=true 时不走平滑滚动（旋转/键盘弹出瞬间用）
+function ensureCursorVisibleInTextarea(textarea, { instant = false } = {}) {
     if (!textarea || typeof textarea.selectionStart === 'undefined') return;
-    if (!textarea.value) return;
+    if (!textarea.value || textarea.selectionStart === 0) return;
 
     const style = window.getComputedStyle(textarea);
     if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') return;
 
-    const viewportHeight = textarea.clientHeight;
-    if (viewportHeight <= 0) return;
+    const boxHeight = textarea.clientHeight;
+    if (boxHeight <= 0) return;
 
-    // 末尾：精确且零成本
-    if (textarea.selectionStart >= textarea.value.length - 1) {
-        const target = textarea.scrollHeight - viewportHeight;
-        if (Math.abs(textarea.scrollTop - target) > 2) textarea.scrollTop = target;
+    const behavior = (instant || prefersReducedMotion()) ? 'auto' : 'smooth';
+    const value = textarea.value;
+    const caret = textarea.selectionStart;
+
+    // 长文本：只处理“光标在末尾附近”的常见情况，其余场景不打扰用户
+    if (value.length > MOBILE_CARET_MEASURE_LIMIT) {
+        if (caret >= value.length - 200) {
+            const maxTop = textarea.scrollHeight - boxHeight;
+            if (Math.abs(maxTop - textarea.scrollTop) < 8) return;
+            textarea.scrollTo({ top: maxTop, behavior });
+        }
         return;
     }
 
-    const lineHeight = parseFloat(style.lineHeight) || 20;
-    const before = textarea.value.slice(0, textarea.selectionStart);
-    const roughTop = before.split('\n').length * lineHeight;
-    // 粗估在可视区内（留一行余量）：不再做昂贵的测量
-    if (roughTop > textarea.scrollTop + lineHeight && roughTop < textarea.scrollTop + viewportHeight - lineHeight) {
-        return;
-    }
+    // 短文本：用离屏镜像测量光标前文本的高度
+    const tempSpan = document.createElement('span');
+    tempSpan.style.position = 'absolute';
+    tempSpan.style.visibility = 'hidden';
+    tempSpan.style.whiteSpace = 'pre-wrap';
+    tempSpan.style.wordWrap = 'break-word';
+    tempSpan.style.overflow = 'hidden';
+    tempSpan.style.width = `${textarea.clientWidth}px`;
+    tempSpan.style.font = style.font;
+    tempSpan.style.paddingLeft = style.paddingLeft;
+    tempSpan.style.paddingRight = style.paddingRight;
+    tempSpan.textContent = value.substring(0, caret);
 
-    // 精确测量：把光标之前的文本镜像成一个不可见 span
-    const probe = document.createElement('span');
-    probe.style.cssText = 'position:absolute;visibility:hidden;overflow:hidden;white-space:pre-wrap;word-wrap:break-word;';
-    probe.style.width = `${textarea.clientWidth}px`;
-    probe.style.font = style.font;
-    probe.style.paddingLeft = style.paddingLeft;
-    probe.style.paddingRight = style.paddingRight;
-    probe.textContent = before;
-    document.body.appendChild(probe);
-    const caretTop = probe.offsetHeight;
-    document.body.removeChild(probe);
+    document.body.appendChild(tempSpan);
+    const cursorHeight = tempSpan.offsetHeight;
+    document.body.removeChild(tempSpan);
 
-    const ideal = Math.max(0, caretTop - viewportHeight / 2);
-    if (Math.abs(textarea.scrollTop - ideal) > 2) {
-        textarea.scrollTop = ideal; // 瞬时，不带动画
-    }
+    const idealTop = Math.max(0, cursorHeight - boxHeight / 2);
+    // 差值太小就别滚：无意义的平滑滚动在 iOS 上看起来很“飘”
+    if (Math.abs(idealTop - textarea.scrollTop) < 8) return;
+    textarea.scrollTo({ top: idealTop, behavior });
 }
 
-// 键盘弹起/收起时的版面与滚动校正。
-// 之前的实现每次 visualViewport resize 都写 maxHeight + scrollIntoView(smooth)，
-// 键盘动画期间会连续触发几十次布局和动画重启 —— 横屏滚动慢、卡顿的主因就在这里。
-// 现在：rAF 合并 resize、只在“键盘显示状态变化”时改一次布局、稳定后再做一次瞬时对齐。
 function handleMobileInputFocus(event) {
-    if (!isMobileDevice()) return;
+    if (!isMobileDevice()) {
+        return; // Non-mobile devices skip
+    }
 
     const focusedElement = event.target;
-    const visualViewport = window.visualViewport;
-    if (!visualViewport) return;
+    const vv = window.visualViewport;
+    if (!vv) return;
 
-    // 清理上一个焦点留下的监听与样式
-    if (elementWithActiveResizeListener && currentViewportResizeHandler) {
-        const prev = elementWithActiveResizeListener;
-        if (prev.__vvCleanup) prev.__vvCleanup();
+    // 焦点快速切换时，先拆掉上一套监听，避免多个 handler 同时改样式/抢滚动
+    if (currentViewportCleanup) {
+        currentViewportCleanup();
+        currentViewportCleanup = null;
     }
 
     const sectionElement = focusedElement.closest('.input-section') || focusedElement.closest('.output-section');
     if (!sectionElement) return;
 
+    let lastWidth = vv.width;
     let rafId = 0;
-    let settleTimer = 0;
-    let keyboardVisible = false;
+    let debounceId = 0;
+    let caretId = 0;
 
-    const viewportBottom = () => (visualViewport.offsetTop || 0) + visualViewport.height;
+    const resetSection = () => {
+        sectionElement.style.maxHeight = '';
+        sectionElement.style.overflowY = '';
+    };
 
-    const syncIntoScreen = () => {
+    const applyLayout = (instantScroll) => {
         if (document.activeElement !== focusedElement) return;
+        if (!focusedElement.classList.contains('expanded')) {
+            resetSection();
+            return;
+        }
+
+        const keyboardVisible = window.innerHeight > vv.height + 50;
+        if (!keyboardVisible) {
+            resetSection();
+            return;
+        }
+
+        // maxHeight 只在真的变化时才写，避免每次 resize 都触发一次布局
+        const target = Math.max(160, Math.round(vv.height - 10));
+        const current = parseFloat(sectionElement.style.maxHeight) || 0;
+        if (Math.abs(current - target) > 4) {
+            sectionElement.style.maxHeight = `${target}px`;
+            sectionElement.style.overflowY = 'auto';
+        }
+
+        // 只在真的不在合适位置时才滚动：已经贴着顶部就别再动，
+        // 否则键盘每变一次高度、每转一次屏，页面都会重排 + 再滚一次，横屏时尤其明显。
         const rect = focusedElement.getBoundingClientRect();
-        const topLimit = (visualViewport.offsetTop || 0) + 8;
-        const bottomLimit = viewportBottom() - 8;
-
-        // 只在“真的越界”时才滚页面，避免每次 resize 都位移
-        if (rect.top < topLimit) {
-            window.scrollBy(0, rect.top - topLimit);
-        } else if (rect.bottom > bottomLimit) {
-            // 需要上移的距离，但不要把它顶到可视区上沿之外
-            const delta = Math.min(rect.bottom - bottomLimit, Math.max(0, rect.top - topLimit));
-            if (delta > 0) window.scrollBy(0, delta);
+        const nearTop = rect.top >= 0 && rect.top <= Math.min(vv.height * 0.4, 220);
+        if (!nearTop) {
+            // 瞬时对齐：平滑滚动会和键盘/旋转动画互相打架
+            focusedElement.scrollIntoView({ behavior: 'auto', block: 'start' });
         }
-        ensureCursorVisibleInTextarea(focusedElement);
+
+        if (caretId) clearTimeout(caretId);
+        caretId = setTimeout(() => {
+            caretId = 0;
+            ensureCursorVisibleInTextarea(focusedElement, { instant: instantScroll });
+        }, instantScroll ? 0 : 80);
     };
 
-    const scheduleSettle = () => {
-        if (settleTimer) clearTimeout(settleTimer);
-        settleTimer = setTimeout(() => {
-            settleTimer = 0;
-            if (!keyboardVisible) return;
-            syncIntoScreen();
-        }, 140); // 键盘动画基本结束再来一次，不跟动画抢
+    const onViewportResize = () => {
+        // 宽度变化（阈值 24px）视为横竖屏切换：iOS 会连发很多次 resize，
+        // 需要等布局稳定后再动，否则每次都会重排 + 重新滚动。
+        const widthChanged = Math.abs(vv.width - lastWidth) > 24;
+        lastWidth = vv.width;
+
+        if (rafId) cancelAnimationFrame(rafId);
+        if (debounceId) clearTimeout(debounceId);
+        rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            debounceId = setTimeout(() => {
+                debounceId = 0;
+                applyLayout(widthChanged);
+            }, widthChanged ? 220 : 70);
+        });
     };
 
-    const applyLayout = () => {
-        rafId = 0;
-        if (document.activeElement !== focusedElement) return;
-
-        // 键盘占据的高度：视口高度差 + 页面被上推的偏移
-        const overlap = Math.max(0, window.innerHeight - visualViewport.height - (visualViewport.offsetTop || 0));
-        const visible = overlap > 80;
-
-        if (visible !== keyboardVisible) {
-            keyboardVisible = visible;
-            if (visible) {
-                // 只在状态切换时写一次布局（连续 resize 不再反复改 maxHeight）
-                sectionElement.style.maxHeight = `${Math.max(140, visualViewport.height - 8)}px`;
-                sectionElement.style.overflowY = 'auto';
-            } else {
-                sectionElement.style.maxHeight = '';
-                sectionElement.style.overflowY = '';
-            }
-        }
-        if (visible) scheduleSettle();
-    };
-
-    const viewportResizeHandler = () => {
-        if (rafId) return;
-        rafId = requestAnimationFrame(applyLayout);
+    // iOS 旋转后 visualViewport 更新会滞后，orientationchange 后再补一次
+    const onOrientationChange = () => {
+        lastWidth = -1; // 强制按“宽度变化”处理
+        onViewportResize();
     };
 
     const cleanup = () => {
-        visualViewport.removeEventListener('resize', viewportResizeHandler);
+        vv.removeEventListener('resize', onViewportResize);
+        window.removeEventListener('orientationchange', onOrientationChange);
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-        if (settleTimer) { clearTimeout(settleTimer); settleTimer = 0; }
-        sectionElement.style.maxHeight = '';
-        sectionElement.style.overflowY = '';
-        if (elementWithActiveResizeListener === focusedElement) {
+        if (debounceId) { clearTimeout(debounceId); debounceId = 0; }
+        if (caretId) { clearTimeout(caretId); caretId = 0; }
+        resetSection();
+        focusedElement.removeEventListener('blur', onBlur);
+    };
+
+    const onBlur = () => {
+        if (currentViewportCleanup === cleanup) {
+            currentViewportCleanup = null;
             currentViewportResizeHandler = null;
             elementWithActiveResizeListener = null;
         }
-    };
-
-    focusedElement.__vvCleanup = cleanup;
-    currentViewportResizeHandler = viewportResizeHandler;
-    elementWithActiveResizeListener = focusedElement;
-
-    visualViewport.addEventListener('resize', viewportResizeHandler);
-
-    const blurHandler = () => {
-        focusedElement.removeEventListener('blur', blurHandler);
         cleanup();
-        focusedElement.__vvCleanup = null;
     };
-    focusedElement.addEventListener('blur', blurHandler);
 
-    // 聚焦后让布局先稳定一帧再判断（此时键盘可能还没弹起）
-    setTimeout(applyLayout, 80);
+    currentViewportResizeHandler = onViewportResize;
+    elementWithActiveResizeListener = focusedElement;
+    currentViewportCleanup = cleanup;
+
+    vv.addEventListener('resize', onViewportResize);
+    window.addEventListener('orientationchange', onOrientationChange);
+    focusedElement.addEventListener('blur', onBlur);
+
+    // 首次进入：等键盘动画起势后再量一次
+    setTimeout(() => applyLayout(false), 120);
 }
 
 // 为需要处理的文本输入框添加 focus 事件监听器
@@ -3920,25 +3902,41 @@ function isTextFileName(name) {
     return TEXT_FILE_EXTENSIONS.has(ext);
 }
 
-// 在适当位置添加大文件处理的函数
-// 定义分段读取文件的函数
-// ---- 上传（读取大文件）的暂停/继续/停止 ----
-// 和加解密进度条共用同一套按钮外观；这里只控制“分块读取”这一阶段。
-const uploadControl = { paused: false, stopped: false };
+// 进度条上的三个控制按钮：统一用内联 SVG。
+// iPhone 上 U+23F8/U+23F9（⏸/⏹）会被系统当 Emoji 渲染成彩色图标，只有 ▶ 是纯黑，
+// 所以这里不再依赖字体，全部用 currentColor 的矢量图形。
+const PROGRESS_CTRL_ICONS = {
+    resume: '<svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="M8 4.6v14.8L19.6 12z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><rect x="6.4" y="4.8" width="4" height="14.4" rx="1.2"/><rect x="13.6" y="4.8" width="4" height="14.4" rx="1.2"/></svg>',
+    stop: '<svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><rect x="5.6" y="5.6" width="12.8" height="12.8" rx="2.2"/></svg>'
+};
 
-function uploadGate() {
-    if (uploadControl.stopped) return Promise.reject(new Error('__STOPPED__'));
-    if (!uploadControl.paused) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-        const tick = () => {
-            if (uploadControl.stopped) return reject(new Error('__STOPPED__'));
-            if (!uploadControl.paused) return resolve();
-            setTimeout(tick, 80);
-        };
-        tick();
-    });
+function createProgressControls(labels, activeAction = 'resume') {
+    const wrap = document.createElement('div');
+    wrap.className = 'progress-controls';
+    [['resume', labels && labels.resume], ['pause', labels && labels.pause], ['stop', labels && labels.stop]]
+        .forEach(([action, label]) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'progress-ctrl-btn' + (action === activeAction ? ' active' : '');
+            btn.dataset.action = action;
+            if (label) {
+                btn.title = label;
+                btn.setAttribute('aria-label', label);
+            }
+            btn.innerHTML = PROGRESS_CTRL_ICONS[action];
+            wrap.appendChild(btn);
+        });
+    return wrap;
 }
 
+// 用户主动停止（worker 或上传读取）统一用这个标记，调用方静默处理
+function isStopError(error) {
+    return String((error && error.message) || error || '').includes('__STOPPED__');
+}
+
+// 在适当位置添加大文件处理的函数
+// 定义分段读取文件的函数
 function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
     return new Promise((resolve, reject) => {
         // 大文件处理开始
@@ -4010,34 +4008,17 @@ function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
             // 创建临时显示用的进度元素，移除底部文字描述
             let progressElement = document.createElement('div');
             progressElement.className = 'progress-bar-container file-upload-progress';
-            const __upsLblResume = (window.getTranslation ? window.getTranslation('progressResume') : 'Resume');
-            const __upsLblPause = (window.getTranslation ? window.getTranslation('progressPause') : 'Pause');
-            const __upsLblStop = (window.getTranslation ? window.getTranslation('progressStop') : 'Stop');
             progressElement.innerHTML = `
                 <div class="progress-bar">
                     <div class="progress-bar-fill" style="width: 0%"></div>
                 </div>
                 <div class="progress-text">0%</div>
-                ${progressControlsHTML(__upsLblResume, __upsLblPause, __upsLblStop)}
             `;
-
-            // 本次读取的控制状态归零，并绑定按钮（与加解密进度条同样的高亮/按下效果）
-            uploadControl.paused = false;
-            uploadControl.stopped = false;
-            const __uploadSetActive = (action) => {
-                progressElement.querySelectorAll('.progress-ctrl-btn').forEach(b => {
-                    b.classList.toggle('active', b.dataset.action === action);
-                });
-            };
-            progressElement.querySelectorAll('.progress-ctrl-btn').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const action = btn.dataset.action;
-                    __uploadSetActive(action);
-                    if (action === 'pause') uploadControl.paused = true;
-                    else if (action === 'resume') uploadControl.paused = false;
-                    else if (action === 'stop') { uploadControl.stopped = true; uploadControl.paused = false; }
-                });
-            });
+            progressElement.appendChild(createProgressControls({
+                resume: window.getTranslation('progressResume'),
+                pause: window.getTranslation('progressPause'),
+                stop: window.getTranslation('progressStop')
+            }));
 
             // 读取/编码失败时：进度条动画回退到 0% 再淡出移除（不要停在半路或绿色完成态）
             const rollbackUploadProgress = () => {
@@ -4099,28 +4080,66 @@ function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
             // let progressFill = progressElement.querySelector('.progress-bar-fill');
             // let progressText = progressElement.querySelector('.progress-text');
             
+            // 暂停 / 继续 / 停止：读取阶段由这三个标志控制（拼接阶段很短，不再单独中断）
+            let uploadPaused = false;
+            let uploadAborted = false;
+            let uploadSettled = false;
+            let resumeTimer = null;
+
+            const settleOnce = (fn, value) => {
+                if (uploadSettled) return;
+                uploadSettled = true;
+                fn(value);
+            };
+
             function readNextChunk() {
-                let slice = file.slice(offset, offset + effectiveChunkSize);
-                reader.readAsArrayBuffer(slice);
-            }
-            
-            reader.onload = async function(e) {
-                // 暂停/停止：在每一块之间生效（停止会直接中止本次读取）
-                try {
-                    await uploadGate();
-                } catch (gateErr) {
-                    rollbackUploadProgress();
-                    reject(gateErr);
+                if (uploadAborted) return;
+                if (uploadPaused) {
+                    if (resumeTimer) clearTimeout(resumeTimer);
+                    resumeTimer = setTimeout(readNextChunk, 120);
                     return;
                 }
+                const slice = file.slice(offset, offset + effectiveChunkSize);
+                reader.readAsArrayBuffer(slice);
+            }
+
+            const uploadControlButtons = progressElement.querySelectorAll('.progress-ctrl-btn');
+            const setUploadControlActive = (action) => {
+                uploadControlButtons.forEach(b => b.classList.toggle('active', b.dataset.action === action));
+            };
+            uploadControlButtons.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const action = btn.dataset.action;
+                    setUploadControlActive(action);
+                    if (action === 'pause') {
+                        uploadPaused = true;
+                    } else if (action === 'resume') {
+                        uploadPaused = false;
+                        readNextChunk();
+                    } else if (action === 'stop') {
+                        uploadAborted = true;
+                        uploadPaused = false;
+                        if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
+                        try { reader.abort(); } catch (err) { /* 忽略 */ }
+                        rollbackUploadProgress();
+                        settleOnce(reject, new Error('__STOPPED__'));
+                    }
+                });
+            });
+
+            reader.onload = function(e) {
+                if (uploadAborted) return;
                 // 转换为Uint8Array并存储在chunks数组中
                 let chunk = new Uint8Array(e.target.result);
                 chunks.push(chunk);
                 
                 // 更新进度条 - 为读取过程分配50%的进度
-                let percentComplete = Math.min(50, Math.floor((chunks.length / totalChunks) * 50));
-                progressFill.style.width = `${percentComplete}%`;
-                progressText.textContent = `${percentComplete}%`;
+                // 暂停时即使有一块正在读取，也不要把进度条往前推（视觉上应当立刻停住）
+                if (!uploadPaused) {
+                    let percentComplete = Math.min(50, Math.floor((chunks.length / totalChunks) * 50));
+                    progressFill.style.width = `${percentComplete}%`;
+                    progressText.textContent = `${percentComplete}%`;
+                }
                 
                 // 检查是否完成
                 offset += effectiveChunkSize;
@@ -4143,7 +4162,7 @@ function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
                             result.isPlainText = true;
                             chunks = null;
                             setTimeout(() => { progressElement.classList.remove('visible'); setTimeout(() => progressElement.remove(), 300); }, 200);
-                            resolve(result);
+                            settleOnce(resolve, result);
                         } catch (err) {
                             console.error('文本文件解码失败:', err);
                             rollbackUploadProgress();
@@ -4174,20 +4193,21 @@ function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
                                 setTimeout(() => progressElement.remove(), 300);
                             }, 500);
 
-                            resolve(result);
+                            settleOnce(resolve, result);
                         } catch (error) {
                             console.error('Error assembling file bytes:', error);
                             rollbackUploadProgress();
-                            reject(error);
+                            settleOnce(reject, error);
                         }
                     }, 10); 
                 }
             };
             
             reader.onerror = function(error) {
+                if (uploadAborted) return; // 用户主动停止：reader.abort() 也会走到这里
                 console.error('Error reading file chunk:', error);
                 rollbackUploadProgress();
-                reject(error);
+                settleOnce(reject, error);
             };
             
             // 开始读取第一块
