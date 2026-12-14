@@ -146,11 +146,13 @@ body {
     display: flex;
     justify-content: center;
     height: 40px;
+    width: 100%; /* 全宽锚点：下拉菜单 left:50% 永远以整行中点为基准，不随副标题文字长短移动 */
 }
 
 .subtitle {
     display: flex;
     align-items: center;
+    justify-content: center; /* 固定 min-width 后文字仍居中（短文案不会贴左） */
     color: var(--subtitle-color); /* Use the unified variable */
     font-size: 20px;
     font-weight: 500;

@@ -91,8 +91,7 @@ const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v3|no-password';
 const ENVELOPE_ALGORITHM_KEYS = Object.keys(optionAlgorithmSelectionMap);
 const ENVELOPE_ITERATION_KEYS = Object.keys(optionIterationsCountMap);
 const ENVELOPE_BASE_KEYS = Object.keys(optionBaseValueMap);
-// KDF 档位：索引写进公开头。0 = PBKDF2；1..6 = Argon2id 各内存档
-// 参数：32/64/128/256 用 t=3；512 用 t=2；1024 用 t=1（后两档与 256×t3 工作量同阶，靠内存换 GPU 并行度）
+// KDF 档位：索引写进公开头。0 = PBKDF2；1..6 = Argon2id 各内存档（统一 t=3、p=1）
 const ENVELOPE_KDF_KEYS = [
   'PBKDF2',
   'Argon2id-32', 'Argon2id-64', 'Argon2id-128',
@@ -103,8 +102,8 @@ const KDF_PARAMS = {
   'Argon2id-64':   { memKiB: 65536,   timeCost: 3, parallelism: 1 },
   'Argon2id-128':  { memKiB: 131072,  timeCost: 3, parallelism: 1 },
   'Argon2id-256':  { memKiB: 262144,  timeCost: 3, parallelism: 1 },
-  'Argon2id-512':  { memKiB: 524288,  timeCost: 2, parallelism: 1 },
-  'Argon2id-1024': { memKiB: 1048576, timeCost: 1, parallelism: 1 }
+  'Argon2id-512':  { memKiB: 524288,  timeCost: 3, parallelism: 1 },
+  'Argon2id-1024': { memKiB: 1048576, timeCost: 3, parallelism: 1 }
 };
 
 const ENVELOPE_VERSION_KEYS = [
@@ -677,7 +676,7 @@ async function loadEmojiLibrary(versionKey) {
 /**
  * 按 KDF 档位派生主密钥材料。
  * - PBKDF2：iterations 来自 UI/头部
- * - Argon2id：按档位取 KDF_PARAMS（内存 32..1024 MiB，t 随档位固定）
+ * - Argon2id：按档位取 KDF_PARAMS（内存 32..1024 MiB，统一 t=3 / p=1）
  * @param {string} password
  * @param {Uint8Array} kdfSalt 21 字节：16 盐 + 4 档位 + KDF 档
  * @param {object} params 含 kdfIndex；PBKDF2 时还需 iterations

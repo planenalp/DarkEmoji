@@ -2923,10 +2923,42 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
     }
 });
 
+
+// 副标题固定为「所有状态里最宽文案」的宽度：切换算法/KDF/迭代/基数/版本时，
+// 副标题（及上方区域）的左右边缘不再随文字长短移动。菜单本身已锚定在全宽容器上，这是双保险。
+function stabilizeSubtitleWidth() {
+    if (!cipherSubtitle) return;
+    const parent = cipherSubtitle.parentElement;
+    const cs = window.getComputedStyle(cipherSubtitle);
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap;';
+    probe.style.fontFamily = cs.fontFamily;
+    probe.style.fontSize = cs.fontSize;
+    probe.style.fontWeight = cs.fontWeight;
+    probe.style.letterSpacing = cs.letterSpacing;
+    const samples = [
+        '| ChaCha | Argon2id | 1024 MB | 2048 | v17.0 |',
+        '| ChaCha | PBKDF2 | 50M | 2048 | v17.0 |',
+        '| AES | PBKDF2 | 100k | 64 | v13.1 |'
+    ];
+    document.body.appendChild(probe);
+    let max = 0;
+    for (const t of samples) {
+        probe.textContent = t;
+        max = Math.max(max, probe.getBoundingClientRect().width);
+    }
+    probe.remove();
+    const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const need = Math.ceil(max + pad);
+    const avail = parent ? parent.clientWidth : need;
+    cipherSubtitle.style.minWidth = need <= avail ? need + 'px' : '';
+}
+
 // Initialize on page load - MODIFIED
 document.addEventListener('DOMContentLoaded', () => {
     initializeMenuState();
     updateSubtitle();
+    stabilizeSubtitleWidth();
     syncOptionExclusionState();
     updateInputButtonState(); 
     updatePasswordButtonState(); 
@@ -2936,6 +2968,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Apply initial language setting - REMOVED (Handled in language.js)
     // setLanguage(currentLanguage);
+
+    // 视口变化 / 字体就绪后重算副标题固定宽度（字体大小随断点变化）
+    let __subWidthTimer = null;
+    const __reStabilizeSubtitle = () => {
+        clearTimeout(__subWidthTimer);
+        __subWidthTimer = setTimeout(stabilizeSubtitleWidth, 120);
+    };
+    window.addEventListener('resize', __reStabilizeSubtitle);
+    window.addEventListener('orientationchange', __reStabilizeSubtitle);
+    if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(__reStabilizeSubtitle).catch(() => {});
+    }
 
     // Language Selector Logic - REMOVED (Handled in language.js)
     // if (languageLink && languageDropdown && languageOptions.length > 0) { ... }
