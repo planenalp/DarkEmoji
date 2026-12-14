@@ -240,6 +240,7 @@ body {
 /* Add scroll behavior to Cipher and Base rows */
 #optionAlgorithm,
 #optionIterations,
+#optionArgon2Mem,
 #optionBase,
 #optionEmojiVersion,
 #optionDummyEmoji {
@@ -333,6 +334,7 @@ body {
 /* Style Cipher/Base rows like button groups */
 #optionAlgorithm,
 #optionIterations,
+#optionArgon2Mem,
 #optionBase
 /* .emoji-option-row */ /* Removed */ {
     border: 1px solid var(--input-border);
@@ -359,6 +361,7 @@ body {
 /* Specific styles for buttons INSIDE Cipher/Base rows (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu,
 #optionIterations .mode-btn-menu,
+#optionArgon2Mem .mode-btn-menu,
 #optionBase .mode-btn-menu
 /* .emoji-option-row .mode-btn-menu */ /* Removed */ {
     /* flex: 1; */ /* REMOVED: Let JS handle width */
@@ -370,6 +373,7 @@ body {
 /* Remove right border from the last button in Cipher/Base groups (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
+#optionArgon2Mem .mode-btn-menu:last-child,
 #optionBase .mode-btn-menu:last-child
 /* .emoji-option-row .mode-btn-menu:last-child */ /* Removed */ {
     border-right: none;
@@ -378,6 +382,7 @@ body {
 /* Apply border-radius to the first button's left corners in Cipher/Base groups (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu:first-child,
 #optionIterations .mode-btn-menu:first-child,
+#optionArgon2Mem .mode-btn-menu:first-child,
 #optionBase .mode-btn-menu:first-child
 /* .emoji-option-row .mode-btn-menu:first-child */ /* Removed */ {
     border-top-left-radius: 5px; /* Slightly less than container radius */
@@ -387,6 +392,7 @@ body {
 /* Apply border-radius to the last button's right corners in Cipher/Base groups (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
+#optionArgon2Mem .mode-btn-menu:last-child,
 #optionBase .mode-btn-menu:last-child
 /* .emoji-option-row .mode-btn-menu:last-child */ /* Removed */ {
     border-top-right-radius: 5px;
@@ -396,6 +402,7 @@ body {
 /* Remove press effect specifically from Cipher/Base buttons (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu:active,
 #optionIterations .mode-btn-menu:active,
+#optionArgon2Mem .mode-btn-menu:active,
 #optionBase .mode-btn-menu:active
 /* .emoji-option-row .mode-btn-menu:active */ /* Removed */ {
     transform: none; /* Override scaling effect */
@@ -983,6 +990,7 @@ input[type="text"]:focus {
 /* Style Cipher/Base rows like button groups */
 #optionAlgorithm,
 #optionIterations,
+#optionArgon2Mem,
 #optionBase,
 /* Remove #optionEmojiVersion from this group, handled by .emoji-option-row */
 .emoji-option-row {
@@ -1006,6 +1014,7 @@ input[type="text"]:focus {
 /* Specific styles for buttons INSIDE Cipher/Base rows AND the new emoji rows */
 #optionAlgorithm .mode-btn-menu,
 #optionIterations .mode-btn-menu,
+#optionArgon2Mem .mode-btn-menu,
 #optionBase .mode-btn-menu,
 /* #optionEmojiVersion .mode-btn-menu, */ /* Replace with .emoji-option-row */
 .emoji-option-row .mode-btn-menu {
@@ -1018,6 +1027,7 @@ input[type="text"]:focus {
 /* Remove right border from the last button in Cipher/Base groups AND the new emoji rows */
 #optionAlgorithm .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
+#optionArgon2Mem .mode-btn-menu:last-child,
 #optionBase .mode-btn-menu:last-child,
 /* #optionEmojiVersion .mode-btn-menu:last-child, */ /* Replace with .emoji-option-row */
 .emoji-option-row .mode-btn-menu:last-child {
@@ -1027,6 +1037,7 @@ input[type="text"]:focus {
 /* Apply border-radius to the first button's left corners in Cipher/Base groups AND the new emoji rows */
 #optionAlgorithm .mode-btn-menu:first-child,
 #optionIterations .mode-btn-menu:first-child,
+#optionArgon2Mem .mode-btn-menu:first-child,
 #optionBase .mode-btn-menu:first-child,
 /* #optionEmojiVersion .mode-btn-menu:first-child, */ /* Replace with .emoji-option-row */
 .emoji-option-row .mode-btn-menu:first-child {
@@ -1037,6 +1048,7 @@ input[type="text"]:focus {
 /* Apply border-radius to the last button's right corners in Cipher/Base groups AND the new emoji rows */
 #optionAlgorithm .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
+#optionArgon2Mem .mode-btn-menu:last-child,
 #optionBase .mode-btn-menu:last-child,
 /* #optionEmojiVersion .mode-btn-menu:last-child, */ /* Replace with .emoji-option-row */
 .emoji-option-row .mode-btn-menu:last-child {
@@ -1047,6 +1059,7 @@ input[type="text"]:focus {
 /* Remove press effect specifically from Cipher/Base buttons AND the new emoji grid buttons */
 #optionAlgorithm .mode-btn-menu:active,
 #optionIterations .mode-btn-menu:active,
+#optionArgon2Mem .mode-btn-menu:active,
 #optionBase .mode-btn-menu:active,
 #optionEmojiVersion .mode-btn-menu:active,
 #optionDummyEmoji .mode-btn-menu:active
@@ -1434,6 +1447,7 @@ input[type="text"]:focus {
     /* Ensure horizontal scroll for option groups on mobile */
     #optionAlgorithm,
     #optionIterations,
+    #optionArgon2Mem,
     #optionBase {
         max-width: 100%; /* Ensure they don't overflow dropdown padding */
         overflow-x: auto;
@@ -1725,11 +1739,3 @@ input[type="text"]:focus {
     margin-bottom: 0;
 }
 
-/* === Argon2id 选中时：迭代次数行不可用（Argon2 参数固定为 64 MiB / t=3 / p=1） ===
-   仍可点击（点了会自动切回 PBKDF2 的档位），视觉上灰掉以示“当前不参与派生”。 */
-#optionIterations.option-disabled {
-    opacity: 0.35;
-}
-#optionIterations.option-disabled .mode-btn-menu {
-    cursor: not-allowed;
-}

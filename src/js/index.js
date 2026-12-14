@@ -35,6 +35,9 @@ const container = document.querySelector('.container'); // Get container element
 // New Option Groups
 const optionAlgorithmContainer = document.getElementById('optionAlgorithm');
 const optionKdfContainer = document.getElementById('optionKdf');
+const optionArgon2MemContainer = document.getElementById('optionArgon2Mem');
+const optionIterationsLabelEl = document.getElementById('optionIterationsLabel');
+const optionArgon2MemLabelEl = document.getElementById('optionArgon2MemLabel');
 const optionIterationsContainer = document.getElementById('optionIterations');
 const optionBaseContainer = document.getElementById('optionBase');
 const optionEmojiContainer = document.getElementById('optionEmojiVersion');
@@ -68,6 +71,7 @@ let isCopying = false; // Flag to prevent expansion during copy
 let currentEncrypt = 'AES-256-GCM';
 let currentIterations = 'Iterations-100k'; // ADDED Iterations state
 let currentKdf = 'PBKDF2'; // KDF：PBKDF2（默认）| Argon2id
+let currentArgon2Mem = 'Argon2id-64'; // Argon2id 内存档（默认 64 MB）
 let currentEncode = 'Base64';
 let currentEmoji = 'Emoji-v13.1'; // CHANGED DEFAULT
 
@@ -308,10 +312,12 @@ function updateSubtitle() {
     } else if (shortEncrypt.startsWith('ChaCha')) {
         shortEncrypt = 'ChaCha';
     }
-    const kdfLabel = currentKdf === 'Argon2id'
-        ? 'Argon2id'
-        : `PBKDF2 ${String(currentIterations || '').replace('Iterations-', '')}`;
-    cipherSubtitle.textContent = `| ${shortEncrypt} | ${kdfLabel} | ${String(currentEncode || '').replace('Base', '')} | ${String(currentEmoji || '').replace('Emoji-', '')} |`;
+    const isArgon = currentKdf === 'Argon2id';
+    const kdfName = isArgon ? 'Argon2id' : 'PBKDF2';
+    const kdfCost = isArgon
+        ? String(currentArgon2Mem || 'Argon2id-64').replace('Argon2id-', '') + ' MB'
+        : String(currentIterations || '').replace('Iterations-', '');
+    cipherSubtitle.textContent = `| ${shortEncrypt} | ${kdfName} | ${kdfCost} | ${String(currentEncode || '').replace('Base', '')} | ${String(currentEmoji || '').replace('Emoji-', '')} |`;
 
 }
 
@@ -357,6 +363,7 @@ customBtn.addEventListener("click", () => {
     currentEncode = 'Base2048';
     currentEmoji = 'Emoji-v15.1'; // Keep this custom default or change if needed
     currentKdf = 'Argon2id';
+    currentArgon2Mem = 'Argon2id-64';
     
     // Now switch the mode; it will use the values set above
     switchCipherMode("custom");
@@ -388,6 +395,7 @@ function switchCipherMode(mode) {
         setActiveOption(optionBaseContainer, 'Base64');
         setActiveOption(optionEmojiContainer, 'Emoji-v13.1'); // CHANGED DEFAULT
         setActiveOption(optionKdfContainer, 'PBKDF2');
+        setActiveOption(optionArgon2MemContainer, currentArgon2Mem || 'Argon2id-64');
     } else {
         // When switching to custom, ensure the current selections are visually active
         setActiveOption(optionAlgorithmContainer, currentEncrypt);
@@ -395,6 +403,7 @@ function switchCipherMode(mode) {
         setActiveOption(optionBaseContainer, currentEncode);
         setActiveOption(optionEmojiContainer, currentEmoji); // ADDED
         setActiveOption(optionKdfContainer, currentKdf);
+        setActiveOption(optionArgon2MemContainer, currentArgon2Mem || 'Argon2id-64');
     }
         
     syncOptionExclusionState();
@@ -421,11 +430,17 @@ const BASE_1024 = 'Base1024';
 const EMOJI_V4 = 'Emoji-v4.0';
 const EMOJI_V5 = 'Emoji-v5.0';
 
+// 自适应单槽位：PBKDF2 显示「Iteration Count」，Argon2id 在同位置显示「Argon2id Memory」
+function syncKdfRowsVisibility() {
+    const isArgon = currentKdf === 'Argon2id';
+    if (optionIterationsLabelEl) optionIterationsLabelEl.style.display = isArgon ? 'none' : '';
+    if (optionIterationsContainer) optionIterationsContainer.style.display = isArgon ? 'none' : '';
+    if (optionArgon2MemLabelEl) optionArgon2MemLabelEl.style.display = isArgon ? '' : 'none';
+    if (optionArgon2MemContainer) optionArgon2MemContainer.style.display = isArgon ? '' : 'none';
+}
+
 function syncOptionExclusionState() {
-    // Argon2id 的参数是固定的（64 MiB / t=3 / p=1），迭代次数只对 PBKDF2 有意义
-    if (optionIterationsContainer) {
-        optionIterationsContainer.classList.toggle('option-disabled', currentKdf === 'Argon2id');
-    }
+    syncKdfRowsVisibility();
     if (optionBaseContainer) {
         const b2048 = optionBaseContainer.querySelector(`[data-value="${BASE_2048}"]`);
         if (b2048) b2048.classList.toggle('option-unavailable', currentEmoji === EMOJI_V4);
@@ -483,7 +498,19 @@ function setupOptionGroup(container, callback) {
 // Event listeners for new option groups
 setupOptionGroup(optionKdfContainer, (value) => {
     currentKdf = value;
-    syncOptionExclusionState();
+    if (value === 'Argon2id') {
+        currentArgon2Mem = currentArgon2Mem || 'Argon2id-64';
+        setActiveOption(optionArgon2MemContainer, currentArgon2Mem);
+    }
+    syncKdfRowsVisibility();
+    updateSubtitle();
+});
+
+setupOptionGroup(optionArgon2MemContainer, (value) => {
+    currentArgon2Mem = value;
+    currentKdf = 'Argon2id';
+    setActiveOption(optionKdfContainer, 'Argon2id');
+    syncKdfRowsVisibility();
     updateSubtitle();
 });
 
@@ -3882,7 +3909,7 @@ function getSelectedOptionValue(optionType) {
         case 'algorithm':
             return currentEncrypt || 'AES-256-GCM';
         case 'kdf':
-            return currentKdf || 'PBKDF2';
+            return currentKdf === 'Argon2id' ? (currentArgon2Mem || 'Argon2id-64') : 'PBKDF2';
         case 'iterations':
             return currentIterations || 'Iterations-100k';
         case 'base':
@@ -4272,14 +4299,21 @@ function setDecryptionOptions(options) {
   currentIterations = selectedIterations;
   currentEncode = selectedBase;
   currentEmoji = selectedEmojiVersion;
-  currentKdf = selectedKdf;
+  if (selectedKdf && String(selectedKdf).startsWith('Argon2id')) {
+    currentKdf = 'Argon2id';
+    currentArgon2Mem = String(selectedKdf).includes('-') ? selectedKdf : 'Argon2id-64';
+  } else {
+    currentKdf = 'PBKDF2';
+  }
   
   // 更新UI选项
   setActiveOption(optionAlgorithmContainer, selectedAlgorithm);
   setActiveOption(optionIterationsContainer, selectedIterations);
   setActiveOption(optionBaseContainer, selectedBase);
   setActiveOption(optionEmojiContainer, selectedEmojiVersion);
-  setActiveOption(optionKdfContainer, selectedKdf);
+  setActiveOption(optionKdfContainer, currentKdf);
+  setActiveOption(optionArgon2MemContainer, currentArgon2Mem);
+  syncKdfRowsVisibility();
   
   // 检查是否切换到Custom模式
   if (selectedAlgorithm === 'AES-256-GCM' && 
