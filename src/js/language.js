@@ -39,6 +39,7 @@ const translations = {
         alertCopyTextFailed: 'Failed to copy text.',
         alertBinaryUseDownload: 'This is a binary file: it was decrypted to raw bytes. Use Download to save it.',
         toastPasswordIgnored: 'This ciphertext has no password set, so the password you entered was ignored.',
+        toastPasswordSaferDefaults: 'Password set: switched to Custom with stronger defaults (Iterations 1M). You can still change any option.',
         alertPasteTextFailed: 'Failed to paste text.',
         alertEncryptError: 'Encryption failed',
         alertEncryptSelfCheckFailed:
@@ -117,6 +118,7 @@ const translations = {
         alertCopyTextFailed: '复制文本失败。',
         alertBinaryUseDownload: '这是二进制文件，已还原为原始字节，请用「下载」保存。',
         toastPasswordIgnored: '这条密文没有设置密码，你输入的密码已被忽略。',
+        toastPasswordSaferDefaults: '已设置密码：自动切换到 Custom 并提升默认强度（迭代 1M）；你仍可自由修改任何选项。',
         alertPasteTextFailed: '粘贴文本失败。',
         alertEncryptError: '加密失败',
         alertEncryptSelfCheckFailed:
@@ -191,6 +193,7 @@ const translations = {
         alertCopyTextFailed: '複製文字失敗。',
         alertBinaryUseDownload: '這是二進位檔案，已還原為原始位元組，請用「下載」儲存。',
         toastPasswordIgnored: '這條密文沒有設定密碼，你輸入的密碼已被忽略。',
+        toastPasswordSaferDefaults: '已設定密碼：自動切換到 Custom 並提升預設強度（迭代 1M）；你仍可自由修改任何選項。',
         alertPasteTextFailed: '貼上文字失敗。',
         alertEncryptError: '加密失敗',
         alertEncryptSelfCheckFailed:
@@ -265,6 +268,7 @@ const translations = {
         alertCopyTextFailed: 'テキストのコピーに失敗しました。',
         alertBinaryUseDownload: 'バイナリファイルです（復号結果は生のバイト列）。「ダウンロード」で保存してください。',
         toastPasswordIgnored: 'この暗号文はパスワード未設定のため、入力したパスワードは無視されました。',
+        toastPasswordSaferDefaults: 'パスワードを設定しました：Custom に切り替え、既定の強度を上げました（反復 1M）。各項目は自由に変更できます。',
         alertPasteTextFailed: 'テキストの貼り付けに失敗しました。',
         alertEncryptError: '暗号化に失敗しました',
         alertEncryptSelfCheckFailed:
@@ -343,6 +347,7 @@ const translations = {
         alertCopyTextFailed: '텍스트 복사에 실패했습니다.',
         alertBinaryUseDownload: '바이너리 파일입니다(복호화 결과는 원본 바이트). 「다운로드」로 저장하세요.',
         toastPasswordIgnored: '이 암호문에는 비밀번호가 설정되어 있지 않아 입력한 비밀번호가 무시되었습니다.',
+        toastPasswordSaferDefaults: '비밀번호가 설정되어 Custom으로 전환하고 기본 강도를 높였습니다(반복 1M). 각 옵션은 자유롭게 변경할 수 있습니다.',
         alertPasteTextFailed: '텍스트 붙여넣기에 실패했습니다.',
         alertEncryptError: '암호화에 실패했습니다',
         alertEncryptSelfCheckFailed:
@@ -420,6 +425,7 @@ const translations = {
         alertCopyTextFailed: 'Не удалось скопировать текст.',
         alertBinaryUseDownload: 'Это двоичный файл: результатом расшифровки являются исходные байты. Сохраните его кнопкой «Скачать».',
         toastPasswordIgnored: 'В этом шифртексте пароль не задан, поэтому введённый пароль был проигнорирован.',
+        toastPasswordSaferDefaults: 'Пароль задан: включён режим Custom с повышенной стойкостью (итераций 1M). Любой параметр можно изменить вручную.',
         alertPasteTextFailed: 'Не удалось вставить текст.',
         alertEncryptError: 'Не удалось зашифровать',
         alertEncryptSelfCheckFailed:

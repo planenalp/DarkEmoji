@@ -1326,7 +1326,7 @@ input[type="text"]:focus {
 .main-btn:focus-visible,
 .language-option:focus-visible,
 #downloadFileArea:focus-visible,
-.file-drop-area:has(.file-input:focus-visible) {
+.file-drop-area:focus-visible {
     box-shadow: inset 0 0 0 2px var(--button-hover);
 }
 
