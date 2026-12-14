@@ -2899,6 +2899,14 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeMenuState();
     updateSubtitle();
     syncOptionExclusionState();
+
+    // 预热：页面加载即拉取词表 + 创建 Worker + 注册词表，消除首次输入的一次性等待
+    try {
+        if (typeof preloadEmojiLibraryForCurrentVersion === 'function') {
+            preloadEmojiLibraryForCurrentVersion(currentEmoji).catch(() => {});
+        }
+    } catch (e) { /* 忽略预热错误 */ }
+
     updateInputButtonState(); 
     updatePasswordButtonState(); 
     updatePasswordVisibilityState(); 

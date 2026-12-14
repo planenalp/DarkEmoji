@@ -704,6 +704,32 @@ async function getAlphabetStats(versionKey, baseN) {
 }
 
 /**
+ * 页面加载即预热：拉取公开头字母表 + 当前版本词表，创建常驻 Worker，并把词表注册进去。
+ * 目的是把「首次输入时的一次性初始化」提前到页面加载阶段，让第一次加密不再额外等待。
+ * 预热失败不阻塞页面——真正加解密时仍有兜底（懒加载）路径。
+ * @param {string} versionKey 当前 Emoji 版本键，例如 'Emoji-v12.0'
+ */
+async function preloadEmojiLibraryForCurrentVersion(versionKey) {
+  try {
+    // 公开头字母表（首字母编码用）+ 当前版本词表，都只 fetch/解析一次
+    await Promise.all([
+      getEnvelopeHeaderAlphabet(),
+      loadEmojiLibrary(versionKey)
+    ]);
+    if (!persistentWorker || !workerReady) {
+      await initializePersistentWorker();
+    }
+    if (persistentWorker && workerReady && !__registeredWorkerLibraries.has(versionKey)) {
+      const lib = await loadEmojiLibrary(versionKey);
+      await callWorkerPersistent('registerEmojiLibrary', { libraryKey: versionKey, emojiLibrary: lib });
+      __registeredWorkerLibraries.add(versionKey);
+    }
+  } catch (e) {
+    // 预热失败不阻塞页面，首次真正使用时仍会兜底初始化
+  }
+}
+
+/**
  * 按 KDF 档位派生主密钥材料。
  * - PBKDF2：iterations 来自 UI/头部
  * - Argon2id：按档位取 KDF_PARAMS（内存 32..1024 MiB，统一 t=3 / p=1）
