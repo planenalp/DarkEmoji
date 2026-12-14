@@ -207,6 +207,15 @@ body {
     text-align: center;
 }
 
+/* 菜单内最后一行不再额外留 margin：否则底部 = 15px padding + 10px margin，
+   会比左右/顶部宽出一截（四边看起来不等距）。
+   注意 #optionEmojiVersion 是 ID 选择器，普通 :last-child 压不住，得显式提高优先级。 */
+.dropdown-menu > :last-child,
+.dropdown-menu > #optionEmojiVersion:last-child,
+.dropdown-menu > #optionDummyEmoji:last-child {
+    margin-bottom: 0;
+}
+
 .dropdown-menu.show {
     /* Remove display: block */
     /* display: block; */ 
