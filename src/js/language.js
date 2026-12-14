@@ -538,13 +538,6 @@ function setLanguage(lang) {
         window.refreshPredictionText();
     }
 
-    // Equalize button widths after text updates
-    if (window.equalizeRowButtonWidths && typeof window.equalizeRowButtonWidths === 'function') {
-        window.equalizeRowButtonWidths('#optionAlgorithm');
-        window.equalizeRowButtonWidths('#optionIterations');
-        window.equalizeRowButtonWidths('#optionBase');
-        window.equalizeRowButtonWidths('#optionEmojiVersion');
-    }
 }
 
 // Function to toggle language dropdown

@@ -2932,29 +2932,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updatePasswordButtonState(); 
     updatePasswordVisibilityState(); 
 
-    // Equalize button widths after initial render
-    equalizeRowButtonWidths('#optionAlgorithm');
-    equalizeRowButtonWidths('#optionIterations');
-    equalizeRowButtonWidths('#optionBase');
-    equalizeRowButtonWidths('#optionEmojiVersion');
-
-    // 字体加载完成、窗口缩放、设备旋转后，按钮文本宽度可能变化，重算等宽（防抖）。
-    // 语言切换已在 language.js 的 setLanguage 里单独重算，这里只补这三类时机。
-    let __equalizeTimer = null;
-    const __reequalizeRows = () => {
-        clearTimeout(__equalizeTimer);
-        __equalizeTimer = setTimeout(() => {
-            equalizeRowButtonWidths('#optionAlgorithm');
-            equalizeRowButtonWidths('#optionIterations');
-            equalizeRowButtonWidths('#optionBase');
-            equalizeRowButtonWidths('#optionEmojiVersion');
-        }, 150);
-    };
-    window.addEventListener('resize', __reequalizeRows);
-    window.addEventListener('orientationchange', __reequalizeRows);
-    if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(__reequalizeRows).catch(() => {});
-    }
+    // 行宽已由 CSS 固定（各行 100% + flex 等分），不再按文本宽度设置按钮 min-width
 
     // Apply initial language setting - REMOVED (Handled in language.js)
     // setLanguage(currentLanguage);
@@ -3686,36 +3664,7 @@ async function base64ToUnicode(base64) {
     }
 }
 
-// --- Function to Equalize Button Widths --- 
-function equalizeRowButtonWidths(containerSelector) {
-    const container = document.querySelector(containerSelector);
-    if (!container) return;
-
-    const buttons = container.querySelectorAll('.mode-btn-menu');
-    if (!buttons || buttons.length === 0) return;
-
-    let maxWidth = 0;
-    // First pass: find the maximum width
-    buttons.forEach(button => {
-        // Temporarily remove min-width to measure natural width
-        const originalMinWidth = button.style.minWidth;
-        button.style.minWidth = '0';
-        maxWidth = Math.max(maxWidth, button.scrollWidth);
-        // Restore original min-width (or remove if it wasn't set)
-        button.style.minWidth = originalMinWidth;
-    });
-
-    // Add a small buffer (e.g., 2px) for potential rounding/border issues
-    // maxWidth += 2; 
-
-    // Second pass: apply the maximum width as min-width
-    buttons.forEach(button => {
-        button.style.minWidth = `${maxWidth}px`;
-    });
-}
-
-// Make the equalize function globally accessible for language.js
-window.equalizeRowButtonWidths = equalizeRowButtonWidths;
+// 注：旧的 equalizeRowButtonWidths 已移除——各行固定 100% 宽、按钮用 flex 等分，不再按文字量设 min-width。
 
 // 添加更多事件监听，以确保文本输入时光标始终可见
 inputText.addEventListener('input', () => {

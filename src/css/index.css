@@ -1764,3 +1764,27 @@ input[type="text"]:focus {
     flex: 1 1 0;
     min-width: 0;
 }
+
+/* === 菜单统一宽度（03:25）===
+   此前每行按内容收缩：切换 KDF 或选最短/最长选项时菜单宽高会跳动（变形）。
+   现在菜单固定宽（border-box），所有选项行统一 100% 宽、按钮 flex 等分，不再按文字宽度设 min-width。
+   317 = 内容 285（Iterations 行所需最大值）+ 左右 padding 30 + 边框 2；小屏仍由既有 max-width 兜底。 */
+.dropdown-menu {
+    width: 317px;
+}
+#optionAlgorithm,
+#optionKdf,
+#optionIterations,
+#optionArgon2Mem,
+#optionBase,
+#optionEmojiVersion {
+    width: 100%;
+}
+#optionAlgorithm .mode-btn-menu,
+#optionKdf .mode-btn-menu,
+#optionIterations .mode-btn-menu,
+#optionArgon2Mem .mode-btn-menu,
+#optionBase .mode-btn-menu,
+#optionEmojiVersion .mode-btn-menu {
+    min-width: 0;
+}
