@@ -68,23 +68,10 @@ const optionBaseValueMap = {
   'Base8192': 8192
 };
 
-const optionDummyEmojPercentageMap = {
-  'DummyEmoji-0%': 0,
-  'DummyEmoji-5%': 5,
-  'DummyEmoji-10%': 10,
-  'DummyEmoji-20%': 20,
-  'DummyEmoji-30%': 30,
-  'DummyEmoji-40%': 40,
-  'DummyEmoji-50%': 50,
-  'DummyEmoji-60%': 60,
-  'DummyEmoji-70%': 70,
-  'DummyEmoji-80%': 80,
-  'DummyEmoji-90%': 90, 
-  'DummyEmoji-100%': 100
-};  
+  
 
 // ======== 加密信封 v2 ========
-// 密文 = [公开头 24 个字形][正文 BaseN 字形（密钥派生字母表，可夹杂 dummy）]
+// 密文 = [公开头 24 个字形][正文 BaseN 字形（密钥派生字母表）]
 // 公开头固定 29 字节，用「Emoji v4.0 词表前 1024 个」这套固定字母表按 Base1024 编码：
 //   [0..1] 0xDE 0x02 魔数/版本   [2] flags（bit0 = 使用了密码）
 //   [3..18] 16 字节随机盐        [19] 算法档 [20] 迭代档 [21] 基数档 [22] 词表版本档
@@ -108,7 +95,6 @@ const ENVELOPE_VERSION_KEYS = [
   'Emoji-v16.0', 'Emoji-v17.0', 'Emoji-v18.0', 'Emoji-v19.0', 'Emoji-v20.0',
   'Emoji-v21.0', 'Emoji-v22.0', 'Emoji-v23.0', 'Emoji-v24.0'
 ];
-const ENVELOPE_DUMMY_KEYS = Object.keys(optionDummyEmojPercentageMap);
 
 // ======== file:// 协议兼容层 ========
 // 当站点通过 file:// 直接打开（例如双击 index.html）时，浏览器因 origin 为 'null'
@@ -450,7 +436,7 @@ function buildEnvelopeHeaderBytes(header) {
   const fields = new Uint8Array(ENVELOPE_FIELD_BYTES);
   fields[0] = ENVELOPE_MAGIC_HI;
   fields[1] = ENVELOPE_VERSION;
-  fields[2] = (header.hasPassword ? 1 : 0) | ((header.dummyIndex & 0x0F) << 4);
+  fields[2] = header.hasPassword ? 1 : 0;   // 高 4 位（旧版 dummy 档）已废弃，固定 0
   fields[3] = header.algorithmIndex;
   fields[4] = header.iterationIndex;
   fields[5] = header.baseIndex;
@@ -526,7 +512,7 @@ function decodeEnvelopeHeader(cipherText, alphabet) {
   if (fields[0] !== ENVELOPE_MAGIC_HI || fields[1] !== ENVELOPE_VERSION) return null;
 
   const hasPassword = (fields[2] & 1) === 1;
-  const dummyIndex = (fields[2] >> 4) & 0x0F;
+  // fields[2] 高 4 位是旧版的 dummy 档位，现已废弃：读到就忽略（旧密文照样能解）
   const algorithmIndex = fields[3];
   const iterationIndex = fields[4];
   const baseIndex = fields[5];
@@ -535,7 +521,6 @@ function decodeEnvelopeHeader(cipherText, alphabet) {
   if (iterationIndex >= ENVELOPE_ITERATION_KEYS.length) return null;
   if (baseIndex >= ENVELOPE_BASE_KEYS.length) return null;
   if (versionIndex >= ENVELOPE_VERSION_KEYS.length) return null;
-  if (dummyIndex >= ENVELOPE_DUMMY_KEYS.length) return null;
 
   let bodyLength = 0;
   for (let i = 5; i >= 0; i--) bodyLength = bodyLength * 256 + fields[7 + i];
@@ -548,8 +533,6 @@ function decodeEnvelopeHeader(cipherText, alphabet) {
   return {
     hasPassword,
     salt,
-    dummyKey: ENVELOPE_DUMMY_KEYS[dummyIndex],
-    dummyIndex,
     algorithmIndex, iterationIndex, baseIndex, versionIndex,
     algorithmKey, iterationKey, baseKey, versionKey,
     algorithm: optionAlgorithmSelectionMap[algorithmKey],
@@ -675,7 +658,6 @@ async function loadEmojiLibrary(versionKey) {
  * @param {string} options.selectedAlgorithm - e.g., 'AES-256-GCM'
  * @param {string} options.selectedIterations - e.g., 'Iterations-100k'
  * @param {string} options.selectedBase - e.g., 'Base64'
- * @param {string} options.selectedDummyEmoji - e.g., 'DummyEmoji-0%'
  * @param {string} options.selectedEmojiVersion - e.g., 'Emoji-v13.1'
  * @returns {Promise<object>} A promise that resolves with an object containing the parameters.
  */
@@ -684,7 +666,6 @@ async function setupEncryption(options) {
     selectedAlgorithm,
     selectedIterations,
     selectedBase,
-    selectedDummyEmoji,
     selectedEmojiVersion 
   } = options;
 
@@ -692,13 +673,12 @@ async function setupEncryption(options) {
   const algorithm = optionAlgorithmSelectionMap[selectedAlgorithm];
   const iterations = optionIterationsCountMap[selectedIterations];
   let baseN = optionBaseValueMap[selectedBase];
-  const dummyPercentage = optionDummyEmojPercentageMap[selectedDummyEmoji];
   const emojiVersionKey = selectedEmojiVersion;
   let effectiveBaseKey = selectedBase;
 
-  if (algorithm === undefined || iterations === undefined || baseN === undefined || dummyPercentage === undefined || !emojiVersionKey) {
-      console.error("Failed to map selected options:", { algorithm, iterations, baseN, dummyPercentage, emojiVersionKey });
-      throw new Error(`One or more selected options could not be mapped to configuration values. Algorithm: ${selectedAlgorithm}, Iterations: ${selectedIterations}, Base: ${selectedBase}, Dummy: ${selectedDummyEmoji}, Version: ${selectedEmojiVersion}`);
+  if (algorithm === undefined || iterations === undefined || baseN === undefined || !emojiVersionKey) {
+      console.error("Failed to map selected options:", { algorithm, iterations, baseN, emojiVersionKey });
+      throw new Error(`One or more selected options could not be mapped to configuration values. Algorithm: ${selectedAlgorithm}, Iterations: ${selectedIterations}, Base: ${selectedBase}, Version: ${selectedEmojiVersion}`);
   }
 
   const versionIndex = ENVELOPE_VERSION_KEYS.indexOf(emojiVersionKey);
@@ -738,28 +718,16 @@ async function setupEncryption(options) {
     algorithm,
     iterations,
     baseN,
-    dummyPercentage,
     emojiLibrary,
     emojiVersionKey,
     algorithmIndex: ENVELOPE_ALGORITHM_KEYS.indexOf(algorithm),
     iterationIndex: ENVELOPE_ITERATION_KEYS.indexOf(selectedIterations),
     baseIndex: ENVELOPE_BASE_KEYS.indexOf(effectiveBaseKey),
-    versionIndex,
-    dummyIndex: ENVELOPE_DUMMY_KEYS.indexOf(selectedDummyEmoji)
+    versionIndex
   };
 }
 
 // --- Cryptographic Key Derivation and Seed Generation ---
-
-/**
- * Inserts dummy emojis randomly between grapheme clusters in a base string.
- * Uses Intl.Segmenter to correctly handle multi-codepoint emojis.
- * @param {string} baseString The string to insert dummies into (e.g., BaseN output).
- * @param {number} dummyPercentage Percentage of dummy emojis relative to baseString length (0-100).
- * @param {string[]} emojiLibrary Full emoji library.
- * @param {number[]} emojiSeedDummyIndices Indices defining the dummy emoji alphabet.
- * @returns {string} The string with dummy emojis inserted.
- */
 
 
 /**
@@ -884,8 +852,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         ['shuffle', 3],
         ['compress', 12],
         ['encrypt', 12],
-        ['baseN', 38],
-        ['dummies', 10],
+        ['baseN', 48],
         ['finalize', 4]
     ];
     const STAGE_OFFSETS = {};
@@ -940,8 +907,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         const derivedKeysAndSeeds = await callWorker('deriveKeysAndSeeds', {
             keyMaterial,
             baseN: params.baseN,
-            allIndices,
-            uniqueSaltIndices: []
+            allIndices
         }, updateProgress, ['hkdf', 'shuffle']);
 
         // 载荷（文件名/类型/原始字节）在 worker 内被打包、压缩、加密
@@ -972,21 +938,18 @@ async function encrypt(input, password, options, onProgress = () => {}) {
             iterationIndex: params.iterationIndex,
             baseIndex: params.baseIndex,
             versionIndex: params.versionIndex,
-            dummyIndex: params.dummyIndex,
             bodyLength: body.length
         });
         const headerAlphabet = await getEnvelopeHeaderAlphabet();
         const headerChars = encodeEnvelopeHeader(headerBytes, headerAlphabet);
 
-        const finalResult = await callWorker('combineBaseNAndDummies', {
+        const finalResult = await callWorker('combineBaseN', {
             headerString: headerChars,
             dataUint8ArrayBuffer: body.buffer,
             baseN: params.baseN,
             emojiLibrary: params.emojiLibrary,
-            emojiSeedRealIndices: derivedKeysAndSeeds.emojiSeedRealIndices,
-            dummyPercentage: params.dummyPercentage,
-            emojiSeedDummyIndices: derivedKeysAndSeeds.emojiSeedDummyIndices
-        }, updateProgress, ['baseN', 'dummies']);
+            emojiSeedRealIndices: derivedKeysAndSeeds.emojiSeedRealIndices
+        }, updateProgress, ['baseN']);
 
         onProgress(100);
         // 添加短暂延迟，让 UI 有时间更新显示 100% 进度
@@ -1189,7 +1152,6 @@ async function extractEncryptionParametersInWorker(inputContent, onProgress = ()
       selectedIterations: header.iterationKey,
       selectedBase: header.baseKey,
       selectedEmojiVersion: header.versionKey,
-      selectedDummyEmoji: header.dummyKey,
       hasPassword: header.hasPassword,
       header
     };
@@ -1306,7 +1268,7 @@ async function callWorkerPersistent(taskName, taskData, onProgress = () => {}, e
   }
   
   // 设置进度回调（除本任务外，还可按需转发 worker 内部子任务的进度，
-  // 例如 combineBaseNAndDummies 内部会上报 baseN / dummies，deriveKeysAndSeeds 内部会上报 hkdf / shuffle）
+  // 例如 combineBaseN 内部会上报 baseN，deriveKeysAndSeeds 内部会上报 hkdf / shuffle）
   const forwardTasks = new Set([taskName, ...(extraProgressTasks || [])]);
   const originalUpdateProgress = window.updateProgress;
   window.updateProgress = function(task, progress, subtask, compressionInfo) {

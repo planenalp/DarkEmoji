@@ -882,30 +882,16 @@ const SELF_CHECK_MAX_BYTES = 4 * 1024 * 1024;
 
 
 /**
- * 在基本字符串中以分块方式插入虚拟表情符号
- * 使用分块处理以避免阻塞
- * @param {string} baseString 基本字符串
- * @param {number} dummyPercentage 虚拟表情符号比例 (0-100%)
- * @param {string[]} emojiLibrary 表情符号库
- * @param {number[]} dummyIndices 虚拟表情符号索引
- * @returns {string} 插入虚拟表情符号后的字符串
- */
-
-
-/**
- * 将BaseN编码和虚拟表情符号插入合并在一起处理
- * 避免大型字符串在主线程和Worker之间传输
+ * BaseN 编码（流式）：把字节流直接编成表情符号字符串，并分片返回。
  * @param {Uint8Array} bytes 需要编码的字节数据
  * @param {number} baseN 基数
  * @param {string[]} emojiLibrary 完整表情符号库
  * @param {number[]} realIndices BaseN编码使用的表情符号索引
- * @param {number} dummyPercentage 虚拟表情符号比例
- * @param {number[]} dummyIndices 虚拟表情符号索引
  * @param {string} headerString 公开头字形（固定 24 个，位于密文最前面）
  * @returns {string} 最终的加密表情符号字符串
  */
-async function combineBaseNAndDummies(bytes, baseN, emojiLibrary, realIndices, dummyPercentage, dummyIndices, headerString) {
-  // 编码 + 插 dummy，全部流式完成，并按片返回。
+async function combineBaseN(bytes, baseN, emojiLibrary, realIndices, headerString) {
+  // 编码全部流式完成，并按片返回。
   // 这样单个密文字符串不会超过 V8 上限（约 5.37 亿字符）：100MB 输入的密文约 8 亿字符，
   // 只有分片才能绕开；而分片仍然是一条连续的 BaseN 位流（公开头在最前面），解密端逐块连续解码即可。
   const bitsPerChar = Math.log2(baseN);
@@ -917,17 +903,12 @@ async function combineBaseNAndDummies(bytes, baseN, emojiLibrary, realIndices, d
     throw new Error(`Worker: Real emoji alphabet (size ${alphabet.length}) too small for Base${baseN}.`);
   }
 
-  const dummyAlphabet = (dummyIndices || [])
-    .map(i => (i >= 0 && i < emojiLibrary.length ? emojiLibrary[i] : null))
-    .filter(e => e !== null && e !== undefined);
-
   const CHUNK_CHARS = 4 * 1024 * 1024;      // 每片约 400 万字符
   const JOIN_THRESHOLD = 8 * 1024 * 1024;   // 小于该长度仍返回单个字符串（保持旧行为）
   // 输入字节超过 4MB 时，密文字符串必然超过数千万字符，改为一产出一片就直接发给主线程，
   // 避免最后一次性 postMessage 一个近 GB 的对象（那会直接卡死/爆内存）。
   const STREAM_TO_MAIN = bytes.length > 4 * 1024 * 1024;
   const mask = (1 << bitsPerChar) - 1;
-  const dummyRatio = Math.max(0, Math.min(100, dummyPercentage || 0)) / 100;
 
   const chunks = [];
   // 公开头（24 个字形）永远在最前面，正文 BaseN 位流紧随其后
@@ -956,10 +937,6 @@ async function combineBaseNAndDummies(bytes, baseN, emojiLibrary, realIndices, d
   };
 
   const appendGlyph = (g) => {
-    // 按比例随机插入 dummy（解密端按“是否在真实字母表中”过滤，与插入位置无关）
-    if (dummyRatio > 0 && dummyAlphabet.length && Math.random() < dummyRatio) {
-      buffer += dummyAlphabet[(Math.random() * dummyAlphabet.length) | 0];
-    }
     buffer += g;
     if (buffer.length >= CHUNK_CHARS) flushChunk();
   };
@@ -988,7 +965,7 @@ async function combineBaseNAndDummies(bytes, baseN, emojiLibrary, realIndices, d
     appendGlyph(alphabet[(bitBuffer << (bitsPerChar - bitCount)) & mask]);
   }
 
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 95, subtask: 'finalizing' });
+  self.postMessage({ type: 'progress', task: 'baseN', progress: 95, subtask: 'finalizing' });
 
   // 自检：用解密侧同样的流式解码还原，与原始字节逐字节比对
   if (selfCheckDecoder) {
@@ -1007,7 +984,7 @@ async function combineBaseNAndDummies(bytes, baseN, emojiLibrary, realIndices, d
         }
       }
       if (!same) {
-        throw new Error(`SELF_CHECK_FAILED: 还原 ${back.length} 字节，原始 ${expected.length} 字节（base=${baseN}, dummy=${dummyPercentage}%）`);
+        throw new Error(`SELF_CHECK_FAILED: 还原 ${back.length} 字节，原始 ${expected.length} 字节（base=${baseN}）`);
       }
     } finally {
       self.postMessage = restorePost;
@@ -1017,7 +994,7 @@ async function combineBaseNAndDummies(bytes, baseN, emojiLibrary, realIndices, d
   flushChunk(); // 把最后一片（含盐值）收进去
 
   const finalLength = totalChars;
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 100, subtask: 'dummy_insertion_complete' });
+  self.postMessage({ type: 'progress', task: 'baseN', progress: 100, subtask: 'encoding_complete' });
 
   if (!STREAM_TO_MAIN && finalLength <= JOIN_THRESHOLD) {
     return chunks.join('');
@@ -1205,9 +1182,9 @@ async function decryptData(ciphertext, key, iv, algorithmName) {
 }
 
 /**
- * 单次流式完成「去 dummy + BaseN 解码」。
- * 大密文下如果先 removeDummyEmojis 拼出一个巨型字符串再 baseNDecode，
- * 会多占一整份密文大小的内存（数亿字符时就是几百 MB），这里合并成一遍遍历。
+ * 单次流式完成「BaseN 解码」（不在字母表内的字形自动跳过）。
+ * 大密文下如果先拼出整串再解码会多占一整份内存（数亿字符时就是几百 MB），
+ * 这里合并成一遍遍历。
  * @returns {Uint8Array} 解码后的字节
  */
 async function decodeBaseNFromEmojiString(inputString, realIndices, emojiLibrary, base, options = {}) {
@@ -1480,8 +1457,7 @@ self.onmessage = async function(e) {
     else if (data.task === 'deriveKeysAndSeeds') {
       const {
         keyMaterial,
-        allIndices,
-        uniqueSaltIndices
+        allIndices
       } = data;
 
       // HKDF for cipher key
@@ -1492,25 +1468,9 @@ self.onmessage = async function(e) {
       self.postMessage({ type: 'progress', task: 'hkdf', progress: 0, subtask: 'real' });
       const emojiKeyReal = await hkdfExpand(keyMaterial, "emojiKeyReal", 32);
 
-      // HKDF for dummy emoji key
-      self.postMessage({ type: 'progress', task: 'hkdf', progress: 0, subtask: 'dummy' });
-      const emojiKeyDummy = await hkdfExpand(keyMaterial, "emojiKeyDummy", 32);
-
-      // Shuffle indices for real emojis
+      // Shuffle indices for real emojis（排列由密钥派生，每条消息不同）
       self.postMessage({ type: 'progress', task: 'shuffle', progress: 0, subtask: 'real' });
       const shuffledRealIndices = await seededShuffleIndices(emojiKeyReal, allIndices);
-
-      // Shuffle indices for dummy emojis
-      self.postMessage({ type: 'progress', task: 'shuffle', progress: 0, subtask: 'dummy' });
-      const realIndicesSet = new Set(shuffledRealIndices.slice(0, data.baseN));
-      const saltIndicesSet = new Set(uniqueSaltIndices || []);
-
-      const availableDummyIndices = allIndices.filter(index =>
-        !realIndicesSet.has(index) &&
-        !saltIndicesSet.has(index)
-      );
-
-      const shuffledDummyIndices = await seededShuffleIndices(emojiKeyDummy, availableDummyIndices);
 
       self.postMessage({
         success: true,
@@ -1518,40 +1478,35 @@ self.onmessage = async function(e) {
         task: 'deriveKeysAndSeeds',
         result: {
           cipherKey: cipherKey,
-          emojiSeedRealIndices: shuffledRealIndices.slice(0, data.baseN),
-          emojiSeedDummyIndices: shuffledDummyIndices
+          emojiSeedRealIndices: shuffledRealIndices.slice(0, data.baseN)
         }
       }, [cipherKey]);
     }
 
-    // 处理合并的BaseN编码和虚拟表情符号插入任务
-    else if (data.task === 'combineBaseNAndDummies') {
+    // BaseN 编码任务
+    else if (data.task === 'combineBaseN') {
       const {
         dataUint8ArrayBuffer,  // 原始二进制数据
         baseN,                 // 基数
         emojiLibrary,          // 表情符号库
         emojiSeedRealIndices,  // BaseN使用的表情符号索引
-        dummyPercentage,       // 虚拟表情符号比例
-        emojiSeedDummyIndices, // 虚拟表情符号索引
         headerString           // 公开头字形（24 个）
       } = data;
 
       const bytes = new Uint8Array(dataUint8ArrayBuffer);
 
-      const finalString = await combineBaseNAndDummies(
+      const finalString = await combineBaseN(
         bytes,
         baseN,
         emojiLibrary,
         emojiSeedRealIndices,
-        dummyPercentage,
-        emojiSeedDummyIndices,
         headerString
       );
 
       self.postMessage({
         success: true,
         type: 'result',
-        task: 'combineBaseNAndDummies',
+        task: 'combineBaseN',
         result: finalString
       });
     }

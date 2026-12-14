@@ -37,7 +37,6 @@ const optionAlgorithmContainer = document.getElementById('optionAlgorithm');
 const optionIterationsContainer = document.getElementById('optionIterations');
 const optionBaseContainer = document.getElementById('optionBase');
 const optionEmojiContainer = document.getElementById('optionEmojiVersion');
-const optionDummyEmojiContainer = document.getElementById('optionDummyEmoji'); // ADDED
 
 // Button groups
 const inputButtons = {
@@ -69,7 +68,6 @@ let currentEncrypt = 'AES-256-GCM';
 let currentIterations = 'Iterations-100k'; // ADDED Iterations state
 let currentEncode = 'Base64';
 let currentEmoji = 'Emoji-v13.1'; // CHANGED DEFAULT
-let currentDummyEmoji = 'DummyEmoji-0%'; // ADDED Dummy Emoji state & % suffix
 
 // Theme state
 let isDarkTheme = localStorage.getItem('theme') !== 'light'; // Default to dark unless explicitly light
@@ -308,8 +306,7 @@ function updateSubtitle() {
     } else if (shortEncrypt.startsWith('ChaCha')) {
         shortEncrypt = 'ChaCha';
     }
-    // EXTENDED Subtitle to include DummyEmoji
-    cipherSubtitle.textContent = `| ${shortEncrypt} | ${String(currentIterations || '').replace('Iterations-', '')} | ${String(currentEncode || '').replace('Base', '')} | ${String(currentDummyEmoji || '').replace('DummyEmoji-', '').replace('%', '')}% | ${String(currentEmoji || '').replace('Emoji-', '')} |`; // Keep % in display
+    cipherSubtitle.textContent = `| ${shortEncrypt} | ${String(currentIterations || '').replace('Iterations-', '')} | ${String(currentEncode || '').replace('Base', '')} | ${String(currentEmoji || '').replace('Emoji-', '')} |`;
 
 }
 
@@ -343,7 +340,6 @@ defaultBtn.addEventListener("click", () => {
     currentIterations = "Iterations-100k"; // ADDED
     currentEncode = "Base64";
     currentEmoji = "Emoji-v13.1"; // CHANGED DEFAULT
-    currentDummyEmoji = 'DummyEmoji-0%'; // ADDED Default with %
     switchCipherMode("default");
     onEncryptionOptionsChanged();
 });
@@ -354,7 +350,6 @@ customBtn.addEventListener("click", () => {
     currentIterations = 'Iterations-1M'; // Custom default Iterations
     currentEncode = 'Base2048';
     currentEmoji = 'Emoji-v15.1'; // Keep this custom default or change if needed
-    currentDummyEmoji = 'DummyEmoji-5%'; // CHANGED Custom Default to 5%
     
     // Now switch the mode; it will use the values set above
     switchCipherMode("custom");
@@ -378,21 +373,18 @@ function switchCipherMode(mode) {
         currentIterations = 'Iterations-100k'; // ADDED
         currentEncode = 'Base64';
         currentEmoji = 'Emoji-v13.1'; // CHANGED DEFAULT
-        currentDummyEmoji = 'DummyEmoji-0%'; // ADDED Default with %
-        
+            
         // Select the default options visually in the custom sections
         setActiveOption(optionAlgorithmContainer, 'AES-256-GCM');
         setActiveOption(optionIterationsContainer, 'Iterations-100k'); // ADDED
         setActiveOption(optionBaseContainer, 'Base64');
         setActiveOption(optionEmojiContainer, 'Emoji-v13.1'); // CHANGED DEFAULT
-        setActiveOption(optionDummyEmojiContainer, 'DummyEmoji-0%'); // ADDED Default with %
     } else {
         // When switching to custom, ensure the current selections are visually active
         setActiveOption(optionAlgorithmContainer, currentEncrypt);
         setActiveOption(optionIterationsContainer, currentIterations); // ADDED
         setActiveOption(optionBaseContainer, currentEncode);
         setActiveOption(optionEmojiContainer, currentEmoji); // ADDED
-        setActiveOption(optionDummyEmojiContainer, currentDummyEmoji); // ADDED
     }
         
     syncOptionExclusionState();
@@ -452,8 +444,7 @@ function setupOptionGroup(container, callback) {
         if (currentEncrypt === 'AES-256-GCM' && 
             currentIterations === 'Iterations-100k' && // ADDED check
             currentEncode === 'Base64' && 
-            currentEmoji === 'Emoji-v13.1' &&
-            currentDummyEmoji === 'DummyEmoji-0%') { // CHANGED DEFAULT CHECK with %
+            currentEmoji === 'Emoji-v13.1') {
             // If the current combination *is* the default, switch to Default mode.
             // switchCipherMode will update buttons and subtitle.
             switchCipherMode('default');
@@ -504,11 +495,6 @@ setupOptionGroup(optionEmojiContainer, (value) => {
         setActiveOption(optionBaseContainer, currentEncode);
     }
     syncOptionExclusionState();
-    updateSubtitle();
-});
-
-setupOptionGroup(optionDummyEmojiContainer, (value) => { // ADDED
-    currentDummyEmoji = value;
     updateSubtitle();
 });
 
@@ -619,7 +605,7 @@ function switchMode(mode, saveState = true) {
 
 
 
-// === 加密输出体积预测（按当前算法/基数/Dummy 比例，显示在 Output 框） ===
+// === 加密输出体积预测（按当前算法/基数，显示在 Output 框） ===
 let __predictTimer = null;
 let __predictSeq = 0;
 let __emojiUnitStatsCache = null;
@@ -675,8 +661,7 @@ async function estimateCompressedBytes(file) {
 function getPredictionOptions() {
     const algorithm = getSelectedOptionValue('algorithm');
     const baseValue = optionBaseValueMap[getSelectedOptionValue('base')] || 64;
-    const dummyPct = parseInt(String(getSelectedOptionValue('dummyEmoji')).replace(/[^0-9]/g, ''), 10) || 0;
-    return { algorithm, baseValue, dummyPct };
+    return { algorithm, baseValue };
 }
 
 async function updateEncryptedSizePrediction() {
@@ -687,7 +672,7 @@ async function updateEncryptedSizePrediction() {
     if (encryptState.fullEncryptedOutput || (encryptState.outputChunks && encryptState.outputChunks.length)) return;
 
     const seq = ++__predictSeq;
-    const { baseValue, dummyPct } = getPredictionOptions();
+    const { baseValue } = getPredictionOptions();
     const file = encryptState.cachedInputData.file || null;
     let compressedBytes = encryptState.cachedInputData.estimatedCompressedBytes;
 
@@ -704,7 +689,7 @@ async function updateEncryptedSizePrediction() {
     }
     if (seq !== __predictSeq) return; // 期间又变了，丢弃这次结果
 
-    const glyphs = (compressedBytes * 8 / Math.log2(baseValue)) * (1 + dummyPct / 100);
+    const glyphs = compressedBytes * 8 / Math.log2(baseValue);
     let stats = { unitsPerGlyph: 5.3, utf8PerUnit: 2.15 };
     try {
         if (typeof currentEmojiLibrary !== 'undefined' && currentEmojiLibrary && currentEmojiLibrary.length) {
@@ -716,7 +701,7 @@ async function updateEncryptedSizePrediction() {
     const outMB = (chars * stats.utf8PerUnit) / (1024 * 1024);
 
     const shown = outMB >= 0.1 ? outMB.toFixed(1) : outMB.toFixed(2);
-    const text = window.getTranslation('outputSizePrediction', shown, String(baseValue), String(dummyPct));
+    const text = window.getTranslation('outputSizePrediction', shown, String(baseValue));
     if (encryptState.fullEncryptedOutput || (encryptState.outputChunks && encryptState.outputChunks.length)) return;
     outputText.value = text;
 }
@@ -830,7 +815,6 @@ async function runLiveEmojiPreview(token) {
         selectedAlgorithm: getSelectedOptionValue('algorithm'),
         selectedIterations: getSelectedOptionValue('iterations'),
         selectedBase: getSelectedOptionValue('base'),
-        selectedDummyEmoji: getSelectedOptionValue('dummyEmoji'),
         selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
     };
 
@@ -2560,7 +2544,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     selectedAlgorithm: getSelectedOptionValue('algorithm'),
                     selectedIterations: getSelectedOptionValue('iterations'),
                     selectedBase: getSelectedOptionValue('base'),
-                    selectedDummyEmoji: getSelectedOptionValue('dummyEmoji'),
                     selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
                 };
                 // console.log("Using encryption options:", encryptionOptions);
@@ -2746,7 +2729,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     selectedAlgorithm: getSelectedOptionValue('algorithm'),
                     selectedIterations: getSelectedOptionValue('iterations'),
                     selectedBase: getSelectedOptionValue('base'),
-                    selectedDummyEmoji: getSelectedOptionValue('dummyEmoji'),
                     selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
                 };
             
@@ -3874,8 +3856,6 @@ function getSelectedOptionValue(optionType) {
             return currentIterations || 'Iterations-100k';
         case 'base':
             return currentEncode || 'Base64';
-        case 'dummyEmoji':
-            return currentDummyEmoji || 'DummyEmoji-0%';
         case 'emojiVersion':
             return currentEmoji || 'Emoji-v13.1';
         default:
@@ -4252,7 +4232,6 @@ function setDecryptionOptions(options) {
     selectedAlgorithm,
     selectedIterations,
     selectedBase,
-    selectedDummyEmoji,
     selectedEmojiVersion
   } = options;
   
@@ -4260,22 +4239,19 @@ function setDecryptionOptions(options) {
   currentEncrypt = selectedAlgorithm;
   currentIterations = selectedIterations;
   currentEncode = selectedBase;
-  currentDummyEmoji = selectedDummyEmoji;
   currentEmoji = selectedEmojiVersion;
   
   // 更新UI选项
   setActiveOption(optionAlgorithmContainer, selectedAlgorithm);
   setActiveOption(optionIterationsContainer, selectedIterations);
   setActiveOption(optionBaseContainer, selectedBase);
-  setActiveOption(optionDummyEmojiContainer, selectedDummyEmoji);
   setActiveOption(optionEmojiContainer, selectedEmojiVersion);
   
   // 检查是否切换到Custom模式
   if (selectedAlgorithm === 'AES-256-GCM' && 
       selectedIterations === 'Iterations-100k' && 
       selectedBase === 'Base64' && 
-      selectedEmojiVersion === 'Emoji-v13.1' &&
-      selectedDummyEmoji === 'DummyEmoji-0%') {
+      selectedEmojiVersion === 'Emoji-v13.1') {
     switchCipherMode('default');
   } else {
     switchCipherMode('custom');
