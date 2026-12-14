@@ -15,7 +15,8 @@ const downloadFileArea = document.getElementById('downloadFileArea');
 const password = document.getElementById('password');
 const cipherSubtitle = document.getElementById('cipherSubtitle');
 const cipherMenu = document.getElementById('cipherMenu');
-const defaultBtn = document.getElementById('defaultBtn');
+const basicBtn = document.getElementById('basicBtn');
+const maxBtn = document.getElementById('maxBtn');
 const customBtn = document.getElementById('customBtn');
 const title = document.querySelector('.title');
 
@@ -64,16 +65,23 @@ const passwordButtons = {
 
 // Mode state
 let isEncryptMode = true;
-let isDefaultMode = true;
 let isCopying = false; // Flag to prevent expansion during copy
 
-// Cipher state
-let currentEncrypt = 'AES-256-GCM';
-let currentIterations = 'Iterations-100k'; // ADDED Iterations state
-let currentKdf = 'PBKDF2'; // KDF：PBKDF2（默认）| Argon2id
-let currentArgon2Mem = 'Argon2id-64'; // Argon2id 内存档（默认 64 MB）
-let currentEncode = 'Base64';
-let currentEmoji = 'Emoji-v13.1'; // CHANGED DEFAULT
+// ======== 预设：顶部三按钮 Standard / Max / Custom ========
+const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base2048', emoji: 'Emoji-v13.1' };
+const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-1024', encode: 'Base2048', emoji: 'Emoji-v13.1' };
+// Custom 首次点击时的初始值（旧 Custom 预设）；之后自动记住最近一次自定义选择
+const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base2048', emoji: 'Emoji-v15.1' };
+let activePreset = 'standard'; // 'standard' | 'max' | 'custom'
+let customSnapshot = null;
+
+// Cipher state（打开网页默认 = Standard 档）
+let currentEncrypt = PRESET_STANDARD.encrypt;
+let currentIterations = PRESET_STANDARD.iterations;
+let currentKdf = PRESET_STANDARD.kdf;
+let currentArgon2Mem = PRESET_STANDARD.argon2Mem;
+let currentEncode = PRESET_STANDARD.encode;
+let currentEmoji = PRESET_STANDARD.emoji;
 
 // Theme state
 let isDarkTheme = localStorage.getItem('theme') !== 'light'; // Default to dark unless explicitly light
@@ -321,17 +329,75 @@ function updateSubtitle() {
 
 }
 
-// Initialize menu state
+// ======== 预设逻辑 ========
+function captureCustomState() {
+    customSnapshot = {
+        encrypt: currentEncrypt, kdf: currentKdf,
+        iterations: currentIterations, argon2Mem: currentArgon2Mem,
+        encode: currentEncode, emoji: currentEmoji
+    };
+}
+
+function updatePresetButtons() {
+    basicBtn.classList.toggle('active', activePreset === 'standard');
+    maxBtn.classList.toggle('active', activePreset === 'max');
+    customBtn.classList.toggle('active', activePreset === 'custom');
+}
+
+// 把当前状态同步到所有选项行 + 预设按钮 + 互斥可见性 + 副标题
+function syncCipherOptionUI() {
+    setActiveOption(optionAlgorithmContainer, currentEncrypt);
+    setActiveOption(optionIterationsContainer, currentIterations);
+    setActiveOption(optionBaseContainer, currentEncode);
+    setActiveOption(optionEmojiContainer, currentEmoji);
+    setActiveOption(optionKdfContainer, currentKdf);
+    setActiveOption(optionArgon2MemContainer, currentArgon2Mem || 'Argon2id-64');
+    updatePresetButtons();
+    syncOptionExclusionState();
+    updateSubtitle();
+}
+
+function applyPresetState(state, presetName) {
+    currentEncrypt = state.encrypt;
+    currentKdf = state.kdf;
+    currentIterations = state.iterations;
+    currentArgon2Mem = state.argon2Mem;
+    currentEncode = state.encode;
+    currentEmoji = state.emoji;
+    activePreset = presetName;
+    syncCipherOptionUI();
+}
+
+// 当前选择是否与某个预设完全一致（只比较该 KDF 对应的成本参数：PBKDF2 比迭代，Argon2id 比内存）
+function matchesPreset(p) {
+    if (currentEncrypt !== p.encrypt) return false;
+    if (currentKdf !== p.kdf) return false;
+    if (currentKdf === 'PBKDF2') {
+        if (currentIterations !== p.iterations) return false;
+    } else if (currentArgon2Mem !== p.argon2Mem) {
+        return false;
+    }
+    return currentEncode === p.encode && currentEmoji === p.emoji;
+}
+
+// 任一选项变化后调用：命中 Standard/Max 自动点亮对应预设；否则进入 Custom 并记录当前选择
+function recomputePresetFromOptions() {
+    if (matchesPreset(PRESET_STANDARD)) {
+        activePreset = 'standard';
+    } else if (matchesPreset(PRESET_MAX)) {
+        activePreset = 'max';
+    } else {
+        activePreset = 'custom';
+        captureCustomState();
+    }
+    updatePresetButtons();
+    updateSubtitle();
+}
+
+// Initialize menu state：打开网页默认 Standard
 function initializeMenuState() {
-    // Set Default as active
-    defaultBtn.classList.add("active");
-    customBtn.classList.remove("active");
-    isDefaultMode = true;
-    
-    // Set AES-256-GCM, Base64, and Emoji-v13.1 as active by default in HTML
-    // No need for JS to set initial active state for these anymore
-    // setActiveOption(optionCipherContainer, "AES-256-GCM");
-    // setActiveOption(optionBaseContainer, "Base64");
+    customSnapshot = null;
+    applyPresetState(PRESET_STANDARD, 'standard');
 }
 
 // Toggle dropdown menu
@@ -344,71 +410,22 @@ cipherSubtitle.addEventListener("click", (e) => {
     }
 });
 
-// Mode switching for Default/Custom
-defaultBtn.addEventListener("click", () => {
-    // Always switch to default mode and set defaults
-    currentEncrypt = "AES-256-GCM";
-    currentIterations = "Iterations-100k"; // ADDED
-    currentEncode = "Base64";
-    currentEmoji = "Emoji-v13.1"; // CHANGED DEFAULT
-    currentKdf = 'PBKDF2';
-    switchCipherMode("default");
+// 顶部三按钮：Standard / Max / Custom
+basicBtn.addEventListener('click', () => {
+    applyPresetState(PRESET_STANDARD, 'standard');
     onEncryptionOptionsChanged();
 });
 
-customBtn.addEventListener("click", () => {
-    // Set the desired defaults for Custom mode FIRST
-    currentEncrypt = 'AES-256-GCM';
-    currentIterations = 'Iterations-1M'; // Custom default Iterations
-    currentEncode = 'Base2048';
-    currentEmoji = 'Emoji-v15.1'; // Keep this custom default or change if needed
-    currentKdf = 'Argon2id';
-    currentArgon2Mem = 'Argon2id-64';
-    
-    // Now switch the mode; it will use the values set above
-    switchCipherMode("custom");
+maxBtn.addEventListener('click', () => {
+    applyPresetState(PRESET_MAX, 'max');
     onEncryptionOptionsChanged();
 });
 
-function switchCipherMode(mode) {
-    isDefaultMode = mode === "default";
-    
-    // Update button states
-    defaultBtn.classList.toggle('active', isDefaultMode);
-    customBtn.classList.toggle('active', !isDefaultMode);
-    
-    // Update custom option visibility based on mode
-    // (Add logic here if custom options should be hidden/disabled in default mode)
-    // For now, we assume they remain visible/enabled
-    
-    if (isDefaultMode) {
-        // Reset to default values
-        currentEncrypt = 'AES-256-GCM';
-        currentIterations = 'Iterations-100k'; // ADDED
-        currentEncode = 'Base64';
-        currentEmoji = 'Emoji-v13.1'; // CHANGED DEFAULT
-        currentKdf = 'PBKDF2';
-            
-        // Select the default options visually in the custom sections
-        setActiveOption(optionAlgorithmContainer, 'AES-256-GCM');
-        setActiveOption(optionIterationsContainer, 'Iterations-100k'); // ADDED
-        setActiveOption(optionBaseContainer, 'Base64');
-        setActiveOption(optionEmojiContainer, 'Emoji-v13.1'); // CHANGED DEFAULT
-        setActiveOption(optionKdfContainer, 'PBKDF2');
-        setActiveOption(optionArgon2MemContainer, currentArgon2Mem || 'Argon2id-64');
-    } else {
-        // When switching to custom, ensure the current selections are visually active
-        setActiveOption(optionAlgorithmContainer, currentEncrypt);
-        setActiveOption(optionIterationsContainer, currentIterations); // ADDED
-        setActiveOption(optionBaseContainer, currentEncode);
-        setActiveOption(optionEmojiContainer, currentEmoji); // ADDED
-        setActiveOption(optionKdfContainer, currentKdf);
-        setActiveOption(optionArgon2MemContainer, currentArgon2Mem || 'Argon2id-64');
-    }
-        
-    syncOptionExclusionState();
-    updateSubtitle();
-}
+customBtn.addEventListener('click', () => {
+    if (activePreset === 'custom') return; // 已在 Custom，不重置当前选择
+    applyPresetState(customSnapshot || CUSTOM_DEFAULT_STATE, 'custom');
+    onEncryptionOptionsChanged();
+});
 
 // Helper function to set the active button in an option group
 function setActiveOption(container, value) {
@@ -469,28 +486,8 @@ function setupOptionGroup(container, callback) {
             callback(value);
         }
         
-        // --- NEW LOGIC: Check for Default combination --- 
-        if (currentEncrypt === 'AES-256-GCM' && 
-            currentIterations === 'Iterations-100k' && // ADDED check
-            currentEncode === 'Base64' && 
-            currentEmoji === 'Emoji-v13.1' &&
-            currentKdf === 'PBKDF2') {
-            // If the current combination *is* the default, switch to Default mode.
-            // switchCipherMode will update buttons and subtitle.
-            switchCipherMode('default');
-        } else {
-            // If the current combination is *not* the default, ensure we are in Custom mode.
-            if (isDefaultMode) {
-                // If we were previously in Default mode, switch to Custom.
-                // switchCipherMode will update buttons and subtitle.
-                switchCipherMode('custom');
-            } else {
-                // If we were already in Custom mode, the mode doesn't change,
-                // but the subtitle needs updating to reflect the new selection.
-                updateSubtitle();
-            }
-        }
-        // --- END NEW LOGIC ---
+        // 任一选项变化后重新判定预设（命中 Standard/Max 自动切回，否则记为 Custom 并快照）
+        recomputePresetFromOptions();
         onEncryptionOptionsChanged();
     });
 }
@@ -4263,19 +4260,8 @@ function setDecryptionOptions(options) {
   setActiveOption(optionArgon2MemContainer, currentArgon2Mem);
   syncKdfRowsVisibility();
   
-  // 检查是否切换到Custom模式
-  if (selectedAlgorithm === 'AES-256-GCM' && 
-      selectedIterations === 'Iterations-100k' && 
-      selectedBase === 'Base64' && 
-      selectedEmojiVersion === 'Emoji-v13.1' &&
-      selectedKdf === 'PBKDF2') {
-    switchCipherMode('default');
-  } else {
-    switchCipherMode('custom');
-  }
-  
-  // 更新小标题显示
-  updateSubtitle();
+  syncOptionExclusionState();
+  recomputePresetFromOptions();
   return true;
 }
 

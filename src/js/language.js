@@ -10,7 +10,8 @@ let currentLanguage = localStorage.getItem('language') || 'en'; // Default to En
 const translations = {
     en: {
         mainTitle: 'DarkEmoji',
-        defaultBtnText: 'Default',
+        standardBtnText: 'Standard',
+        maxBtnText: 'Max',
         customBtnText: 'Custom',
         inputPlaceholderEncrypt: 'Input',
         inputPlaceholderDecrypt: 'Encrypted Input',
@@ -85,7 +86,8 @@ const translations = {
     },
     'zh-Hans': {
         mainTitle: '暗表情',
-        defaultBtnText: '默认',
+        standardBtnText: '标准',
+        maxBtnText: '极限',
         customBtnText: '自定义',
         inputPlaceholderEncrypt: '输入',
         inputPlaceholderDecrypt: '加密输入',
@@ -156,7 +158,8 @@ const translations = {
     },
     'zh-Hant': {
         mainTitle: '暗表情',
-        defaultBtnText: '預設',
+        standardBtnText: '標準',
+        maxBtnText: '極限',
         customBtnText: '自訂',
         inputPlaceholderEncrypt: '輸入',
         inputPlaceholderDecrypt: '加密輸入',
@@ -227,7 +230,8 @@ const translations = {
     },
     ja: {
         mainTitle: 'ダーク絵文字',
-        defaultBtnText: 'デフォルト',
+        standardBtnText: '標準',
+        maxBtnText: '最大',
         customBtnText: 'カスタム',
         inputPlaceholderEncrypt: '入力',
         inputPlaceholderDecrypt: '暗号化された入力',
@@ -302,7 +306,8 @@ const translations = {
     },
     ko: {
         mainTitle: '다크이모지',
-        defaultBtnText: '기본값',
+        standardBtnText: '표준',
+        maxBtnText: '최대',
         customBtnText: '사용자 정의',
         inputPlaceholderEncrypt: '입력',
         inputPlaceholderDecrypt: '암호화된 입력',
@@ -376,8 +381,9 @@ const translations = {
     },
     ru: {
         mainTitle: 'Тёмные эмодзи',
-        defaultBtnText: 'По умолчанию',
-        customBtnText: 'Пользовательский',
+        standardBtnText: 'Стандарт',
+        maxBtnText: 'Максимум',
+        customBtnText: 'Свой',
         inputPlaceholderEncrypt: 'Ввод',
         inputPlaceholderDecrypt: 'Зашифрованный ввод',
         expandBtnText: 'Развернуть',

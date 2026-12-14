@@ -21,10 +21,13 @@
         <h2 class="subtitle" id="cipherSubtitle" tabindex="0" role="button">AES-256-GCM & Base64</h2>
         <div class="dropdown-menu" id="cipherMenu">
             <div class="menu-mode-switch" id="defaultCustomSwitch">
-                <button id="defaultBtn" class="mode-btn mode-btn-menu active" data-encrypt="AES-256-GCM" data-encode="Base64">
-                    <span data-translate-key="defaultBtnText">Default</span>
+                <button id="basicBtn" class="mode-btn mode-btn-menu active" data-preset="standard">
+                    <span data-translate-key="standardBtnText">Standard</span>
                 </button>
-                <button id="customBtn" class="mode-btn mode-btn-menu">
+                <button id="maxBtn" class="mode-btn mode-btn-menu" data-preset="max">
+                    <span data-translate-key="maxBtnText">Max</span>
+                </button>
+                <button id="customBtn" class="mode-btn mode-btn-menu" data-preset="custom">
                     <span data-translate-key="customBtnText">Custom</span>
                 </button>
             </div>
