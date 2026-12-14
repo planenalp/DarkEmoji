@@ -239,6 +239,7 @@ body {
 /* Add margin below other switches */
 /* Add scroll behavior to Cipher and Base rows */
 #optionAlgorithm,
+#optionKdf,
 #optionIterations,
 #optionArgon2Mem,
 #optionBase,
@@ -333,6 +334,7 @@ body {
 /* Adjust the group styling selectors to EXCLUDE #optionEmojiVersion now */
 /* Style Cipher/Base rows like button groups */
 #optionAlgorithm,
+#optionKdf,
 #optionIterations,
 #optionArgon2Mem,
 #optionBase
@@ -360,6 +362,7 @@ body {
 
 /* Specific styles for buttons INSIDE Cipher/Base rows (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu,
+#optionKdf .mode-btn-menu,
 #optionIterations .mode-btn-menu,
 #optionArgon2Mem .mode-btn-menu,
 #optionBase .mode-btn-menu
@@ -372,6 +375,7 @@ body {
 
 /* Remove right border from the last button in Cipher/Base groups (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu:last-child,
+#optionKdf .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
 #optionArgon2Mem .mode-btn-menu:last-child,
 #optionBase .mode-btn-menu:last-child
@@ -381,6 +385,7 @@ body {
 
 /* Apply border-radius to the first button's left corners in Cipher/Base groups (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu:first-child,
+#optionKdf .mode-btn-menu:first-child,
 #optionIterations .mode-btn-menu:first-child,
 #optionArgon2Mem .mode-btn-menu:first-child,
 #optionBase .mode-btn-menu:first-child
@@ -391,6 +396,7 @@ body {
 
 /* Apply border-radius to the last button's right corners in Cipher/Base groups (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu:last-child,
+#optionKdf .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
 #optionArgon2Mem .mode-btn-menu:last-child,
 #optionBase .mode-btn-menu:last-child
@@ -401,6 +407,7 @@ body {
 
 /* Remove press effect specifically from Cipher/Base buttons (EXCLUDE #optionEmojiVersion) */
 #optionAlgorithm .mode-btn-menu:active,
+#optionKdf .mode-btn-menu:active,
 #optionIterations .mode-btn-menu:active,
 #optionArgon2Mem .mode-btn-menu:active,
 #optionBase .mode-btn-menu:active
@@ -989,6 +996,7 @@ input[type="text"]:focus {
 
 /* Style Cipher/Base rows like button groups */
 #optionAlgorithm,
+#optionKdf,
 #optionIterations,
 #optionArgon2Mem,
 #optionBase,
@@ -1013,6 +1021,7 @@ input[type="text"]:focus {
 
 /* Specific styles for buttons INSIDE Cipher/Base rows AND the new emoji rows */
 #optionAlgorithm .mode-btn-menu,
+#optionKdf .mode-btn-menu,
 #optionIterations .mode-btn-menu,
 #optionArgon2Mem .mode-btn-menu,
 #optionBase .mode-btn-menu,
@@ -1026,6 +1035,7 @@ input[type="text"]:focus {
 
 /* Remove right border from the last button in Cipher/Base groups AND the new emoji rows */
 #optionAlgorithm .mode-btn-menu:last-child,
+#optionKdf .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
 #optionArgon2Mem .mode-btn-menu:last-child,
 #optionBase .mode-btn-menu:last-child,
@@ -1036,6 +1046,7 @@ input[type="text"]:focus {
 
 /* Apply border-radius to the first button's left corners in Cipher/Base groups AND the new emoji rows */
 #optionAlgorithm .mode-btn-menu:first-child,
+#optionKdf .mode-btn-menu:first-child,
 #optionIterations .mode-btn-menu:first-child,
 #optionArgon2Mem .mode-btn-menu:first-child,
 #optionBase .mode-btn-menu:first-child,
@@ -1047,6 +1058,7 @@ input[type="text"]:focus {
 
 /* Apply border-radius to the last button's right corners in Cipher/Base groups AND the new emoji rows */
 #optionAlgorithm .mode-btn-menu:last-child,
+#optionKdf .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
 #optionArgon2Mem .mode-btn-menu:last-child,
 #optionBase .mode-btn-menu:last-child,
@@ -1058,6 +1070,7 @@ input[type="text"]:focus {
 
 /* Remove press effect specifically from Cipher/Base buttons AND the new emoji grid buttons */
 #optionAlgorithm .mode-btn-menu:active,
+#optionKdf .mode-btn-menu:active,
 #optionIterations .mode-btn-menu:active,
 #optionArgon2Mem .mode-btn-menu:active,
 #optionBase .mode-btn-menu:active,
@@ -1446,6 +1459,7 @@ input[type="text"]:focus {
 
     /* Ensure horizontal scroll for option groups on mobile */
     #optionAlgorithm,
+    #optionKdf,
     #optionIterations,
     #optionArgon2Mem,
     #optionBase {
@@ -1739,3 +1753,14 @@ input[type="text"]:focus {
     margin-bottom: 0;
 }
 
+
+/* === KDF 行与自适应参数行：拉满整行（左右对齐两侧），按钮等分、文字居中 === */
+#optionKdf,
+#optionArgon2Mem,
+#optionIterations {
+    width: 100%;
+}
+#optionKdf .mode-btn-menu {
+    flex: 1 1 0;
+    min-width: 0;
+}
