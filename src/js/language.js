@@ -11,7 +11,7 @@ const translations = {
     en: {
         mainTitle: 'DarkEmoji',
         standardBtnText: 'Standard',
-        maxBtnText: 'Max',
+        maxBtnText: 'Maximum',
         customBtnText: 'Custom',
         inputPlaceholderEncrypt: 'Input',
         inputPlaceholderDecrypt: 'Encrypted Input',

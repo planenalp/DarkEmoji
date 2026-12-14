@@ -68,8 +68,8 @@ let isEncryptMode = true;
 let isCopying = false; // Flag to prevent expansion during copy
 
 // ======== 预设：顶部三按钮 Standard / Max / Custom ========
-const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base2048', emoji: 'Emoji-v13.1' };
-const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-1024', encode: 'Base2048', emoji: 'Emoji-v13.1' };
+const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base2048', emoji: 'Emoji-v5.0' };
+const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-1024', encode: 'Base2048', emoji: 'Emoji-v5.0' };
 // Custom 首次点击时的初始值：AES + PBKDF2 100k + Base64 + Emoji v4.0；之后自动记住最近一次自定义选择
 const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-100k', argon2Mem: 'Argon2id-64', encode: 'Base64', emoji: 'Emoji-v4.0' };
 let activePreset = 'standard'; // 'standard' | 'max' | 'custom'
