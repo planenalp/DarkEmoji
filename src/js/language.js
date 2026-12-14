@@ -39,7 +39,6 @@ const translations = {
         alertCopyTextFailed: 'Failed to copy text.',
         alertBinaryUseDownload: 'This is a binary file: it was decrypted to raw bytes. Use Download to save it.',
         toastPasswordIgnored: 'This ciphertext has no password set, so the password you entered was ignored.',
-        toastPasteManual: 'The clipboard did not respond. Long-press the input box and choose Paste.',
         alertPasteTextFailed: 'Failed to paste text.',
         alertEncryptError: 'Encryption failed',
         alertEncryptSelfCheckFailed:
@@ -118,7 +117,6 @@ const translations = {
         alertCopyTextFailed: '复制文本失败。',
         alertBinaryUseDownload: '这是二进制文件，已还原为原始字节，请用「下载」保存。',
         toastPasswordIgnored: '这条密文没有设置密码，你输入的密码已被忽略。',
-        toastPasteManual: '系统没有返回剪贴板内容，请长按输入框选择“粘贴”。',
         alertPasteTextFailed: '粘贴文本失败。',
         alertEncryptError: '加密失败',
         alertEncryptSelfCheckFailed:
@@ -193,7 +191,6 @@ const translations = {
         alertCopyTextFailed: '複製文字失敗。',
         alertBinaryUseDownload: '這是二進位檔案，已還原為原始位元組，請用「下載」儲存。',
         toastPasswordIgnored: '這條密文沒有設定密碼，你輸入的密碼已被忽略。',
-        toastPasteManual: '系統沒有回傳剪貼簿內容，請長按輸入框選擇「貼上」。',
         alertPasteTextFailed: '貼上文字失敗。',
         alertEncryptError: '加密失敗',
         alertEncryptSelfCheckFailed:
@@ -268,7 +265,6 @@ const translations = {
         alertCopyTextFailed: 'テキストのコピーに失敗しました。',
         alertBinaryUseDownload: 'バイナリファイルです（復号結果は生のバイト列）。「ダウンロード」で保存してください。',
         toastPasswordIgnored: 'この暗号文はパスワード未設定のため、入力したパスワードは無視されました。',
-        toastPasteManual: 'クリップボードが応答しません。入力欄を長押しして「ペースト」を選んでください。',
         alertPasteTextFailed: 'テキストの貼り付けに失敗しました。',
         alertEncryptError: '暗号化に失敗しました',
         alertEncryptSelfCheckFailed:
@@ -347,7 +343,6 @@ const translations = {
         alertCopyTextFailed: '텍스트 복사에 실패했습니다.',
         alertBinaryUseDownload: '바이너리 파일입니다(복호화 결과는 원본 바이트). 「다운로드」로 저장하세요.',
         toastPasswordIgnored: '이 암호문에는 비밀번호가 설정되어 있지 않아 입력한 비밀번호가 무시되었습니다.',
-        toastPasteManual: '클립보드가 응답하지 않습니다. 입력란을 길게 눌러 「붙여넣기」를 선택하세요.',
         alertPasteTextFailed: '텍스트 붙여넣기에 실패했습니다.',
         alertEncryptError: '암호화에 실패했습니다',
         alertEncryptSelfCheckFailed:
@@ -425,7 +420,6 @@ const translations = {
         alertCopyTextFailed: 'Не удалось скопировать текст.',
         alertBinaryUseDownload: 'Это двоичный файл: результатом расшифровки являются исходные байты. Сохраните его кнопкой «Скачать».',
         toastPasswordIgnored: 'В этом шифртексте пароль не задан, поэтому введённый пароль был проигнорирован.',
-        toastPasteManual: 'Буфер обмена не ответил. Нажмите и удерживайте поле, чтобы выбрать «Вставить».',
         alertPasteTextFailed: 'Не удалось вставить текст.',
         alertEncryptError: 'Не удалось зашифровать',
         alertEncryptSelfCheckFailed:

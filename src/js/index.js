@@ -1010,34 +1010,6 @@ async function copyInputToClipboard() {
     }
 }
 
-// 读取剪贴板带超时：iOS 在“需要先点系统 Paste 小菜单”的状态下，
-// navigator.clipboard.readText() 可能一直不 settle，表现就是按钮永远转圈。
-// 超时按失败处理，并把用户引导到长按粘贴。
-function readClipboardTextWithTimeout(timeoutMs = 6000) {
-    return new Promise((resolve, reject) => {
-        let settled = false;
-        const timer = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            reject(new Error('CLIPBOARD_TIMEOUT'));
-        }, timeoutMs);
-        const finish = (fn, value) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            fn(value);
-        };
-        try {
-            Promise.resolve(navigator.clipboard.readText()).then(
-                text => finish(resolve, text),
-                err => finish(reject, err)
-            );
-        } catch (err) {
-            finish(reject, err);
-        }
-    });
-}
-
 // Paste text from clipboard (Return success indicator)
 async function pasteFromClipboard(textarea) {
     // 找到对应的paste按钮元素
@@ -1058,7 +1030,7 @@ async function pasteFromClipboard(textarea) {
         // 使用微任务异步处理粘贴，避免UI卡死
         await new Promise(resolve => setTimeout(resolve, 10));
         
-        const text = await readClipboardTextWithTimeout();
+        const text = await navigator.clipboard.readText();
         // Check if text was actually read (clipboard might be empty or denied)
         if (typeof text === 'string') { 
         textarea.value = text;
@@ -1083,13 +1055,6 @@ async function pasteFromClipboard(textarea) {
             pasteButton.classList.remove('is-processing');
         }
         
-        if (String((err && err.message) || '').includes('CLIPBOARD_TIMEOUT')) {
-            // 系统没有把内容交给网页：不要报错弹窗，直接告诉用户可以长按粘贴
-            if (pasteButton) pasteButton.classList.remove('is-processing');
-            showToast(window.getTranslation('toastPasteManual'), 'info');
-            return false;
-        }
-
         if (textarea === password) {
             console.error('Failed to paste password: ', err);
              // Avoid alert if it's just a lack of text/permission denied gracefully
@@ -1644,12 +1609,7 @@ async function handleFileDrop(e) {
     }
 }
 
-// iOS 上“选择器打开过”这件事没有直接事件：用 click 标记 + window focus 兜底，
-// 面板被取消（没选文件）时也要把 input 复位，否则下一次点击会被系统吞掉，要点两次。
-let filePickerPending = false;
-
 async function onFileInputChange(e) {
-    filePickerPending = false;
     const file = e.target.files[0];
     if (file) {
         // Add processing state for visual feedback
@@ -1731,30 +1691,8 @@ async function onFileInputChange(e) {
 }
 
 function bindFileInputChange(el) {
-    if (!el) return;
-    el.addEventListener('change', onFileInputChange);
-    // 现代 Safari 支持 cancel（面板被取消）；不支持时靠 window focus 兜底
-    el.addEventListener('cancel', () => {
-        filePickerPending = false;
-        resetFileInputAfterPicker();
-    });
-    el.addEventListener('click', () => { filePickerPending = true; });
+    if (el) el.addEventListener('change', onFileInputChange);
 }
-
-// 选择器关闭后（无论有没有选文件）复位：失焦 + 换一个新 input。
-// iOS 里“已获得焦点的 file input 再被点”不会再次唤起面板，这一步就是治“要点两次”。
-function resetFileInputAfterPicker() {
-    setTimeout(() => {
-        try { fileInput.blur(); } catch (e) { /* 忽略 */ }
-        rebuildFileInput();
-    }, 0);
-}
-
-window.addEventListener('focus', () => {
-    if (!filePickerPending) return;
-    filePickerPending = false;
-    resetFileInputAfterPicker();
-});
 
 // 用同属性、同位置的新 input 替换旧的（清掉 WebKit 里缓存的内部状态）
 function rebuildFileInput() {
@@ -1819,13 +1757,6 @@ window.addEventListener('dragend', () => {
     fileDragDepth = 0;
     setFileDragState(false);
 });
-
-// 点击前先让已聚焦的 input 失焦：iOS 对“已聚焦的 file input”点击不会再次唤起面板
-fileDropArea.addEventListener('pointerdown', () => {
-    if (document.activeElement === fileInput) {
-        try { fileInput.blur(); } catch (e) { /* 忽略 */ }
-    }
-}, true);
 
 // 文件选择区域的点击交给原生 input 处理。
 // 注意：这里不要再写 fileInput.value = ''——在 iOS 上，选择器弹出的同一拍里清空 value
@@ -3440,17 +3371,10 @@ function handleMobileInputFocus(event) {
         currentViewportCleanup = null;
     }
 
-    // 密码框同样要处理：它是单行 input，没有 expanded 概念，但会被键盘完全盖住
-    const sectionElement = focusedElement.closest('.input-section')
-        || focusedElement.closest('.output-section')
-        || focusedElement.closest('.password-section');
+    const sectionElement = focusedElement.closest('.input-section') || focusedElement.closest('.output-section');
     if (!sectionElement) return;
 
-    const isMultiline = focusedElement.tagName === 'TEXTAREA';
-
     let lastWidth = vv.width;
-    let lastHeight = vv.height;
-    let hasApplied = false;
     let rafId = 0;
     let debounceId = 0;
     let caretId = 0;
@@ -3462,8 +3386,7 @@ function handleMobileInputFocus(event) {
 
     const applyLayout = (instantScroll) => {
         if (document.activeElement !== focusedElement) return;
-        // 多行文本框要展开态才调整；单行（密码）始终处理
-        if (isMultiline && !focusedElement.classList.contains('expanded')) {
+        if (!focusedElement.classList.contains('expanded')) {
             resetSection();
             return;
         }
@@ -3474,30 +3397,23 @@ function handleMobileInputFocus(event) {
             return;
         }
 
-        // 多行文本框：先把所在的 section 限制在键盘上方
-        if (isMultiline) {
-            const target = Math.max(160, Math.round(vv.height - 10));
-            const current = parseFloat(sectionElement.style.maxHeight) || 0;
-            if (Math.abs(current - target) > 4) {
-                sectionElement.style.maxHeight = `${target}px`;
-                sectionElement.style.overflowY = 'auto';
-            }
+        // maxHeight 只在真的变化时才写，避免每次 resize 都触发一次布局
+        const target = Math.max(160, Math.round(vv.height - 10));
+        const current = parseFloat(sectionElement.style.maxHeight) || 0;
+        if (Math.abs(current - target) > 4) {
+            sectionElement.style.maxHeight = `${target}px`;
+            sectionElement.style.overflowY = 'auto';
         }
 
-        // 视觉上放到“键盘上方剩余区域的垂直中间”。
-        // 单行输入框直接居中；过高的文本框改为贴上沿，避免居中被夹住。
+        // 只在真的不在合适位置时才滚动：已经贴着顶部就别再动，
+        // 否则键盘每变一次高度、每转一次屏，页面都会重排 + 再滚一次，横屏时尤其明显。
         const rect = focusedElement.getBoundingClientRect();
-        const boxHeight = Math.min(rect.height, vv.height - 24);
-        const idealTop = Math.max(8, (vv.height - boxHeight) / 2);
-        const delta = rect.top - idealTop;
-        if (Math.abs(delta) > 6) {
+        const nearTop = rect.top >= 0 && rect.top <= Math.min(vv.height * 0.4, 220);
+        if (!nearTop) {
             // 瞬时对齐：平滑滚动会和键盘/旋转动画互相打架
-            window.scrollBy({ top: delta, behavior: 'auto' });
+            focusedElement.scrollIntoView({ behavior: 'auto', block: 'start' });
         }
 
-        hasApplied = true;
-
-        if (!isMultiline) return;
         if (caretId) clearTimeout(caretId);
         caretId = setTimeout(() => {
             caretId = 0;
@@ -3509,12 +3425,7 @@ function handleMobileInputFocus(event) {
         // 宽度变化（阈值 24px）视为横竖屏切换：iOS 会连发很多次 resize，
         // 需要等布局稳定后再动，否则每次都会重排 + 重新滚动。
         const widthChanged = Math.abs(vv.width - lastWidth) > 24;
-        // 高度只在小键盘真正弹出/收起（>40px）时响应。
-        // 系统粘贴菜单、地址栏伸缩引起的几十像素抖动全部忽略——否则会来回跳。
-        const heightChanged = Math.abs(vv.height - lastHeight) > 40;
         lastWidth = vv.width;
-        lastHeight = vv.height;
-        if (!widthChanged && !heightChanged && hasApplied) return;
 
         if (rafId) cancelAnimationFrame(rafId);
         if (debounceId) clearTimeout(debounceId);
@@ -3523,7 +3434,7 @@ function handleMobileInputFocus(event) {
             debounceId = setTimeout(() => {
                 debounceId = 0;
                 applyLayout(widthChanged);
-            }, widthChanged ? 220 : 90);
+            }, widthChanged ? 220 : 70);
         });
     };
 
@@ -3567,8 +3478,8 @@ function handleMobileInputFocus(event) {
 // 为需要处理的文本输入框添加 focus 事件监听器
 inputText.addEventListener('focus', handleMobileInputFocus);
 outputText.addEventListener('focus', handleMobileInputFocus); // Output 也可能需要
-// 密码框是单行，但同样会被键盘盖住，需要居中
-password.addEventListener('focus', handleMobileInputFocus);
+// 密码框是单行，通常不需要特殊处理
+// password.addEventListener('focus', handleMobileInputFocus); 
 
 // --- 结束：移动设备输入框自动滚动 --- 
 
@@ -4403,22 +4314,3 @@ function showToast(message, type = 'info') {
     }
 }
 window.showToast = showToast;
-
-// 预热：worker 启动、当前词表、公开头字母表都提前加载。
-// 不做的话，“刚打开页面第一次输入”的实时预览要等 1~2 秒（清过缓存时最明显）。
-function warmUpCryptoForPreview() {
-    try {
-        if (typeof initializePersistentWorker === 'function') initializePersistentWorker().catch(() => {});
-        const version = (typeof getSelectedOptionValue === 'function' ? getSelectedOptionValue('emojiVersion') : '') || 'Emoji-v13.1';
-        if (typeof loadEmojiLibrary === 'function') loadEmojiLibrary(version).catch(() => {});
-        if (typeof getEnvelopeHeaderAlphabet === 'function') getEnvelopeHeaderAlphabet().catch(() => {});
-    } catch (e) {
-        // 预热失败不影响主流程
-    }
-}
-
-if (document.readyState === 'complete') {
-    setTimeout(warmUpCryptoForPreview, 700);
-} else {
-    window.addEventListener('load', () => setTimeout(warmUpCryptoForPreview, 700), { once: true });
-}
