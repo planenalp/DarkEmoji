@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>About · DarkEmoji</title>
+    <script>
+        document.documentElement.setAttribute('data-theme',
+            localStorage.getItem('theme') === 'light' ? 'light' : 'dark');
+    </script>
+    <link rel="stylesheet" href="src/css/index.css">
+    <style>
+        .about-container {
+            width: 100%;
+            max-width: 800px;
+            background: var(--container-bg);
+            padding: 26px 30px 30px;
+            border-radius: 6px;
+            box-shadow: 0 4px 6px var(--shadow-color);
+            margin: 0 0 16px 0;
+            line-height: 1.8;
+            font-size: 15px;
+            color: var(--text-color);
+        }
+        .about-container h2 {
+            font-size: 18px;
+            margin: 24px 0 8px;
+            color: var(--title-color);
+            padding-bottom: 6px;
+            border-bottom: 1px solid var(--input-border);
+        }
+        .about-container h2:first-of-type { margin-top: 4px; }
+        .about-container p { margin: 8px 0; }
+        .about-container ul { margin: 8px 0 8px 22px; }
+        .about-container li { margin: 5px 0; }
+        .callout {
+            background: var(--input-bg);
+            border: 1px solid var(--input-border);
+            border-left: 4px solid #d9534f;
+            border-radius: 6px;
+            padding: 12px 14px;
+            margin: 12px 0;
+        }
+        .callout strong { color: var(--title-color); }
+        /* 返回：只有左箭头，圆形容器默认透明，悬停/聚焦时才出现黄底，居中不突兀 */
+        .back-wrap {
+            width: 100%;
+            display: flex;
+            justify-content: center;
+            margin: 2px 0 18px;
+        }
+        /* 与主页顶部标题 DarkEmoji 完全同一套配色：
+           默认 = 标题色（暗色主题黄 / 亮色主题黑）；
+           悬停 / 键盘聚焦 = 标题的 interactive-hover（暗色主题黄底黑箭头，亮色反转）；
+           按下 = 标题的 active 配色 + 缩小。 */
+        .back-link {
+            width: 44px;
+            height: 44px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 50%;
+            border: none;
+            background: transparent;
+            color: var(--title-color);
+            text-decoration: none;
+            line-height: 0;
+            transition: background-color .3s ease, color .3s ease, transform .12s ease;
+            outline: none;
+            -webkit-tap-highlight-color: transparent;
+            touch-action: manipulation;
+        }
+        .back-link:hover,
+        .back-link:focus-visible {
+            background: var(--interactive-hover-bg);
+            color: var(--interactive-hover-color);
+        }
+        .back-link:active {
+            transform: scale(0.95);
+            background: var(--title-active-bg);
+            color: var(--title-active-color);
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .back-link { transition: none; }
+            .back-link:active { transform: none; }
+        }
+        .back-link svg { display: block; }
+        .about-title { cursor: pointer; }
+        @media (max-width: 768px) {
+            .about-container { padding: 16px; font-size: 14px; }
+            .about-container h2 { font-size: 16px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="title-container">
+        <h1 class="title about-title" id="aboutTitle" tabindex="0" role="button" title="DarkEmoji" data-k="mainTitle">DarkEmoji</h1>
+    </div>
+    <div class="subtitle-container">
+        <h2 class="subtitle" id="aboutSubtitle" data-k="sub">Turn text &amp; files into emoji · how it works &amp; security</h2>
+    </div>
+
+    <div class="about-container">
+        <p data-k="intro"></p>
+
+        <h2 data-k="s1"></h2>
+        <ul>
+            <li data-k="enc"></li>
+            <li data-k="dec"></li>
+        </ul>
+
+        <h2 data-k="s2"></h2>
+        <div class="callout">
+            <p><strong data-k="warnT"></strong> <span data-k="warnB"></span></p>
+        </div>
+        <p data-k="pwdB"></p>
+
+        <h2 data-k="s3"></h2>
+        <ul>
+            <li data-k="aes"></li>
+            <li data-k="cha"></li>
+        </ul>
+        <p data-k="aead"></p>
+
+        <h2 data-k="s4"></h2>
+        <ul>
+            <li data-k="optSwitch"></li>
+            <li data-k="optAlgo"></li>
+            <li data-k="optIter"></li>
+            <li data-k="optBase"></li>
+            <li data-k="optDummy"></li>
+            <li data-k="optVer"></li>
+        </ul>
+
+        <h2 data-k="s5"></h2>
+        <p data-k="ivB"></p>
+
+        <h2 data-k="s6"></h2>
+        <ul>
+            <li data-k="txtB"></li>
+            <li data-k="binB"></li>
+        </ul>
+
+        <h2 data-k="s7"></h2>
+        <p data-k="sizeB"></p>
+
+        <h2 data-k="s8"></h2>
+        <p data-k="tips"></p>
+    </div>
+
+    <div class="back-wrap">
+        <a class="back-link" id="backBtn" href="index.html" data-aria-k="backAria">
+            <!-- 用矢量箭头而不是文字 ←：字形有基线偏移，视觉上会偏下；SVG 才能真居中 -->
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 12H5"></path>
+                <path d="M12 19l-7-7 7-7"></path>
+            </svg>
+        </a>
+    </div>
+
+    <footer class="footer">
+        <a href="about.html" data-k="aboutLink">About</a>
+        <div class="language-selector">
+            <a href="#" id="languageLink">English</a>
+            <div class="language-dropdown" id="languageDropdown">
+                <button class="language-option" data-lang="zh-Hans">Chinese (Simplified)</button>
+                <button class="language-option" data-lang="zh-Hant">Chinese (Traditional)</button>
+                <button class="language-option active" data-lang="en">English</button>
+                <button class="language-option" data-lang="ja">Japanese</button>
+                <button class="language-option" data-lang="ko">Korean</button>
+                <button class="language-option" data-lang="ru">Russian</button>
+            </div>
+        </div>
+        <a href="https://github.com/planenalp/DarkEmoji">GitHub</a>
+    </footer>
+
+    <script>
+    (function () {
+        const T = {
+            en: {
+                mainTitle: 'DarkEmoji',
+                sub: 'Turn text & files into emoji · how it works & security',
+                intro: 'DarkEmoji converts text or files into a long string of emoji right in your browser, and turns it back when decrypting. Your content is never uploaded to any server.',
+                s1: '1. Two modes',
+                enc: 'Encrypt (🔒): type text or upload a file → get emoji ciphertext.',
+                dec: 'Decrypt (🔓): paste the emoji ciphertext back → restore the original text or file.',
+                s2: '2. Password: the most important point',
+                warnT: 'No password ≠ confidential.',
+                warnB: 'Without a password, the key is derived from public parameters (a fixed, non-secret value plus the per-message salt), so anyone holding that emoji string can decrypt it. No-password mode only disguises content as emoji. Always set a password for sensitive content.',
+                pwdB: 'With a password, a key is derived from your password plus a per-message salt using PBKDF2, and the content is encrypted with authenticated encryption. The password is never stored and cannot be recovered from the ciphertext.',
+                s3: '3. Encryption algorithms',
+                aes: 'AES-256-GCM (default): an industry-standard authenticated cipher.',
+                cha: 'ChaCha20-Poly1305: another authenticated cipher, usually faster on mobile.',
+                aead: 'Both are authenticated encryption (AEAD): if the ciphertext is tampered with or the password is wrong, decryption fails instead of silently returning wrong data.',
+                s4: '4. What each option means',
+                optSwitch: 'Default / Custom: presets of algorithm, iterations, base, dummy and version. Default is the recommended set; Custom lets you set each one.',
+                optAlgo: 'Encryption Algorithm: chooses the authenticated cipher (AES-256-GCM or ChaCha20-Poly1305).',
+                optIter: 'Iteration Count: how many times the password is stretched into a key. Higher is harder to brute-force but slower.',
+                optBase: 'Output Base: how many bits each emoji carries. Larger bases (1024/2048) produce smaller ciphertext.',
+                optDummy: 'Dummy Emoji: extra emoji randomly inserted and ignored on decryption. They add obfuscation and size, not cryptographic strength.',
+                optVer: 'Emoji Version: which emoji library is used as the alphabet.',
+                s5: '5. Why every ciphertext differs',
+                ivB: 'Each encryption generates a random IV and salt, so the same content and password still produce different ciphertext.',
+                s6: '6. Text and files',
+                txtB: 'Text (.txt, .md, code, etc.) is handled as text and restored as text.',
+                binB: 'Images, archives and other binary files are encrypted byte-for-byte and restored as downloadable files by extension.',
+                s7: '7. Why ciphertext is larger',
+                sizeB: 'Each emoji usually takes 3–4 bytes or more while carrying only a few bits, so the ciphertext is several times larger. Choosing a larger Output Base noticeably reduces it.',
+                s8: '8. Security tips',
+                tips: 'Always use a strong password for sensitive content; never send confidential data in a no-password ciphertext; this tool runs locally, but use it on a trusted device.',
+                back: '← Back to DarkEmoji',
+                backAria: 'Back to DarkEmoji',
+                aboutLink: 'About'
+            },
+            'zh-Hans': {
+                mainTitle: '暗表情',
+                sub: '把文字与文件变成 Emoji · 工作原理与安全说明',
+                intro: 'DarkEmoji 在你的浏览器本地把文本或文件转换成一长串 Emoji，解密时再还原。内容不会上传到任何服务器。',
+                s1: '一、两种模式',
+                enc: '加密（🔒）：输入文字或上传文件 → 得到 Emoji 密文。',
+                dec: '解密（🔓）：把 Emoji 密文粘回来 → 还原原始文字或文件。',
+                s2: '二、密码：最重要的一点',
+                warnT: '不设密码 ≠ 保密。',
+                warnB: '不设密码时，密钥由公开参数派生（公开常量 + 每条密文独有的随机盐），任何拿到这串 Emoji 的人都能解回原文。它只适合“把内容伪装成 Emoji”；处理敏感内容请务必设置密码。',
+                pwdB: '设置密码后，工具会用 PBKDF2 从“你的密码 + 每条密文独有的盐值”推导密钥，再用带认证的加密算法加密内容。密码不会被保存，也无法从密文反推。',
+                s3: '三、加密算法',
+                aes: 'AES-256-GCM（默认）：业界标准的认证加密。',
+                cha: 'ChaCha20-Poly1305：另一种认证加密，移动设备上通常更快。',
+                aead: '两者都是带认证的加密（AEAD）：密文被篡改或密码不对时，解密会直接失败，而不会悄悄返回错误内容。',
+                s4: '四、各个选项是什么意思',
+                optSwitch: 'Default / Custom：一组预设（算法、迭代次数、Output Base、干扰 Emoji、Emoji 版本）的快捷方式；Default 是推荐的默认组合，Custom 允许你逐项自定义。',
+                optAlgo: 'Encryption Algorithm（加密算法）：选择认证加密算法——AES-256-GCM 或 ChaCha20-Poly1305。',
+                optIter: 'Iteration Count（迭代次数）：把密码“拉伸”成密钥时的重复计算次数；越大越抗暴力破解，但加解密更慢。',
+                optBase: 'Output Base（输出基数）：每个 Emoji 代表多少 bit；基数越大（如 1024 / 2048），同样内容需要的 Emoji 越少、密文越小。',
+                optDummy: 'Dummy Emoji（干扰 Emoji）：随机插入、解密时自动忽略的 Emoji；只增加混淆与体积，不提升密码学意义上的安全性。',
+                optVer: 'Emoji Version（Emoji 版本）：选用哪一版 Emoji 词表作为“字母表”。',
+                s5: '五、每条密文为什么都不一样',
+                ivB: '每次加密都会生成随机的 IV（初始向量）与盐值，所以即使内容和密码相同，密文也不同。',
+                s6: '六、文本与文件',
+                txtB: '文本（.txt、.md、代码等）按文本处理，解密后还原为文字。',
+                binB: '图片、压缩包等二进制文件按字节原样加密，解密后按原扩展名还原为可下载的文件。',
+                s7: '七、密文为什么更大',
+                sizeB: '每个 Emoji 通常占 3–4 个字节甚至更多，却只携带几个 bit，所以密文体积会是原文的数倍；选择更大的 Output Base 可明显减小体积。',
+                s8: '八、安全建议',
+                tips: '敏感内容务必设置强密码；不要用“不设密码”的密文传递机密；本工具在本地运行，仍建议在可信设备上使用。',
+                back: '← 返回 DarkEmoji',
+                backAria: '返回 DarkEmoji',
+                aboutLink: '关于'
+            },
+            'zh-Hant': {
+                mainTitle: '暗表情',
+                sub: '把文字與檔案變成 Emoji · 工作原理與安全說明',
+                intro: 'DarkEmoji 在你的瀏覽器本地把文字或檔案轉換成一長串 Emoji，解密時再還原。內容不會上傳到任何伺服器。',
+                s1: '一、兩種模式',
+                enc: '加密（🔒）：輸入文字或上傳檔案 → 得到 Emoji 密文。',
+                dec: '解密（🔓）：把 Emoji 密文貼回來 → 還原原始文字或檔案。',
+                s2: '二、密碼：最重要的一點',
+                warnT: '不設密碼 ≠ 保密。',
+                warnB: '不設密碼時，金鑰由公開參數推導（公開常數 + 每條密文獨有的隨機鹽），任何拿到這串 Emoji 的人都能解回原文。它只適合「把內容偽裝成 Emoji」；處理敏感內容請務必設定密碼。',
+                pwdB: '設定密碼後，工具會用 PBKDF2 從「你的密碼 + 每條密文獨有的鹽值」推導金鑰，再用帶認證的加密演算法加密內容。密碼不會被儲存，也無法從密文反推。',
+                s3: '三、加密演算法',
+                aes: 'AES-256-GCM（預設）：業界標準的認證加密。',
+                cha: 'ChaCha20-Poly1305：另一種認證加密，行動裝置上通常更快。',
+                aead: '兩者都是帶認證的加密（AEAD）：密文被竄改或密碼不對時，解密會直接失敗，而不會悄悄回傳錯誤內容。',
+                s4: '四、各個選項是什麼意思',
+                optSwitch: 'Default / Custom：一組預設（演算法、迭代次數、Output Base、干擾 Emoji、Emoji 版本）的快捷方式；Default 是推薦的預設組合，Custom 允許你逐項自訂。',
+                optAlgo: 'Encryption Algorithm（加密演算法）：選擇認證加密演算法——AES-256-GCM 或 ChaCha20-Poly1305。',
+                optIter: 'Iteration Count（迭代次數）：把密碼「拉伸」成金鑰時的重複計算次數；越大越抗暴力破解，但加解密更慢。',
+                optBase: 'Output Base（輸出基數）：每個 Emoji 代表多少 bit；基數越大（如 1024 / 2048），同樣內容需要的 Emoji 越少、密文越小。',
+                optDummy: 'Dummy Emoji（干擾 Emoji）：隨機插入、解密時自動忽略的 Emoji；只增加混淆與體積，不提升密碼學意義上的安全性。',
+                optVer: 'Emoji Version（Emoji 版本）：選用哪一版 Emoji 詞表作為「字母表」。',
+                s5: '五、每條密文為什麼都不一樣',
+                ivB: '每次加密都會產生隨機的 IV（初始向量）與鹽值，所以即使內容和密碼相同，密文也不同。',
+                s6: '六、文字與檔案',
+                txtB: '文字（.txt、.md、程式碼等）按文字處理，解密後還原為文字。',
+                binB: '圖片、壓縮檔等二進位檔案按位元組原樣加密，解密後按原副檔名還原為可下載的檔案。',
+                s7: '七、密文為什麼更大',
+                sizeB: '每個 Emoji 通常佔 3–4 個位元組甚至更多，卻只攜帶幾個 bit，所以密文體積會是原文的數倍；選擇更大的 Output Base 可明顯減小體積。',
+                s8: '八、安全建議',
+                tips: '敏感內容務必設定強密碼；不要用「不設密碼」的密文傳遞機密；本工具在本機執行，仍建議在可信裝置上使用。',
+                back: '← 返回 DarkEmoji',
+                backAria: '返回 DarkEmoji',
+                aboutLink: '關於'
+            },
+            ja: {
+                mainTitle: 'ダーク絵文字',
+                sub: 'テキストとファイルを Emoji に · 仕組みとセキュリティ',
+                intro: 'DarkEmoji はブラウザ内でテキストやファイルを長い Emoji 文字列に変換し、復号時に元に戻します。内容がサーバーへ送信されることはありません。',
+                s1: '1. 2 つのモード',
+                enc: '暗号化（🔒）：テキスト入力またはファイルを選択 → Emoji の暗号文を生成。',
+                dec: '復号（🔓）：Emoji の暗号文を貼り付け → 元のテキストやファイルを復元。',
+                s2: '2. パスワード：最重要ポイント',
+                warnT: 'パスワードなし ≠ 機密。',
+                warnB: 'パスワードを設定しない場合、鍵は公開パラメータ（公開定数 + メッセージ固有のランダムなソルト）から導出されるため、その Emoji 文字列を持つ誰でも復号できます。パスワードなしは内容を Emoji に偽装する用途のみ。機密情報には必ずパスワードを設定してください。',
+                pwdB: 'パスワードを設定すると、パスワードとメッセージ固有のソルトから PBKDF2 で鍵を導出し、認証付き暗号で内容を暗号化します。パスワードは保存されず、暗号文から逆算できません。',
+                s3: '3. 暗号アルゴリズム',
+                aes: 'AES-256-GCM（既定）：業界標準の認証付き暗号。',
+                cha: 'ChaCha20-Poly1305：もう一つの認証付き暗号。モバイルでは通常より高速。',
+                aead: 'どちらも認証付き暗号（AEAD）：暗号文が改ざんされたりパスワードが違うと、誤った内容を返さず復号に失敗します。',
+                s4: '4. 各オプションの意味',
+                optSwitch: 'Default / Custom：アルゴリズム・反復回数・基数・ダミー・バージョンのプリセット。Default は推奨値、Custom は個別設定。',
+                optAlgo: 'Encryption Algorithm：認証付き暗号（AES-256-GCM / ChaCha20-Poly1305）を選択。',
+                optIter: 'Iteration Count：パスワードを鍵へ引き伸ばす回数。大きいほど総当たりに強いが遅い。',
+                optBase: 'Output Base：1 つの Emoji が運ぶ bit 数。基数が大きい（1024/2048）ほど暗号文が小さくなる。',
+                optDummy: 'Dummy Emoji：ランダムに挿入され復号時に無視される Emoji。難読化とサイズを増やすが、暗号学的強度は上がらない。',
+                optVer: 'Emoji Version：アルファベットとして使う Emoji 辞書の版。',
+                s5: '5. 暗号文が毎回異なる理由',
+                ivB: '暗号化ごとにランダムな IV とソルトを生成するため、内容とパスワードが同じでも暗号文は変わります。',
+                s6: '6. テキストとファイル',
+                txtB: 'テキスト（.txt、.md、コード等）はテキストとして処理し、テキストとして復元します。',
+                binB: '画像や圧縮ファイルなどのバイナリはバイト単位で暗号化し、拡張子に応じてダウンロード可能なファイルとして復元します。',
+                s7: '7. 暗号文が大きくなる理由',
+                sizeB: 'Emoji は通常 3〜4 バイト以上を占めるのに数 bit しか運ばないため、暗号文は数倍になります。より大きな Output Base を選ぶと小さくなります。',
+                s8: '8. セキュリティのヒント',
+                tips: '機密情報には必ず強力なパスワードを。パスワードなしの暗号文で機密を送らない。本ツールはローカルで動作しますが、信頼できる端末で使用してください。',
+                back: '← DarkEmoji に戻る',
+                backAria: 'DarkEmoji に戻る',
+                aboutLink: '概要'
+            },
+            ko: {
+                mainTitle: '다크이모지',
+                sub: '텍스트와 파일을 Emoji로 · 작동 원리와 보안',
+                intro: 'DarkEmoji는 브라우저에서 텍스트나 파일을 긴 Emoji 문자열로 변환하고, 복호화 시 원래대로 되돌립니다. 내용은 어떤 서버로도 업로드되지 않습니다.',
+                s1: '1. 두 가지 모드',
+                enc: '암호화(🔒): 텍스트 입력 또는 파일 업로드 → Emoji 암호문 생성.',
+                dec: '복호화(🔓): Emoji 암호문을 붙여넣기 → 원본 텍스트나 파일 복원.',
+                s2: '2. 비밀번호: 가장 중요한 점',
+                warnT: '비밀번호 없음 ≠ 기밀.',
+                warnB: '비밀번호를 설정하지 않으면 키가 공개 파라미터(공개 상수 + 메시지별 무작위 솔트)로부터 유도되므로, 그 Emoji 문자열을 가진 누구나 복호화할 수 있습니다. 비밀번호 없음은 내용을 Emoji로 위장하는 용도에만 적합합니다. 민감한 내용에는 반드시 비밀번호를 설정하세요.',
+                pwdB: '비밀번호를 설정하면 비밀번호와 메시지별 솔트로 PBKDF2를 통해 키를 유도하고, 인증 암호로 내용을 암호화합니다. 비밀번호는 저장되지 않으며 암호문에서 역산할 수 없습니다.',
+                s3: '3. 암호화 알고리즘',
+                aes: 'AES-256-GCM(기본): 업계 표준 인증 암호.',
+                cha: 'ChaCha20-Poly1305: 또 다른 인증 암호로, 모바일에서 보통 더 빠릅니다.',
+                aead: '둘 다 인증 암호(AEAD)입니다. 암호문이 변조되었거나 비밀번호가 틀리면 잘못된 데이터를 반환하지 않고 복호화가 실패합니다.',
+                s4: '4. 각 옵션의 의미',
+                optSwitch: 'Default / Custom: 알고리즘·반복 횟수·베이스·더미·버전의 프리셋. Default는 권장 조합, Custom은 개별 설정.',
+                optAlgo: 'Encryption Algorithm: 인증 암호(AES-256-GCM / ChaCha20-Poly1305) 선택.',
+                optIter: 'Iteration Count: 비밀번호를 키로 늘리는 반복 횟수. 높을수록 무차별 대입에 강하지만 느립니다.',
+                optBase: 'Output Base: Emoji 하나가 담는 bit 수. 베이스가 클수록(1024/2048) 암호문이 작아집니다.',
+                optDummy: 'Dummy Emoji: 무작위로 삽입되고 복호화 시 무시되는 Emoji. 난독화와 크기를 늘릴 뿐 암호학적 강도는 높이지 않습니다.',
+                optVer: 'Emoji Version: 알파벳으로 사용할 Emoji 사전 버전.',
+                s5: '5. 암호문이 매번 다른 이유',
+                ivB: '암호화할 때마다 무작위 IV와 솔트를 생성하므로 내용과 비밀번호가 같아도 암호문은 달라집니다.',
+                s6: '6. 텍스트와 파일',
+                txtB: '텍스트(.txt, .md, 코드 등)는 텍스트로 처리되어 텍스트로 복원됩니다.',
+                binB: '이미지·압축 파일 등 바이너리는 바이트 단위로 암호화되어 확장자에 따라 다운로드 가능한 파일로 복원됩니다.',
+                s7: '7. 암호문이 더 큰 이유',
+                sizeB: 'Emoji는 보통 3~4바이트 이상을 차지하지만 몇 bit만 담으므로 암호문은 원문의 몇 배가 됩니다. 더 큰 Output Base를 선택하면 줄어듭니다.',
+                s8: '8. 보안 팁',
+                tips: '민감한 내용에는 강한 비밀번호를 사용하세요. 비밀번호 없는 암호문으로 기밀을 보내지 마세요. 이 도구는 로컬에서 실행되지만 신뢰할 수 있는 기기에서 사용하세요.',
+                back: '← DarkEmoji로 돌아가기',
+                backAria: 'DarkEmoji로 돌아가기',
+                aboutLink: '정보'
+            },
+            ru: {
+                mainTitle: 'Тёмные эмодзи',
+                sub: 'Текст и файлы в Emoji · как это работает и безопасность',
+                intro: 'DarkEmoji прямо в браузере превращает текст или файл в длинную строку Emoji и восстанавливает его при расшифровке. Содержимое не загружается ни на какой сервер.',
+                s1: '1. Два режима',
+                enc: 'Шифрование (🔒): введите текст или загрузите файл → получите Emoji-шифртекст.',
+                dec: 'Расшифровка (🔓): вставьте Emoji-шифртекст → восстановите исходный текст или файл.',
+                s2: '2. Пароль: самое важное',
+                warnT: 'Без пароля ≠ конфиденциально.',
+                warnB: 'Без пароля ключ выводится из общедоступных параметров (публичная константа + уникальная для сообщения случайная соль), поэтому любой, у кого есть эта строка Emoji, сможет её расшифровать. Режим без пароля лишь маскирует содержимое под Emoji. Для конфиденциальных данных всегда задавайте пароль.',
+                pwdB: 'С паролем ключ выводится из пароля и уникальной для сообщения соли через PBKDF2, а содержимое шифруется аутентифицированным шифром. Пароль не сохраняется и не выводится из шифртекста.',
+                s3: '3. Алгоритмы шифрования',
+                aes: 'AES-256-GCM (по умолчанию): стандартный аутентифицированный шифр.',
+                cha: 'ChaCha20-Poly1305: другой аутентифицированный шифр, обычно быстрее на мобильных.',
+                aead: 'Оба являются аутентифицированным шифрованием (AEAD): при изменении шифртекста или неверном пароле расшифровка завершится ошибкой, а не вернёт неверные данные.',
+                s4: '4. Что означает каждый параметр',
+                optSwitch: 'Default / Custom: пресеты алгоритма, числа итераций, базы, «пустых» Emoji и версии. Default — рекомендованный набор, Custom — настройка по отдельности.',
+                optAlgo: 'Encryption Algorithm: выбор аутентифицированного шифра (AES-256-GCM или ChaCha20-Poly1305).',
+                optIter: 'Iteration Count: сколько раз пароль «растягивается» в ключ. Больше — сложнее перебор, но медленнее.',
+                optBase: 'Output Base: сколько бит несёт каждый Emoji. Большая база (1024/2048) даёт меньший шифртекст.',
+                optDummy: 'Dummy Emoji: случайно вставляемые и игнорируемые при расшифровке Emoji. Они добавляют маскировку и объём, но не криптостойкость.',
+                optVer: 'Emoji Version: версия словаря Emoji, используемого как алфавит.',
+                s5: '5. Почему шифртексты разные',
+                ivB: 'При каждом шифровании создаются случайные IV и соль, поэтому одинаковые содержимое и пароль дают разный шифртекст.',
+                s6: '6. Текст и файлы',
+                txtB: 'Текст (.txt, .md, код и т. п.) обрабатывается как текст и восстанавливается как текст.',
+                binB: 'Изображения, архивы и другие двоичные файлы шифруются побайтово и восстанавливаются как файлы для скачивания по расширению.',
+                s7: '7. Почему шифртекст больше',
+                sizeB: 'Каждый Emoji обычно занимает 3–4 байта и более, неся лишь несколько бит, поэтому шифртекст в несколько раз больше. Больший Output Base заметно уменьшает размер.',
+                s8: '8. Советы по безопасности',
+                tips: 'Для конфиденциальных данных используйте надёжный пароль; не передавайте секреты в шифртексте без пароля; инструмент работает локально, но используйте его на доверенном устройстве.',
+                back: '← Назад в DarkEmoji',
+                backAria: 'Назад в DarkEmoji',
+                aboutLink: 'О проекте'
+            }
+        };
+
+        const FALLBACK = 'en';
+        let current = localStorage.getItem('language') || FALLBACK;
+        if (!T[current]) current = FALLBACK;
+
+        function apply(lang) {
+            if (!T[lang]) lang = FALLBACK;
+            current = lang;
+            document.documentElement.lang = lang;
+            const dict = T[lang];
+            document.querySelectorAll('[data-k]').forEach(el => {
+                const k = el.getAttribute('data-k');
+                if (dict[k] !== undefined) el.textContent = dict[k];
+            });
+            const titleEl = document.getElementById('aboutTitle');
+            if (titleEl && dict.mainTitle) titleEl.setAttribute('title', dict.mainTitle);
+            document.querySelectorAll('[data-aria-k]').forEach(el => {
+                const k = el.getAttribute('data-aria-k');
+                if (dict[k] !== undefined) el.setAttribute('aria-label', dict[k]);
+            });
+            document.title = (lang === 'zh-Hans' || lang === 'zh-Hant') ? '关于 DarkEmoji' : 'About · DarkEmoji';
+            const link = document.getElementById('languageLink');
+            const active = document.querySelector('.language-option[data-lang="' + lang + '"]');
+            if (link && active) link.textContent = active.textContent;
+            document.querySelectorAll('.language-option').forEach(o => {
+                o.classList.toggle('active', o.dataset.lang === lang);
+            });
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            apply(current);
+            const title = document.getElementById('aboutTitle');
+            const goHome = () => { location.href = 'index.html'; };
+            title.addEventListener('click', goHome);
+            title.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goHome(); }
+            });
+
+            const link = document.getElementById('languageLink');
+            const dropdown = document.getElementById('languageDropdown');
+            link.addEventListener('click', (e) => {
+                e.preventDefault(); e.stopPropagation();
+                dropdown.classList.toggle('show');
+            });
+            document.querySelectorAll('.language-option').forEach(opt => {
+                opt.addEventListener('click', () => {
+                    localStorage.setItem('language', opt.dataset.lang);
+                    apply(opt.dataset.lang);
+                    dropdown.classList.remove('show');
+                });
+            });
+            document.addEventListener('click', (e) => {
+                if (dropdown && !dropdown.contains(e.target) && !link.contains(e.target)) {
+                    dropdown.classList.remove('show');
+                }
+            });
+        });
+    })();
+    </script>
+</body>
+</html>
