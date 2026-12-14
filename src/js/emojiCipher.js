@@ -108,8 +108,9 @@ const KDF_PARAMS = {
 };
 
 const ENVELOPE_VERSION_KEYS = [
-  'Emoji-v4.0', 'Emoji-v5.0', 'Emoji-v11.0', 'Emoji-v12.1', 'Emoji-v13.1',
-  'Emoji-v14.0', 'Emoji-v15.1', 'Emoji-v16.0', 'Emoji-v17.0', 'Emoji-v18.0'
+  'Emoji-v4.0', 'Emoji-v5.0', 'Emoji-v11.0', 'Emoji-v12.0', 'Emoji-v12.1',
+  'Emoji-v13.0', 'Emoji-v13.1', 'Emoji-v14.0', 'Emoji-v15.0', 'Emoji-v15.1',
+  'Emoji-v16.0', 'Emoji-v17.0', 'Emoji-v18.0'
 ];
 
 // ======== file:// 协议兼容层 ========
@@ -573,9 +574,12 @@ async function loadEmojiLibrary(versionKey) {
     'Emoji-v4.0': 'Emoji-v4.0.json',
     'Emoji-v5.0': 'Emoji-v5.0.json',
     'Emoji-v11.0': 'Emoji-v11.0.json',
+    'Emoji-v12.0': 'Emoji-v12.0.json',
     'Emoji-v12.1': 'Emoji-v12.1.json',
+    'Emoji-v13.0': 'Emoji-v13.0.json',
     'Emoji-v13.1': 'Emoji-v13.1.json',
     'Emoji-v14.0': 'Emoji-v14.0.json',
+    'Emoji-v15.0': 'Emoji-v15.0.json',
     'Emoji-v15.1': 'Emoji-v15.1.json',
     'Emoji-v16.0': 'Emoji-v16.0.json',
     'Emoji-v17.0': 'Emoji-v17.0.json',

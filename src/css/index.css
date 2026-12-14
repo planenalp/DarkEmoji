@@ -264,7 +264,7 @@ body {
 /* } */
 #optionEmojiVersion, #optionDummyEmoji { /* EXTENDED selector */
     display: grid;
-    grid-template-columns: repeat(5, 1fr); /* 5 columns (10 versions = 2 rows), equal width */
+    grid-template-columns: repeat(15, 1fr); /* 15 tracks: rows 1-2 = 5 buttons spanning 3 tracks; last row = remaining buttons spanning 5 tracks each (spread evenly) */
     gap: 0; /* No gap between grid cells */
     border: 1px solid var(--input-border);
     border-radius: 6px;
@@ -297,15 +297,25 @@ body {
     margin: 0;
 }
 
-/* Remove right border for the last button in each row (5th, 10th) */
+/* 15 轨布局：前两行每按钮跨 3 轨（5 个一行）；第 11 个起每按钮跨 5 轨（末行 3 个均分整行，将来增减版本自动适配末行） */
+#optionEmojiVersion .mode-btn-menu {
+    grid-column: span 3;
+}
+#optionEmojiVersion .mode-btn-menu:nth-child(n+11) {
+    grid-column: span 5;
+}
+
+/* 去右边框：每行最后一个按钮（前两行第 5、10 个；末行最后一个 = last-child） */
 #optionEmojiVersion .mode-btn-menu:nth-child(5n),
-#optionDummyEmoji .mode-btn-menu:nth-child(5n) { /* EXTENDED selector */
+#optionEmojiVersion .mode-btn-menu:last-child,
+#optionDummyEmoji .mode-btn-menu:nth-child(5n),
+#optionDummyEmoji .mode-btn-menu:last-child { /* EXTENDED selector */
     border-right: none;
 }
 
-/* Remove bottom border for buttons in the last row (10 buttons = 2 rows of 5) */
-#optionEmojiVersion .mode-btn-menu:nth-child(n+6),
-#optionDummyEmoji .mode-btn-menu:nth-child(n+6) { /* EXTENDED selector */
+/* 去下边框：最后一行（第 11 个起） */
+#optionEmojiVersion .mode-btn-menu:nth-child(n+11),
+#optionDummyEmoji .mode-btn-menu:nth-child(n+11) { /* EXTENDED selector */
     border-bottom: none;
 }
 
@@ -321,9 +331,9 @@ body {
     border-top-right-radius: 6px;
 }
 
-/* Apply bottom-left border radius to the 6th button (start of second row) */
-#optionEmojiVersion .mode-btn-menu:nth-child(6),
-#optionDummyEmoji .mode-btn-menu:nth-child(6) { /* EXTENDED selector */
+/* Apply bottom-left border radius to the 11th button (start of last row) */
+#optionEmojiVersion .mode-btn-menu:nth-child(11),
+#optionDummyEmoji .mode-btn-menu:nth-child(11) { /* EXTENDED selector */
     border-bottom-left-radius: 6px;
 }
 
@@ -1485,7 +1495,7 @@ input[type="text"]:focus {
         overflow-x: auto;
         /* Keep display: grid and grid-template-columns */
         display: grid; 
-        /* Keep grid-template-columns: repeat(5, 1fr); from base style */
+        /* Keep grid-template-columns: repeat(15, 1fr); from base style */
         /* Remove width: auto; to allow content to define scrollable width */
         /* width: auto; */ 
         /* Keep centering and margin */
