@@ -130,6 +130,7 @@
             <li data-k="optIter"></li>
             <li data-k="optBase"></li>
             <li data-k="optAuto1024"></li>
+            <li data-k="optLock"></li>
             <li data-k="optVer"></li>
         </ul>
 
@@ -201,6 +202,7 @@
                 optIter: 'Iteration Count: how many times the password is stretched into a key. Higher is harder to brute-force but slower.',
                 optBase: 'Output Base: how many bits each emoji carries. The body alphabet is the cheapest glyphs of the chosen Emoji version (fewest UTF-8 bytes), so Base1024 gives the smallest ciphertext for every version; picking an Emoji version resets the base to 1024 automatically. Larger bases pull in longer compound emoji and only make the output bigger.',
                 optAuto1024: 'Why Base1024 is auto-selected: the body alphabet always takes the cheapest glyphs (fewest UTF-8 bytes) of the chosen version. Base1024 is the sweet spot — v12.0+ fill all 1,024 slots with 59 three-byte + 965 four-byte single-codepoint emoji (average 3.94 bytes, about 3.15x output), while Base2048 must include 6–35 byte compound emoji (average 5.48–8.09 bytes, 3.99x–5.88x). Smaller bases carry fewer bits per glyph and are larger too. So choosing an Emoji version auto-selects Base1024, and choosing a base auto-selects the version with the smallest output for it (Base2048 → v18.0; Base1024 → v12.0; Base64–512 → v4.0; when several versions tie, the oldest is chosen because it has the best compatibility).',
+                optLock: 'Why these two options lock to the best combo: the point of this tool is the smallest possible ciphertext, so the menu auto-pairs them — choosing a version selects its optimal base (1024), and choosing a base selects its optimal version (the oldest when several tie). This keeps every selection at minimum size; a suboptimal pair like Base2048 with an older version only makes the ciphertext larger without adding security. Decryption is unaffected: the header records both values, so any combination still decrypts.',
                 optVer: 'Emoji Version: which emoji library is used as the alphabet.',
                 s5: '5. Why every ciphertext differs',
                 ivB: 'Each encryption generates a random IV and salt, so the same content and password still produce different ciphertext.',
@@ -236,6 +238,7 @@
                 optIter: 'Iteration Count（迭代次数）：把密码“拉伸”成密钥时的重复计算次数；越大越抗暴力破解，但加解密更慢。',
                 optBase: 'Output Base（输出基数）：每个 Emoji 代表多少 bit。正文字母表取当前 Emoji 版本中占字节最少的字形（按 UTF-8 字节数从小到大），因此所有版本下 Base1024 的体积都是最小的，选择 Emoji 版本时会自动切回 Base1024；再选更大的基数会引入更长的复合 Emoji，密文反而变大。',
                 optAuto1024: '为什么自动选中 Base1024：正文字母表永远只取当前版本里占字节最少的字形。Base1024 是甜点——v12.0 起正好用 59 个 3 字节 + 965 个 4 字节单码点 Emoji 填满 1,024 个位置（平均 3.94 字节，约 3.15 倍输出）；而 Base2048 必须搭进 6~35 字节的复合 Emoji（平均 5.48~8.09 字节，3.99~5.88 倍）。更低的基数每个字形携带的 bit 更少，体积反而更大。所以选 Emoji 版本会自动切到 Base1024；反过来选 base 也会自动切到该基数下体积最小的版本（Base2048 → v18.0；Base1024 → v12.0；Base64~512 → v4.0；并列最优时取版本最老的，兼容性最好）。',
+                optLock: '为什么这两个选项会自动锁定到最优组合：这个工具的初衷就是密文尽可能小，所以菜单会把版本与基数自动配对——选版本时自动用它的最优基数（Base1024），选基数时自动切到它的最优版本（并列取最老）。这样每次选择都落在最小体积上；像 Base2048 + 更早版本这类次优组合只会让密文更大、不会增加安全性。解密不受影响：版本与基数都记录在密文头里，任何组合都能解。',
                 optVer: 'Emoji Version（Emoji 版本）：选用哪一版 Emoji 词表作为“字母表”。',
                 s5: '五、每条密文为什么都不一样',
                 ivB: '每次加密都会生成随机的 IV（初始向量）与盐值，所以即使内容和密码相同，密文也不同。',
@@ -271,6 +274,7 @@
                 optIter: 'Iteration Count（迭代次數）：把密碼「拉伸」成金鑰時的重複計算次數；越大越抗暴力破解，但加解密更慢。',
                 optBase: 'Output Base（輸出基數）：每個 Emoji 代表多少 bit。正文字母表取目前 Emoji 版本中佔位元組最少的字形（依 UTF-8 位元組數由小到大），因此所有版本下 Base1024 的體積都是最小的，選擇 Emoji 版本時會自動切回 Base1024；再選更大的基數會引入更長的複合 Emoji，密文反而變大。',
                 optAuto1024: '為什麼自動選中 Base1024：正文字母表永遠只取目前版本中佔位元組最少的字形。Base1024 是最佳點——v12.0 起正好用 59 個 3 位元組 + 965 個 4 位元組單碼點 Emoji 填滿 1,024 個位置（平均 3.94 位元組，約 3.15 倍輸出）；而 Base2048 必須納入 6~35 位元組的複合 Emoji（平均 5.48~8.09 位元組，3.99~5.88 倍）。更低的基數每個字形攜帶的 bit 更少，體積反而更大。所以選 Emoji 版本會自動切到 Base1024；反過來選 base 也會自動切到該基數下體積最小的版本（Base2048 → v18.0；Base1024 → v12.0；Base64~512 → v4.0；並列最佳時取版本最舊的，相容性最好）。',
+                optLock: '為什麼這兩個選項會自動鎖定到最優組合：這個工具的初衷就是密文盡可能小，所以選單會把版本與基數自動配對——選版本時自動用它的最優基數（Base1024），選基數時自動切到它的最優版本（並列取最舊）。這樣每次選擇都落在最小體積上；像 Base2048 + 更早版本這類次優組合只會讓密文更大、不會增加安全性。解密不受影響：版本與基數都記錄在密文頭裡，任何組合都能解。',
                 optVer: 'Emoji Version（Emoji 版本）：選用哪一版 Emoji 詞表作為「字母表」。',
                 s5: '五、每條密文為什麼都不一樣',
                 ivB: '每次加密都會產生隨機的 IV（初始向量）與鹽值，所以即使內容和密碼相同，密文也不同。',
@@ -306,6 +310,7 @@
                 optIter: 'Iteration Count：パスワードを鍵へ引き伸ばす回数。大きいほど総当たりに強いが遅い。',
                 optBase: 'Output Base：1 つの Emoji が運ぶ bit 数。本文のアルファベットは選択した Emoji バージョンの中で UTF-8 バイト数が最も少ない字形から選ばれるため、どのバージョンでも Base1024 が最小サイズになります（バージョンを選ぶと自動的に 1024 に戻ります）。それより大きい基数は長い複合 Emoji を引き込み、暗号文はむしろ大きくなります。',
                 optAuto1024: 'Base1024 が自動選択される理由：本文のアルファベットは常に選択したバージョンで UTF-8 バイト数が最も少ない字形から取ります。Base1024 が最適点で、v12.0 以降は 3 バイト 59 個 + 4 バイト 965 個の単一コードポイント Emoji で 1,024 枠をちょうど埋められます（平均 3.94 バイト、約 3.15 倍）。一方 Base2048 は 6〜35 バイトの複合 Emoji を混ぜざるを得ず（平均 5.48〜8.09 バイト、3.99〜5.88 倍）大きくなります。より小さい基数は 1 字形が運ぶ bit が少なく、こちらも大きくなります。そのため Emoji バージョンを選ぶと Base1024 に自動で切り替わり、逆に基数を選ぶとその基数で最小になるバージョンへ自動で切り替わります（Base2048 → v18.0、Base1024 → v12.0、Base64〜512 → v4.0。同率の場合は最も古いバージョンを選び、互換性を優先します）。',
+                optLock: 'この 2 つのオプションが最適な組み合わせに自動でロックされる理由：このツールの目的は暗号文をできるだけ小さくすることなので、メニューはバージョンと基数を自動でペアリングします（バージョンを選ぶと最適な基数 Base1024、基数を選ぶと最適なバージョンへ。同率なら最も古いもの）。これで常に最小サイズになります。Base2048 + 古いバージョンのような次善の組み合わせは暗号文が大きくなるだけで、安全性は上がりません。復号には影響しません。バージョンと基数はヘッダーに記録され、どんな組み合わせでも復号できます。',
                 optVer: 'Emoji Version：アルファベットとして使う Emoji 辞書の版。',
                 s5: '5. 暗号文が毎回異なる理由',
                 ivB: '暗号化ごとにランダムな IV とソルトを生成するため、内容とパスワードが同じでも暗号文は変わります。',
@@ -341,6 +346,7 @@
                 optIter: 'Iteration Count: 비밀번호를 키로 늘리는 반복 횟수. 높을수록 무차별 대입에 강하지만 느립니다.',
                 optBase: 'Output Base: Emoji 하나가 담는 bit 수. 본문 알파벳은 선택한 Emoji 버전에서 UTF-8 바이트 수가 가장 적은 글리프부터 쓰므로, 모든 버전에서 Base1024가 출력이 가장 작습니다(버전을 선택하면 자동으로 1024로 돌아갑니다). 더 큰 베이스는 더 긴 복합 Emoji를 끌어들여 오히려 암호문이 커집니다.',
                 optAuto1024: 'Base1024가 자동 선택되는 이유: 본문 알파벳은 항상 선택한 버전에서 UTF-8 바이트 수가 가장 적은 글리프부터 사용합니다. Base1024가 최적점으로, v12.0부터는 3바이트 59개 + 4바이트 965개 단일 코드포인트 Emoji로 1,024자리를 정확히 채웁니다(평균 3.94바이트, 약 3.15배). 반면 Base2048은 6~35바이트 복합 Emoji를 끌어들여야 하므로(평균 5.48~8.09바이트, 3.99~5.88배) 더 커집니다. 더 작은 베이스는 글리프당 비트 수가 적어 역시 큽니다. 따라서 Emoji 버전을 고르면 Base1024가 자동 선택되고, 반대로 베이스를 고르면 그 베이스에서 출력이 가장 작은 버전으로 자동 전환됩니다(Base2048 → v18.0, Base1024 → v12.0, Base64~512 → v4.0. 동률이면 호환성이 가장 좋은 가장 오래된 버전을 선택합니다).',
+                optLock: '이 두 옵션이 최적 조합으로 자동 잠기는 이유: 이 도구의 목적은 최대한 작은 암호문이므로, 메뉴가 버전과 베이스를 자동으로 짝지어 줍니다(버전을 고르면 최적 베이스 Base1024, 베이스를 고르면 최적 버전, 동률이면 가장 오래된 것). 이렇게 하면 항상 최소 크기가 됩니다. Base2048 + 오래된 버전 같은 차선 조합은 암호문만 커지고 보안은 늘지 않습니다. 복호화에는 영향이 없습니다. 버전과 베이스는 헤더에 기록되어 어떤 조합이든 복호화됩니다.',
                 optVer: 'Emoji Version: 알파벳으로 사용할 Emoji 사전 버전.',
                 s5: '5. 암호문이 매번 다른 이유',
                 ivB: '암호화할 때마다 무작위 IV와 솔트를 생성하므로 내용과 비밀번호가 같아도 암호문은 달라집니다.',
@@ -376,6 +382,7 @@
                 optIter: 'Iteration Count: сколько раз пароль «растягивается» в ключ. Больше — сложнее перебор, но медленнее.',
                 optBase: 'Output Base: сколько бит несёт каждый Emoji. Алфавит тела состоит из самых «дешёвых» глифов выбранной версии (наименьшее число байт UTF-8), поэтому Base1024 даёт минимальный размер для любой версии; при выборе версии база автоматически возвращается к 1024. Большая база втягивает длинные составные Emoji, и шифртекст только растёт.',
                 optAuto1024: 'Почему Base1024 выбирается автоматически: алфавит тела всегда берёт самые дешёвые глифы выбранной версии (минимум байт UTF-8). Base1024 — оптимум: начиная с v12.0 все 1 024 позиции заполняются 59 трёхбайтовыми и 965 четырёхбайтовыми однокодовыми Emoji (в среднем 3,94 байта, около 3,15×), тогда как Base2048 вынужден включать составные Emoji по 6–35 байт (в среднем 5,48–8,09 байта, 3,99×–5,88×). Меньшие базы несут меньше бит на глиф и тоже крупнее. Поэтому выбор версии Emoji автоматически ставит Base1024, а выбор базы автоматически переключает на версию с минимальным размером для неё (Base2048 → v18.0; Base1024 → v12.0; Base64–512 → v4.0; при равенстве выбирается самая старая версия ради лучшей совместимости).',
+                optLock: 'Почему эти два параметра автоматически фиксируются на оптимальной комбинации: смысл инструмента — как можно меньший шифртекст, поэтому меню само подбирает пару (при выборе версии — её оптимальная база Base1024, при выборе базы — её оптимальная версия, при равенстве — самая старая). Так любой выбор даёт минимальный размер. Субоптимальные пары вроде Base2048 со старой версией только увеличивают шифртекст, не повышая безопасность. На расшифровку это не влияет: версия и база записаны в заголовке, поэтому любая комбинация расшифровывается.',
                 optVer: 'Emoji Version: версия словаря Emoji, используемого как алфавит.',
                 s5: '5. Почему шифртексты разные',
                 ivB: 'При каждом шифровании создаются случайные IV и соль, поэтому одинаковые содержимое и пароль дают разный шифртекст.',
