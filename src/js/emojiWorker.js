@@ -5,6 +5,35 @@
 let cachedEmojiLibraries = {};
 let currentEmojiLibrary = null;
 
+// ChaCha20-Poly1305 的纯 JS 实现（@noble/ciphers 打包版）。
+// - http/https：worker 内用 importScripts 加载 src/js/chacha20-poly1305.js
+// - file://：Blob worker 无法 importScripts 相对路径，由 createWorkerCompat 把同一份
+//   源码作为前缀注入到 worker 源码中，此时全局已存在，无需加载。
+if (typeof self.__darkEmojiChacha === 'undefined') {
+  try {
+    if (typeof importScripts === 'function') {
+      importScripts('./chacha20-poly1305.js');
+    }
+  } catch (error) {
+    // 静默降级：只有真正用到 ChaCha20-Poly1305 且原生不可用时才会报出明确错误
+  }
+}
+
+
+// base64 → 原始字节（分块 atob，避免一次性产生巨型中间字符串）
+function base64ToBytesWorker(base64) {
+  const clean = base64.replace(/\s+/g, '');
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4) + 3);
+  const CHUNK = 4 * 1024 * 1024; // 4M 个 base64 字符/块（4 的倍数）
+  let written = 0;
+  for (let i = 0; i < clean.length; i += CHUNK) {
+    const part = clean.slice(i, Math.min(i + CHUNK, clean.length));
+    const bin = atob(part);
+    for (let j = 0; j < bin.length; j++) out[written++] = bin.charCodeAt(j);
+  }
+  return out.subarray(0, written);
+}
+
 // Convert a Uint8Array to a string using TextDecoder
 function uint8ArrayToString(uint8Array) {
   return new TextDecoder().decode(uint8Array);
@@ -96,6 +125,209 @@ async function compressWithDeflate(data) {
  * @param {Uint8Array} data 要压缩的数据
  * @returns {Promise<{compressedData: Uint8Array, algorithm: string, compressionRatio: number}>} 压缩结果
  */
+
+// ---------- 流式解密：边读文件边解码，避免把整段（可能上 GB 的）密文当字符串驻留 ----------
+// 设计要点：
+//  * 每次只处理“到当前块末尾之前”的字形簇，尾部保留 KEEP 个 UTF-16 单元不处理，
+//    这样即使切点落在某个 emoji 中间（ZWJ 序列最长约 35 单元），下一块拼回来仍能正确分段。
+//  * 位缓冲/字节缓冲跨块延续，块边界与字节边界无关也没问题。
+//  * 公开头在文件开头：跳过固定 24 个字形后，按头部记录的字节数精确截断。
+let streamDecodeSession = null;
+
+function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative = false, options = {}) {
+  const bitsPerChar = Math.log2(base);
+  if (!Number.isInteger(bitsPerChar)) {
+    throw new Error(`Base ${base} is not a power of 2.`);
+  }
+  const alphabet = realIndices.map(i => emojiLibrary[i]);
+  const indexMap = new Map();
+  for (let i = 0; i < alphabet.length; i++) indexMap.set(alphabet[i], i);
+
+  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const mask = (1 << bitsPerChar) - 1;
+  const KEEP = 256; // 保留尾部单元数（远大于任何单个字形簇）
+  const skipChars = Math.max(0, options.skipChars || 0); // 跳过开头的公开头字形
+  let graphemesSeen = 0;
+
+  let pending = '';
+  let buf = new Uint8Array(1 << 20);
+  let byteIndex = 0, bitBuffer = 0, bitCount = 0, consumed = 0, matched = 0, skipped = 0;
+
+  const ensure = (need) => {
+    if (need <= buf.length) return;
+    let n = buf.length;
+    while (n < need) n = Math.ceil(n * 1.5) + 1024;
+    const bigger = new Uint8Array(n);
+    bigger.set(buf.subarray(0, byteIndex));
+    buf = bigger;
+  };
+
+  const feed = (seg) => {
+    if (graphemesSeen < skipChars) { graphemesSeen++; return; }
+    graphemesSeen++;
+    const v = indexMap.get(seg);
+    if (v === undefined) { skipped++; return; }
+    matched++;
+    bitBuffer = (bitBuffer << bitsPerChar) | v;
+    bitCount += bitsPerChar;
+    while (bitCount >= 8) {
+      const shift = bitCount - 8;
+      ensure(byteIndex + 1);
+      buf[byteIndex++] = (bitBuffer >> shift) & 0xFF;
+      bitBuffer &= ((1 << shift) - 1);
+      bitCount = shift;
+    }
+  };
+
+  const stats = () => ({ bytes: byteIndex, matched, skipped });
+
+  // 同步处理 pending（用于加密自检，不能 await，否则会拖慢编码循环）
+  const pushSync = (text) => {
+    pending += text;
+    if (pending.length <= KEEP * 2) return;
+    const keepFrom = pending.length - KEEP;
+    const segs = [];
+    let pos = 0;
+    for (const x of segmenter.segment(pending)) {
+      const seg = x.segment;
+      if (pos + seg.length > keepFrom) break;
+      segs.push(seg);
+      pos += seg.length;
+    }
+    for (const seg of segs) { feed(seg); consumed += seg.length; }
+    pending = pending.slice(pos);
+  };
+
+  const finishSync = (byteLimit) => {
+    for (const x of segmenter.segment(pending)) {
+      const seg = x.segment;
+      feed(seg); consumed += seg.length;
+    }
+    pending = '';
+    const end = (typeof byteLimit === 'number' && byteLimit >= 0) ? Math.min(byteIndex, byteLimit) : byteIndex;
+    return buf.subarray(0, end);
+  };
+
+  if (!cooperative) {
+    return { push: pushSync, finish: finishSync, stats };
+  }
+
+  // 协作式（流式解密用）：处理期间定期让出，支持暂停/继续/停止
+  const drainCooperative = async () => {
+    const keepFrom = pending.length - KEEP;
+    let pos = 0;
+    for (const x of segmenter.segment(pending)) {
+      const seg = x.segment;
+      if (pos + seg.length > keepFrom) break;
+      feed(seg); consumed += seg.length; pos += seg.length;
+      if ((matched & 0x3FFFF) === 0) await __coopYield();
+    }
+    pending = pending.slice(pos);
+  };
+
+  const finishCooperative = async (byteLimit) => {
+    for (const x of segmenter.segment(pending)) {
+      const seg = x.segment;
+      feed(seg); consumed += seg.length;
+      if ((matched & 0x3FFFF) === 0) await __coopYield();
+    }
+    pending = '';
+    const end = (typeof byteLimit === 'number' && byteLimit >= 0) ? Math.min(byteIndex, byteLimit) : byteIndex;
+    return buf.subarray(0, end);
+  };
+
+  return {
+    async push(text) {
+      pending += text;
+      if (pending.length <= KEEP * 2) return;
+      await drainCooperative();
+    },
+    async finish(byteLimit) { return finishCooperative(byteLimit); },
+    stats
+  };
+}
+
+// ---- 暂停 / 继续 / 停止控制 ----
+// 思路：重循环里定期 __coopYield()，通过 setTimeout 让出事件循环，
+// 这样 worker 才能收到主线程发来的 control 消息（无需 SharedArrayBuffer）。
+let __pauseRequested = false;
+let __stopRequested = false;
+
+function __resetControlFlags() {
+  __pauseRequested = false;
+  __stopRequested = false;
+}
+
+async function __coopYield() {
+  if (__stopRequested) throw new Error('__STOPPED__');
+  while (__pauseRequested && !__stopRequested) {
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  if (__stopRequested) throw new Error('__STOPPED__');
+  // 关键：即使没有暂停/停止，也要让出到“宏任务队列”。
+  // 否则 await 一个已 resolve 的 promise 只会让出微任务，
+  // worker 的 message 事件（宏任务）永远轮不到，控制消息就无法被处理。
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+
+// 把“已解码的正文”走完剩余解密流程：拆 IV → AEAD 解密 → 解压 → 解析容器（文件名/类型/内容）。
+// 单串解密与流式解密共用，保证两条路径行为完全一致。
+function uint8ArrayToBinaryString(bytes) {
+  const CHUNK = 0x8000;
+  let out = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return out;
+}
+
+async function decryptDecodedBytes(combinedData, key, algorithm) {
+  self.postMessage({ type: 'progress', task: 'decrypt', progress: 55, subtask: 'separating' });
+
+  const ivLength = 12;
+  if (combinedData.length < ivLength + 16) {
+    throw new Error(`解码后数据太短(${combinedData.length}字节)，无法提取 IV 与认证标签`);
+  }
+  const iv = combinedData.slice(0, ivLength);
+  const ciphertext = combinedData.slice(ivLength);
+
+  self.postMessage({ type: 'progress', task: 'decrypt', progress: 70, subtask: 'decrypting_start' });
+  // 公开头里记录了正文字节数，解码端按此精确截断，不再需要“去尾 0x00 重试”
+  const decrypted = await decryptData(ciphertext, key, iv, algorithm);
+  await __coopYield();
+  self.postMessage({ type: 'progress', task: 'decrypt', progress: 85, subtask: 'decrypting_complete' });
+
+  // 明文 = [0xDE,0x02][method] + 压缩数据。method 在 AEAD 内部 → 受认证保护。
+  const bytes = new Uint8Array(decrypted);
+  if (!(bytes.length >= 3 && bytes[0] === 0xDE && bytes[1] === 0x02)) {
+    throw new Error('密文格式不受支持：缺少信封标记');
+  }
+  const method = bytes[2];
+  let payload = bytes.subarray(3);
+
+  self.postMessage({ type: 'progress', task: 'decrypt', progress: 90, subtask: 'decompressing_start' });
+  if (method === 1) payload = await decompressData(payload, 'gzip');
+  else if (method === 2) payload = await decompressData(payload, 'deflate');
+  else if (method !== 0) throw new Error(`未知的压缩方式标记: ${method}`);
+  self.postMessage({ type: 'progress', task: 'decrypt', progress: 95, subtask: 'decompressing_complete' });
+
+  // 容器：[flags][nameLen u16 LE][name UTF-8][content]
+  if (payload.length < 3) throw new Error('载荷过短，缺少容器头');
+  const flags = payload[0];
+  const nameLen = payload[1] | (payload[2] << 8);
+  if (payload.length < 3 + nameLen) throw new Error('载荷损坏：文件名长度越界');
+  const filename = new TextDecoder().decode(payload.subarray(3, 3 + nameLen)) || 'decrypted.txt';
+  const contentBytes = payload.subarray(3 + nameLen);
+  const isBinary = (flags & 1) === 1;
+
+  // 二进制直接把原始字节交回主线程（不再转 base64，省一次 1.33x 的巨型字符串）
+  if (isBinary) {
+    return { filename, isBinary: true, content: '', contentBytes: contentBytes.slice() };
+  }
+  return { filename, isBinary: false, content: new TextDecoder().decode(contentBytes) };
+}
+
 async function compressData(data) {
   try {
     self.postMessage({ type: 'progress', task: 'compress', progress: 0, subtask: 'starting' });
@@ -115,10 +347,13 @@ async function compressData(data) {
     
     // 并行执行两种压缩方法
     self.postMessage({ type: 'progress', task: 'compress', progress: 10, subtask: 'comparing' });
-    const [gzipData, deflateData] = await Promise.all([
-      compressWithGzip(data),
-      compressWithDeflate(data)
-    ]);
+    // 串行而不是 Promise.all：对大文件来说两个压缩结果同时驻留会多占一整个文件的缓冲，
+    // 这在大文件加密时很容易触发 OOM。串行只多一点耗时，内存峰值显著下降。
+    await __coopYield(); // 支持暂停/停止：压缩前先检查一次
+    const gzipData = await compressWithGzip(data);
+    await __coopYield(); // gzip 与 deflate 之间让出（压缩是原生调用，中途无法打断）
+    const deflateData = await compressWithDeflate(data);
+    await __coopYield();
     
     self.postMessage({ type: 'progress', task: 'compress', progress: 70, subtask: 'selecting' });
     
@@ -150,17 +385,22 @@ async function compressData(data) {
     let result;
     let algorithm;
     let compressionRatio;
-    
-    // 选择压缩效果更好的算法
-    if (gzipSize <= deflateSize) {
-      result = gzipData;
-      algorithm = 'gzip';
-      compressionRatio = gzipRatio;
-    } else {
-      result = deflateData;
-      algorithm = 'deflate';
-      compressionRatio = deflateRatio;
+
+    // 在「原样 / gzip / deflate」三者中选最小的。
+    // 不可压缩数据（已压缩文件、随机字节、已经 base64 的二进制）压缩后可能反而更大，
+    // 旧逻辑只在 gzip 和 deflate 之间选，会选中“更大”的结果；现在允许直接不压缩。
+    const candidates = [
+      { data, algorithm: 'none', size: originalSize, ratio: 0 },
+      { data: gzipData, algorithm: 'gzip', size: gzipSize, ratio: gzipRatio },
+      { data: deflateData, algorithm: 'deflate', size: deflateSize, ratio: deflateRatio }
+    ];
+    let best = candidates[0];
+    for (const c of candidates) {
+      if (c.size < best.size) best = c;
     }
+    result = best.data;
+    algorithm = best.algorithm;
+    compressionRatio = best.ratio;
     
     // 最终报告选择的算法和压缩率
     self.postMessage({ 
@@ -200,82 +440,7 @@ async function compressData(data) {
  * @param {string[]} alphabet Array of emoji characters to use as the encoding alphabet
  * @returns {string} The encoded emoji string
  */
-function baseNEncode(bytes, base, alphabet) {
-  if (!bytes || !bytes.length) {
-    return '';
-  }
 
-  if (!alphabet || alphabet.length < base) {
-    throw new Error(`Alphabet must contain at least ${base} unique emojis for Base${base} encoding`);
-  }
-
-  // 计算每个字符需要的位数
-  const bitsPerChar = Math.log2(base);
-  if (!Number.isInteger(bitsPerChar)) {
-    throw new Error(`Base ${base} is not a power of 2. All bases must be powers of 2.`);
-  }
-
-  // 不同基数有不同的处理效率
-  // 这里我们展示理论上的效率：
-  // Base64: 每3字节 → 4字符 (6位/字符)
-  // Base128: 每7字节 → 8字符 (7位/字符)
-  // Base256: 每8字节 → 8字符 (8位/字符) - 1:1
-  // Base512: 每9字节 → 8字符 (9位/字符)
-  // Base1024: 每10字节 → 8字符 (10位/字符)
-  // Base2048: 每11字节 → 8字符 (11位/字符)
-  // Base4096: 每12字节 → 8字符 (12位/字符)
-  // Base8192: 每13字节 → 8字符 (13位/字符)
-
-  const CHUNK_SIZE = 1024; // 每次处理1KB
-  const totalChunks = Math.ceil(bytes.length / CHUNK_SIZE);
-  let result = '';
-  
-  // 位级别的处理
-  let bitBuffer = 0;   // 存储当前的位
-  let bitCount = 0;    // 当前缓冲区中的位数
-  
-  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-    // 报告进度
-    const progress = Math.floor((chunkIndex / totalChunks) * 100);
-    self.postMessage({ type: 'progress', task: 'baseN', progress });
-    
-    const chunkStart = chunkIndex * CHUNK_SIZE;
-    const chunkEnd = Math.min(chunkStart + CHUNK_SIZE, bytes.length);
-    
-    // 一次性处理所有字节在这个块中
-    for (let i = chunkStart; i < chunkEnd; i++) {
-      const byte = bytes[i];
-      
-      // 将每个字节添加到位缓冲区
-      bitBuffer = (bitBuffer << 8) | byte;
-      bitCount += 8;
-      
-      // 当我们有足够的位生成一个或多个字符时
-      while (bitCount >= bitsPerChar) {
-        // 提取最高的bitsPerChar位
-        const bits = bitCount - bitsPerChar;
-        const index = (bitBuffer >> bits) & ((1 << bitsPerChar) - 1);
-        result += alphabet[index];
-        
-        // 移除已使用的位
-        bitBuffer = bitBuffer & ((1 << bits) - 1);
-        bitCount = bits;
-      }
-    }
-  }
-  
-  // 处理剩余的位（如果有）
-  if (bitCount > 0) {
-    // 左移以对齐
-    const padding = bitsPerChar - bitCount;
-    const index = (bitBuffer << padding) & ((1 << bitsPerChar) - 1);
-    result += alphabet[index];
-  }
-  
-  // 最终的进度更新
-  self.postMessage({ type: 'progress', task: 'baseN', progress: 100 });
-  return result;
-}
 
 /**
  * BaseN decode function - Converts emoji string back to bytes
@@ -284,159 +449,29 @@ function baseNEncode(bytes, base, alphabet) {
  * @param {string[]} alphabet Array of emoji characters used as the encoding alphabet
  * @returns {Uint8Array} The decoded bytes
  */
-function baseNDecode(emojiString, base, alphabet) {
-  if (!emojiString || !emojiString.length) {
-    return new Uint8Array(0);
-  }
 
-  if (!alphabet || alphabet.length < base) {
-    throw new Error(`Alphabet must contain at least ${base} unique emojis for Base${base} decoding`);
-  }
-
-  // 计算每个字符需要的位数
-  const bitsPerChar = Math.log2(base);
-  if (!Number.isInteger(bitsPerChar)) {
-    throw new Error(`Base ${base} is not a power of 2. All bases must be powers of 2.`);
-  }
-
-  // 创建索引映射以优化查找（从表情符号到索引值）
-  const indexMap = new Map();
-  for (let i = 0; i < alphabet.length; i++) {
-    indexMap.set(alphabet[i], i);
-  }
-
-  // 记录字母表前几个表情符号用于调试
-  console.log(`字母表前5个表情符号:`, alphabet.slice(0, 5));
-
-  // 分块处理以优化性能，并使用Segmenter确保正确处理图形簇
-  const CHUNK_SIZE = 1024; // 每次处理1KB文本
-  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  const segments = Array.from(segmenter.segment(emojiString));
-  const emojis = segments.map(s => s.segment);
-  
-  console.log(`使用BaseN解码，输入${emojis.length}个表情符号，使用基数${base}`);
-  
-  // 只保留有效的表情符号（即那些在字母表中找到的）
-  const validEmojis = [];
-  const invalidEmojis = [];
-  for (const emoji of emojis) {
-    if (indexMap.has(emoji)) {
-      validEmojis.push(emoji);
-    } else {
-      invalidEmojis.push(emoji);
-    }
-  }
-  
-  if (invalidEmojis.length > 0) {
-    console.warn(`在解码过程中发现${invalidEmojis.length}个无效表情符号，这些将被忽略。示例:`, invalidEmojis.slice(0, 5));
-  }
-  
-  console.log(`过滤后剩余${validEmojis.length}个有效表情符号`);
-  
-  const totalChunks = Math.ceil(validEmojis.length / CHUNK_SIZE);
-  
-  // 估算输出大小
-  // 我们知道每个字符编码 bitsPerChar 位数据
-  // 对于 Base64, 每 4 个字符产生 3 个字节 (4 * 6 = 24 bits = 3 bytes)
-  const estimatedOutputSize = Math.ceil((validEmojis.length * bitsPerChar) / 8);
-  const result = new Uint8Array(estimatedOutputSize);
-  
-  let bitBuffer = 0;
-  let bitCount = 0;
-  let byteIndex = 0;
-  
-  // 分块处理每个表情符号
-  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-    // 报告进度
-    const progress = Math.floor((chunkIndex / totalChunks) * 100);
-    self.postMessage({ type: 'progress', task: 'baseNDecode', progress });
-    
-    const chunkStart = chunkIndex * CHUNK_SIZE;
-    const chunkEnd = Math.min(chunkStart + CHUNK_SIZE, validEmojis.length);
-    
-    for (let i = chunkStart; i < chunkEnd; i++) {
-      const emoji = validEmojis[i];
-      const value = indexMap.get(emoji);
-      
-      // 这个检查现在理论上是多余的，因为我们已经过滤了无效表情符号
-      if (value === undefined) {
-        console.error(`意外错误: 找不到表情符号"${emoji}"的索引，这不应该发生`);
-        continue; // 跳过这个无效表情符号，继续处理其他的
-      }
-      
-      // 将字符值添加到位缓冲区
-      bitBuffer = (bitBuffer << bitsPerChar) | value;
-      bitCount += bitsPerChar;
-      
-      // 当我们有足够的位提取一个或多个字节时
-      while (bitCount >= 8) {
-        const bits = bitCount - 8;
-        const byteValue = (bitBuffer >> bits) & 0xFF;
-        
-        if (byteIndex < result.length) {
-          result[byteIndex++] = byteValue;
-        }
-        
-        // 移除已使用的位
-        bitBuffer = bitBuffer & ((1 << bits) - 1);
-        bitCount = bits;
-      }
-    }
-  }
-  
-  // 我们可能已经分配了比实际需要更多的内存
-  // 如果实际使用的字节数少于预先分配的，创建一个新的缓冲区
-  
-  // --- 修正开始 ---
-  // 目标：修正当编码器添加的填充位恰好形成一个或多个额外完整字节时，解码器多输出字节的问题。
-  // 这个问题在 Base2048 (11位/字符) 对 76字节 (608位) 数据编码时出现：
-  // 编码产生 56 个字符，代表 56 * 11 = 616 位。
-  // 解码器目前会输出 616 / 8 = 77 字节。而原始数据是 76 字节。
-  // 这额外的 1 字节 (0x00) 来自于编码器添加的 8 个填充0位。
-  const totalBitsFromEmojis = validEmojis.length * bitsPerChar;
-  
-  // 只有当每个字符的位数不是8的公因数，并且解码后的总位数是8的整数倍时，才可能发生此问题
-  if (bitsPerChar % 8 !== 0 && totalBitsFromEmojis % 8 === 0 && byteIndex > 0) {
-    // 计算不包含最后一个emoji字符时，数据最少需要多少字节
-    // (validEmojis.length - 1) 个 emoji 至少贡献 (validEmojis.length - 1) * bitsPerChar 比特
-    // 最后一个 emoji 至少贡献 1 个有效数据比特 (其余可能是填充)
-    // 所以，原始数据至少有 (validEmojis.length - 1) * bitsPerChar + 1 比特
-    const minimumOriginalBits = (validEmojis.length > 0) ? ((validEmojis.length - 1) * bitsPerChar) + 1 : 0;
-    const expectedOriginalBytes = Math.ceil(minimumOriginalBits / 8);
-
-    if (byteIndex > expectedOriginalBytes) {
-      // 如果当前解码出的字节数 byteIndex (即 floor(totalBitsFromEmojis / 8))
-      // 大于基于"除最后一个emoji外的所有emoji + 最后一个emoji至少1个有效位"计算出的期望原始字节数
-      // 并且 totalBitsFromEmojis 恰好是 byteIndex * 8 (即没有不完整的尾部字节)
-      // 这表明 byteIndex 可能因为包含了纯填充字节而过大。
-      // 我们将 byteIndex 减少到 expectedOriginalBytes，这更可能是真实的数据长度。
-      console.warn(`BaseN解码器修正：byteIndex 从 ${byteIndex} 修正为 ${expectedOriginalBytes} 以尝试移除纯填充字节。 Base=${base}, Emojis=${validEmojis.length}`);
-      byteIndex = expectedOriginalBytes;
-    }
-  }
-  // --- 修正结束 ---
-  
-  if (byteIndex < result.length) {
-    const finalResult = new Uint8Array(byteIndex);
-    finalResult.set(result.subarray(0, byteIndex));
-    return finalResult;
-  }
-  
-  // 最终的进度更新
-  self.postMessage({ type: 'progress', task: 'baseNDecode', progress: 100 });
-  return result;
-}
 
 /**
  * Derives a key using PBKDF2 with progress reporting
  * @param {string} password The password string
- * @param {string} saltString The salt string
+ * @param {string} saltString 兼容旧调用的字符串盐（可省略）
  * @param {number} iterations The number of iterations
+ * @param {ArrayBuffer} saltBytes 二进制盐（优先使用；= 16 字节随机盐 + 4 字节头部档位）
  * @returns {Promise<ArrayBuffer>} The derived key material
  */
-async function deriveKeyPBKDF2(password, saltString, iterations) {
+async function deriveKeyPBKDF2(password, saltString, iterations, saltBytes) {
   const passwordBuffer = stringToUint8Array(password);
-  const saltBuffer = stringToUint8Array(saltString);
+  const saltBuffer = saltBytes ? new Uint8Array(saltBytes) : stringToUint8Array(saltString || '');
+  if (saltBuffer.length === 0) {
+    throw new Error('PBKDF2 盐值不能为空');
+  }
+  
+  // 迭代次数上限（防御性）：正常情况下迭代数来自固定选项（最高 5000 万），
+  // 这里再兜一层，避免任何异常/被篡改的离谱数值让浏览器卡死。
+  const PBKDF2_MAX_ITERATIONS = 100000000;
+  if (!Number.isFinite(iterations) || iterations <= 0 || iterations > PBKDF2_MAX_ITERATIONS) {
+    throw new Error(`非法的迭代次数: ${iterations}（允许范围 1 - ${PBKDF2_MAX_ITERATIONS}）`);
+  }
   
   try {
     // Import the password as a key
@@ -448,15 +483,8 @@ async function deriveKeyPBKDF2(password, saltString, iterations) {
       ['deriveBits']
     );
     
-    // 模拟进度更新，但实际上PBKDF2无法分块执行
-    // 发送25%, 50%, 75%的进度指示
-    self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 25 });
-    setTimeout(() => {
-      self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 50 });
-    }, 100);
-    setTimeout(() => {
-      self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 75 });
-    }, 200);
+    // PBKDF2 无法分块执行，进度只能真实上报“开始 / 完成”，不再用 setTimeout 伪造 25/50/75%。
+    self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 0 });
     
     // 正确执行单一的PBKDF2操作，一次性完成所有迭代
     const derivedBits = await crypto.subtle.deriveBits(
@@ -595,6 +623,197 @@ async function seededShuffleIndices(seed, indices) {
   return shuffledIndices;
 }
 
+/* ==================== ChaCha20-Poly1305 双路径实现 ====================
+ * 目标：优先调用浏览器原生 WebCrypto，失败/不可用时回退到 @noble/ciphers 纯 JS 实现。
+ *
+ * 背景（Chrome/Chromium 实测）：
+ *   - 算法名 "ChaCha20-Poly1305" 是被识别的，但 importKey('raw', ...) 会抛
+ *     NotSupportedError: Unsupported import key format for algorithm
+ *   - 可用路径是 JWK 导入：{ kty: 'oct', k: base64url(key) }，且不能携带 alg 成员
+ *     （带 alg 会报 alg member inconsistent）
+ *   - 输出格式与 RFC 8439 一致：ciphertext || 16 字节 tag
+ * ==================================================================== */
+
+const CHACHA_ALGORITHM_NAME = 'ChaCha20-Poly1305';
+const CHACHA_NONCE_LENGTH = 12;
+const CHACHA_KEY_LENGTH = 32;
+
+// undefined = 尚未探测；'raw' / 'jwk' = 可用的原生导入格式；null = 原生不可用
+let nativeChaChaKeyFormat;
+
+function toUint8Array(value) {
+  if (value instanceof Uint8Array) return value;
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  return new Uint8Array(value);
+}
+
+function toArrayBuffer(value) {
+  const bytes = toUint8Array(value);
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    return bytes.buffer;
+  }
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
+
+function bytesToBase64Url(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function getChaChaJsImpl() {
+  const lib = self.__darkEmojiChacha;
+  if (lib && typeof lib.chacha20poly1305 === 'function') {
+    return lib.chacha20poly1305;
+  }
+  return null;
+}
+
+/**
+ * 探测当前浏览器原生 ChaCha20-Poly1305 支持哪种密钥导入格式（结果缓存）
+ * @returns {Promise<'raw'|'jwk'|null>}
+ */
+async function detectNativeChaChaKeyFormat() {
+  if (nativeChaChaKeyFormat !== undefined) return nativeChaChaKeyFormat;
+
+  const probeKey = new Uint8Array(CHACHA_KEY_LENGTH); // 全零密钥仅用于探测能力
+
+  try {
+    await crypto.subtle.importKey('raw', probeKey, CHACHA_ALGORITHM_NAME, false, ['encrypt']);
+    nativeChaChaKeyFormat = 'raw';
+    return nativeChaChaKeyFormat;
+  } catch (error) {
+    // 继续尝试 JWK
+  }
+
+  try {
+    await crypto.subtle.importKey(
+      'jwk',
+      { kty: 'oct', k: bytesToBase64Url(probeKey) },
+      CHACHA_ALGORITHM_NAME,
+      false,
+      ['encrypt']
+    );
+    nativeChaChaKeyFormat = 'jwk';
+    return nativeChaChaKeyFormat;
+  } catch (error) {
+    nativeChaChaKeyFormat = null;
+    return nativeChaChaKeyFormat;
+  }
+}
+
+async function importNativeChaChaKey(key, usages) {
+  const format = await detectNativeChaChaKeyFormat();
+  if (!format) {
+    throw new Error('当前浏览器不支持原生 ChaCha20-Poly1305 密钥导入');
+  }
+  const rawKey = toUint8Array(key);
+  if (rawKey.byteLength !== CHACHA_KEY_LENGTH) {
+    throw new Error(
+      `ChaCha20-Poly1305 需要 ${CHACHA_KEY_LENGTH} 字节密钥，实际 ${rawKey.byteLength} 字节`
+    );
+  }
+  const keyData =
+    format === 'raw' ? toArrayBuffer(rawKey) : { kty: 'oct', k: bytesToBase64Url(rawKey) };
+  return crypto.subtle.importKey(format, keyData, CHACHA_ALGORITHM_NAME, false, usages);
+}
+
+async function nativeChaChaEncrypt(plaintext, key, nonce) {
+  const cryptoKey = await importNativeChaChaKey(key, ['encrypt']);
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: CHACHA_ALGORITHM_NAME, iv: toUint8Array(nonce) },
+    cryptoKey,
+    toUint8Array(plaintext)
+  );
+  return toArrayBuffer(ciphertext);
+}
+
+async function nativeChaChaDecrypt(ciphertext, key, nonce) {
+  const cryptoKey = await importNativeChaChaKey(key, ['decrypt']);
+  const plaintext = await crypto.subtle.decrypt(
+    { name: CHACHA_ALGORITHM_NAME, iv: toUint8Array(nonce) },
+    cryptoKey,
+    toUint8Array(ciphertext)
+  );
+  return toArrayBuffer(plaintext);
+}
+
+function jsChaChaEncrypt(plaintext, key, nonce) {
+  const impl = getChaChaJsImpl();
+  if (!impl) {
+    throw new Error('ChaCha20-Poly1305 的 JS 后备实现未加载（缺少 chacha20-poly1305.js）');
+  }
+  // 传入副本：@noble/ciphers 内部按引用持有 key/nonce
+  const cipher = impl(toUint8Array(key).slice(), toUint8Array(nonce).slice());
+  return toArrayBuffer(cipher.encrypt(toUint8Array(plaintext)));
+}
+
+function jsChaChaDecrypt(ciphertext, key, nonce) {
+  const impl = getChaChaJsImpl();
+  if (!impl) {
+    throw new Error('ChaCha20-Poly1305 的 JS 后备实现未加载（缺少 chacha20-poly1305.js）');
+  }
+  const cipher = impl(toUint8Array(key).slice(), toUint8Array(nonce).slice());
+  return toArrayBuffer(cipher.decrypt(toUint8Array(ciphertext)));
+}
+
+/**
+ * 加密：原生优先，失败回退 JS
+ * @returns {Promise<ArrayBuffer>} ciphertext || tag
+ */
+async function encryptChaCha20Poly1305(plaintext, key, nonce) {
+  const format = await detectNativeChaChaKeyFormat();
+  if (format) {
+    try {
+      const ciphertext = await nativeChaChaEncrypt(plaintext, key, nonce);
+      return ciphertext;
+    } catch (error) {
+      console.warn(
+        '[ChaCha20-Poly1305] 原生加密失败，回退 JS 实现:',
+        error && error.message
+      );
+    }
+  } else {
+  }
+  const ciphertext = jsChaChaEncrypt(plaintext, key, nonce);
+  return ciphertext;
+}
+
+/**
+ * 解密：原生优先，任何原生错误都回退 JS（原生失败常意味着密码错误，JS 路径给出更准确的结论）
+ * @returns {Promise<ArrayBuffer>} 明文
+ */
+async function decryptChaCha20Poly1305(ciphertext, key, nonce) {
+  const format = await detectNativeChaChaKeyFormat();
+  let nativeError = null;
+  if (format) {
+    try {
+      const plaintext = await nativeChaChaDecrypt(ciphertext, key, nonce);
+      return plaintext;
+    } catch (error) {
+      nativeError = error;
+      console.warn(
+        '[ChaCha20-Poly1305] 原生解密失败，尝试 JS 实现:',
+        error && error.message
+      );
+    }
+  }
+  try {
+    const plaintext = jsChaChaDecrypt(ciphertext, key, nonce);
+    return plaintext;
+  } catch (error) {
+    const reason = nativeError
+      ? `${nativeError.message} / ${error.message}`
+      : error.message;
+    throw new Error(`ChaCha20-Poly1305 解密失败: ${reason}`);
+  }
+}
+
 /**
  * Encrypts data using Web Crypto
  * @param {Uint8Array} plaintext Data to encrypt
@@ -609,14 +828,22 @@ async function encryptData(plaintext, key, algorithmName) {
   if (algorithmName === 'AES-256-GCM') {
     ivLength = 12;
     cryptoAlgorithm = { name: 'AES-GCM' };
-  } else if (algorithmName === 'ChaCha20-Poly1305') {
-    ivLength = 12;
-    cryptoAlgorithm = { name: 'ChaCha20-Poly1305' };
+  } else if (algorithmName === CHACHA_ALGORITHM_NAME) {
+    ivLength = CHACHA_NONCE_LENGTH;
+    cryptoAlgorithm = { name: CHACHA_ALGORITHM_NAME };
   } else {
     throw new Error(`Unsupported encryption algorithm: ${algorithmName}`);
   }
 
   const iv = crypto.getRandomValues(new Uint8Array(ivLength));
+
+  // ChaCha20-Poly1305：原生优先 + JS 回退（Chromium 不支持 raw 方式导入该算法密钥）
+  if (algorithmName === CHACHA_ALGORITHM_NAME) {
+    self.postMessage({ type: 'progress', task: 'encrypt', progress: 50 });
+    const ciphertext = await encryptChaCha20Poly1305(plaintext, key, iv);
+    self.postMessage({ type: 'progress', task: 'encrypt', progress: 100 });
+    return { iv, ciphertext };
+  }
   
   try {
     const cryptoKey = await crypto.subtle.importKey(
@@ -648,47 +875,11 @@ async function encryptData(plaintext, key, algorithmName) {
  * @param {number} inputLength 输入字符串的长度
  * @returns {{chunkSize: number, joinChunkSize: number}} 最佳处理块大小和拼接块大小
  */
-function calculateOptimalChunkSizes(inputLength) {
-  // 基础大小值（小文件使用的最小值）
-  const BASE_CHUNK_SIZE = 5000;
-  const BASE_JOIN_CHUNK_SIZE = 10000;
-  
-  // 大文件的最大块大小
-  const MAX_CHUNK_SIZE = 50000;
-  const MAX_JOIN_CHUNK_SIZE = 100000;
-  
-  // 根据输入大小动态计算（使用对数增长来平滑过渡）
-  // 小于100KB使用基础大小
-  // 大于2MB使用最大大小
-  // 中间值则平滑过渡
-  
-  if (inputLength <= 100000) {  // 100KB
-    return {
-      chunkSize: BASE_CHUNK_SIZE,
-      joinChunkSize: BASE_JOIN_CHUNK_SIZE
-    };
-  } 
-  else if (inputLength >= 2000000) {  // 2MB
-    return {
-      chunkSize: MAX_CHUNK_SIZE,
-      joinChunkSize: MAX_JOIN_CHUNK_SIZE
-    };
-  }
-  else {
-    // 在基础大小和最大大小之间平滑过渡
-    // 计算完成度：0表示100KB，1表示2MB
-    const progressFactor = (inputLength - 100000) / (2000000 - 100000);
-    
-    // 使用平方根函数使过渡更加平滑（先快后慢）
-    const scaleFactor = Math.sqrt(progressFactor);
-    
-    // 计算动态块大小
-    const chunkSize = Math.floor(BASE_CHUNK_SIZE + scaleFactor * (MAX_CHUNK_SIZE - BASE_CHUNK_SIZE));
-    const joinChunkSize = Math.floor(BASE_JOIN_CHUNK_SIZE + scaleFactor * (MAX_JOIN_CHUNK_SIZE - BASE_JOIN_CHUNK_SIZE));
-    
-    return { chunkSize, joinChunkSize };
-  }
-}
+// 加密后自检开关：关闭仅用于性能对比，生产环境保持 true
+const SELF_CHECK_AFTER_ENCRYPT = true;
+// 自检只作用于不超过该字节数的输入（大文件跳过，避免多跑一遍解码）
+const SELF_CHECK_MAX_BYTES = 4 * 1024 * 1024;
+
 
 /**
  * 在基本字符串中以分块方式插入虚拟表情符号
@@ -699,247 +890,7 @@ function calculateOptimalChunkSizes(inputLength) {
  * @param {number[]} dummyIndices 虚拟表情符号索引
  * @returns {string} 插入虚拟表情符号后的字符串
  */
-function insertDummiesInChunks(baseString, dummyPercentage, emojiLibrary, dummyIndices) {
-  // 立即检查dummyPercentage，如果为0则提前返回原字符串
-  if (dummyPercentage === 0) {
-    console.log("DummyEmoji百分比为0，直接返回原字符串");
-    return baseString;
-  }
-  
-  // 根据输入大小动态计算最佳块大小
-  const { chunkSize, joinChunkSize } = calculateOptimalChunkSizes(baseString.length);
-  
-  // 记录使用的块大小（用于调试）
-  console.log(`Dynamic chunk sizes: processing=${chunkSize}, joining=${joinChunkSize} for input length ${baseString.length}`);
-  
-  // 1. 准备分块处理 - 将字符串分成片段
-  const CHUNK_SIZE = chunkSize; // 动态处理块大小
-  let graphemeClusters = [];
-  
-  // 使用更高效的方式处理字符串分割
-  try {
-    // 报告开始分析表情符号
-    self.postMessage({ type: 'progress', task: 'dummies', progress: 5, subtask: 'segmenting' });
-    
-    // 使用分块方式构建graphemes数组，避免一次性处理过大的字符串
-    let currentIndex = 0;
-    const stringLength = baseString.length;
-    const totalChunks = Math.ceil(stringLength / CHUNK_SIZE);
-    
-    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-      // 计算当前块的范围
-      const chunkStart = chunkIndex * CHUNK_SIZE;
-      const chunkEnd = Math.min(chunkStart + CHUNK_SIZE, stringLength);
-      const currentChunk = baseString.substring(chunkStart, chunkEnd);
-      
-      // 对当前块使用Segmenter处理
-      const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-      const segmentsIterator = segmenter.segment(currentChunk);
-      const segments = Array.from(segmentsIterator).map(s => s.segment);
-      
-      // 将处理结果添加到总数组
-      graphemeClusters = graphemeClusters.concat(segments);
-      
-      // 恢复每次都报告进度
-      const progress = Math.floor(((chunkIndex + 1) / totalChunks) * 25) + 5;
-      self.postMessage({ type: 'progress', task: 'dummies', progress, subtask: 'segmenting' });
-    }
-  } catch (e) {
-    // 回退到简单的分割方法
-    self.postMessage({ type: 'progress', task: 'dummies', progress: 10, subtask: 'fallback' });
-    console.warn("Worker: Intl.Segmenter failed, using fallback split method:", e);
-    
-    // 按字符分割，分块处理
-    const totalLength = baseString.length;
-    for (let i = 0; i < totalLength; i += CHUNK_SIZE) {
-      const chunk = baseString.substring(i, Math.min(i + CHUNK_SIZE, totalLength));
-      const segments = Array.from(chunk);
-      graphemeClusters = graphemeClusters.concat(segments);
-      
-      // 恢复每次都报告进度
-      const progress = Math.floor((i / totalLength) * 25) + 5;
-      self.postMessage({ type: 'progress', task: 'dummies', progress, subtask: 'fallback' });
-    }
-  }
-  
-  // 报告分割完成
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 30, subtask: 'preparing' });
-  
-  // 2. 计算需要插入的虚拟表情符号数量
-  const baseLen = graphemeClusters.length;
-  const numDummies = Math.floor(baseLen * (dummyPercentage / 100));
-  
-  if (numDummies === 0 || !dummyIndices || dummyIndices.length === 0) {
-    // 没有虚拟表情符号需要插入
-    self.postMessage({ type: 'progress', task: 'dummies', progress: 100 });
-    return baseString;
-  }
-  
-  // 3. 准备虚拟表情符号字母表
-  // 筛选出有效的虚拟表情符号
-  const dummyAlphabet = dummyIndices
-    .map(index => index >= 0 && index < emojiLibrary.length ? emojiLibrary[index] : null)
-    .filter(emoji => emoji !== null && emoji !== undefined);
-  
-  if (dummyAlphabet.length === 0) {
-    // 没有有效的虚拟表情符号
-    self.postMessage({ type: 'progress', task: 'dummies', progress: 100 });
-    return baseString;
-  }
-  
-  // 4. 选择要插入的虚拟表情符号
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 40, subtask: 'selecting' });
-  
-  const dummiesToInsert = [];
-  
-  for (let i = 0; i < numDummies; i++) {
-    const randomDummyIndex = Math.floor(Math.random() * dummyAlphabet.length);
-    dummiesToInsert.push(dummyAlphabet[randomDummyIndex]);
-    
-    // 恢复更频繁的进度报告
-    if (i % Math.max(1, Math.floor(numDummies / 20)) === 0) {
-      const progress = Math.floor((i / numDummies) * 20) + 40;
-      self.postMessage({ type: 'progress', task: 'dummies', progress, subtask: 'selecting' });
-    }
-  }
-  
-  // 5. 分块进行插入操作
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 60, subtask: 'inserting' });
-  
-  // 优化：不再使用splice()直接插入，而是先生成所有插入位置，然后一次性构建新数组
-  // 这样可以避免频繁的数组重组操作，大幅提高性能
-  
-  // 1. 先生成所有虚拟表情的插入位置
-  const insertPositions = [];
-  for (let i = 0; i < dummiesToInsert.length; i++) {
-    // 为每个虚拟表情符号选择随机插入位置
-    // 注意：每次插入后实际位置会变化，这里暂时不考虑，后面会调整
-    const insertPos = Math.floor(Math.random() * (graphemeClusters.length + 1));
-    insertPositions.push({
-      position: insertPos,
-      emoji: dummiesToInsert[i]
-    });
-  }
-  
-  // 报告生成插入位置的进度
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 65, subtask: 'positions_generated' });
-  
-  // 2. 对插入位置按位置升序排序，以便一次遍历即可构建结果
-  insertPositions.sort((a, b) => a.position - b.position);
-  
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 70, subtask: 'positions_sorted' });
-  
-  // 3. 构建包含虚拟表情符号的新数组，一次遍历完成所有插入
-  const resultWithDummies = [];
-  let positionIndex = 0; // 当前处理的插入位置索引
-  let insertedCount = 0; // 已插入的虚拟表情符号数量
-  
-  // 分段处理以保持UI响应
-  const SEGMENT_SIZE = 100000; // 每次处理10万个元素
-  const totalElements = graphemeClusters.length;
-  const segments = Math.ceil(totalElements / SEGMENT_SIZE);
-  
-  for (let s = 0; s < segments; s++) {
-    const startIdx = s * SEGMENT_SIZE;
-    const endIdx = Math.min((s + 1) * SEGMENT_SIZE, totalElements);
-    
-    // 处理当前段
-    for (let i = startIdx; i < endIdx; i++) {
-      // 插入当前位置之前的所有虚拟表情
-      while (positionIndex < insertPositions.length && insertPositions[positionIndex].position <= i) {
-        resultWithDummies.push(insertPositions[positionIndex].emoji);
-        positionIndex++;
-        insertedCount++;
-      }
-      
-      // 添加原始表情
-      resultWithDummies.push(graphemeClusters[i]);
-    }
-    
-    // 报告进度
-    const segmentProgress = Math.floor((s + 1) / segments * 20) + 70;
-    self.postMessage({ 
-      type: 'progress', 
-      task: 'dummies', 
-      progress: segmentProgress, 
-      subtask: 'constructing_array' 
-    });
-  }
-  
-  // 处理剩余的待插入虚拟表情（位置在数组最后）
-  while (positionIndex < insertPositions.length) {
-    resultWithDummies.push(insertPositions[positionIndex].emoji);
-    positionIndex++;
-    insertedCount++;
-  }
-  
-  // 验证是否所有虚拟表情都已插入
-  if (insertedCount !== dummiesToInsert.length) {
-    console.warn(`虚拟表情符号插入数量不匹配：期望${dummiesToInsert.length}，实际${insertedCount}`);
-  }
-  
-  // 使用优化后的数组替换原数组
-  graphemeClusters = resultWithDummies;
-  
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 90, subtask: 'array_constructed' });
-  
-  // 6. 高效地连接结果
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 90, subtask: 'joining' });
-  
-  // 使用动态计算的拼接块大小
-  const JOIN_CHUNK_SIZE = joinChunkSize;
-  let finalString = '';
-  const totalGraphemes = graphemeClusters.length;
-  const joinChunks = Math.ceil(totalGraphemes / JOIN_CHUNK_SIZE);
-  
-  for (let i = 0; i < joinChunks; i++) {
-    const startIdx = i * JOIN_CHUNK_SIZE;
-    const endIdx = Math.min(startIdx + JOIN_CHUNK_SIZE, totalGraphemes);
-    finalString += graphemeClusters.slice(startIdx, endIdx).join('');
-    
-    // 每块都报告进度
-    const progress = 90 + Math.floor((i / joinChunks) * 10);
-    self.postMessage({ type: 'progress', task: 'dummies', progress, subtask: 'joining' });
-  }
-  
-  self.postMessage({ type: 'progress', task: 'dummies', progress: 100 });
-  return finalString;
-}
 
-/**
- * 处理表情符号字符串的最终组装
- * 包括插入虚拟表情符号和添加salt
- * @param {string} baseNString BaseN编码后的表情符号字符串
- * @param {number} dummyPercentage 虚拟表情符号百分比
- * @param {string[]} emojiLibrary 表情符号库
- * @param {number[]} dummyIndices 虚拟表情符号索引
- * @param {string} saltPBKDF2 加密用的salt
- * @returns {string} 最终的加密表情符号字符串
- */
-async function finalizeEmojiString(baseNString, dummyPercentage, emojiLibrary, dummyIndices, saltPBKDF2) {
-  let withDummies;
-  
-  // 检查DummyEmoji百分比是否为0，如果是则完全跳过虚拟表情符号处理
-  if (dummyPercentage === 0) {
-    // 直接使用原始字符串，不插入虚拟表情符号
-    self.postMessage({ type: 'progress', task: 'dummies', progress: 0, subtask: 'skipping' });
-    self.postMessage({ type: 'progress', task: 'dummies', progress: 100, subtask: 'skipped' });
-    console.log("DummyEmoji百分比为0，跳过虚拟表情符号处理");
-    withDummies = baseNString;
-  } else {
-    // 正常处理：插入虚拟表情符号
-    self.postMessage({ type: 'progress', task: 'dummies', progress: 0, subtask: 'start' });
-    withDummies = insertDummiesInChunks(baseNString, dummyPercentage, emojiLibrary, dummyIndices);
-  }
-  
-  // 2. 添加salt
-  self.postMessage({ type: 'progress', task: 'finalize', progress: 0 });
-  const finalString = withDummies + saltPBKDF2;
-  
-  // 报告完成
-  self.postMessage({ type: 'progress', task: 'finalize', progress: 100 });
-  return finalString;
-}
 
 /**
  * 将BaseN编码和虚拟表情符号插入合并在一起处理
@@ -950,54 +901,129 @@ async function finalizeEmojiString(baseNString, dummyPercentage, emojiLibrary, d
  * @param {number[]} realIndices BaseN编码使用的表情符号索引
  * @param {number} dummyPercentage 虚拟表情符号比例
  * @param {number[]} dummyIndices 虚拟表情符号索引
- * @param {string} saltPBKDF2 加密用的salt
+ * @param {string} headerString 公开头字形（固定 24 个，位于密文最前面）
  * @returns {string} 最终的加密表情符号字符串
  */
-async function combineBaseNAndDummies(bytes, baseN, emojiLibrary, realIndices, dummyPercentage, dummyIndices, saltPBKDF2) {
-  try {
-    // 1. 首先进行BaseN编码
-    self.postMessage({ type: 'progress', task: 'baseN', progress: 0 });
-    
-    // 选择表情符号字母表
-    const emojiAlphabet = realIndices.map(index => emojiLibrary[index]);
-    
-    // 执行BaseN编码
-    const baseNString = baseNEncode(bytes, baseN, emojiAlphabet);
-    
-    self.postMessage({ type: 'progress', task: 'baseN', progress: 100 });
-    self.postMessage({ 
-      type: 'progress', 
-      task: 'dummies', 
-      progress: 0, 
-      subtask: 'starting',
-      info: { baseNLength: baseNString.length }
-    });
-    
-    // 2. 处理虚拟表情符号插入
-    // 如果虚拟表情符号百分比为0，跳过处理
-    let withDummies;
-    if (dummyPercentage === 0) {
-      console.log("DummyEmoji百分比为0，跳过虚拟表情符号处理");
-      self.postMessage({ type: 'progress', task: 'dummies', progress: 0, subtask: 'skipping' });
-      self.postMessage({ type: 'progress', task: 'dummies', progress: 100, subtask: 'skipped' });
-      withDummies = baseNString;
-    } else {
-      // 正常处理虚拟表情符号插入
-      withDummies = insertDummiesInChunks(baseNString, dummyPercentage, emojiLibrary, dummyIndices);
-    }
-    
-    // 3. 添加salt
-    self.postMessage({ type: 'progress', task: 'finalize', progress: 0 });
-    const finalString = withDummies + saltPBKDF2;
-    
-    // 进度完成
-    self.postMessage({ type: 'progress', task: 'finalize', progress: 100 });
-    
-    return finalString;
-  } catch (error) {
-    console.error("合并处理BaseN和DummyEmoji失败:", error);
-    throw error;
+async function combineBaseNAndDummies(bytes, baseN, emojiLibrary, realIndices, dummyPercentage, dummyIndices, headerString) {
+  // 编码 + 插 dummy，全部流式完成，并按片返回。
+  // 这样单个密文字符串不会超过 V8 上限（约 5.37 亿字符）：100MB 输入的密文约 8 亿字符，
+  // 只有分片才能绕开；而分片仍然是一条连续的 BaseN 位流（公开头在最前面），解密端逐块连续解码即可。
+  const bitsPerChar = Math.log2(baseN);
+  if (!Number.isInteger(bitsPerChar)) {
+    throw new Error(`Base ${baseN} is not a power of 2.`);
   }
+  const alphabet = realIndices.map(i => emojiLibrary[i]).filter(e => e !== undefined);
+  if (alphabet.length < baseN) {
+    throw new Error(`Worker: Real emoji alphabet (size ${alphabet.length}) too small for Base${baseN}.`);
+  }
+
+  const dummyAlphabet = (dummyIndices || [])
+    .map(i => (i >= 0 && i < emojiLibrary.length ? emojiLibrary[i] : null))
+    .filter(e => e !== null && e !== undefined);
+
+  const CHUNK_CHARS = 4 * 1024 * 1024;      // 每片约 400 万字符
+  const JOIN_THRESHOLD = 8 * 1024 * 1024;   // 小于该长度仍返回单个字符串（保持旧行为）
+  // 输入字节超过 4MB 时，密文字符串必然超过数千万字符，改为一产出一片就直接发给主线程，
+  // 避免最后一次性 postMessage 一个近 GB 的对象（那会直接卡死/爆内存）。
+  const STREAM_TO_MAIN = bytes.length > 4 * 1024 * 1024;
+  const mask = (1 << bitsPerChar) - 1;
+  const dummyRatio = Math.max(0, Math.min(100, dummyPercentage || 0)) / 100;
+
+  const chunks = [];
+  // 公开头（24 个字形）永远在最前面，正文 BaseN 位流紧随其后
+  let buffer = headerString || '';
+  let totalChars = 0;
+
+  // 自检：用解密侧同一个流式解码器把密文再解一遍，与原始字节逐字节比对。
+  // 代价约等于多跑一遍解码：大文件上很明显，而大文件的加密/解密本身走的就是同一条流式路径，
+  // 自检的边际收益低，因此只对中小输入启用（阈值 4MB）。可用 SELF_CHECK_MAX_BYTES 调整。
+  // 自检解码必须跳过公开头（固定 24 个字形），否则头部字形可能被误当成正文符号
+  const ENVELOPE_HEADER_GLYPHS = 24;
+  const selfCheckDecoder = (SELF_CHECK_AFTER_ENCRYPT && bytes.length <= SELF_CHECK_MAX_BYTES)
+    ? createEmojiStreamDecoder(realIndices, emojiLibrary, baseN, false, { skipChars: headerString ? ENVELOPE_HEADER_GLYPHS : 0 })
+    : null;
+
+  const flushChunk = () => {
+    if (!buffer) return;
+    if (selfCheckDecoder) selfCheckDecoder.push(buffer);
+    totalChars += buffer.length;
+    if (STREAM_TO_MAIN) {
+      self.postMessage({ type: 'cipherChunk', data: buffer });
+    } else {
+      chunks.push(buffer);
+    }
+    buffer = '';
+  };
+
+  const appendGlyph = (g) => {
+    // 按比例随机插入 dummy（解密端按“是否在真实字母表中”过滤，与插入位置无关）
+    if (dummyRatio > 0 && dummyAlphabet.length && Math.random() < dummyRatio) {
+      buffer += dummyAlphabet[(Math.random() * dummyAlphabet.length) | 0];
+    }
+    buffer += g;
+    if (buffer.length >= CHUNK_CHARS) flushChunk();
+  };
+
+  self.postMessage({ type: 'progress', task: 'baseN', progress: 0, subtask: 'starting_encoding' });
+
+  let bitBuffer = 0, bitCount = 0;
+  const totalBytes = bytes.length;
+  const PROGRESS_STEP = Math.max(1, Math.floor(totalBytes / 20));
+
+  for (let i = 0; i < totalBytes; i++) {
+    if ((i & 0x3FFFF) === 0) await __coopYield(); // 每约 256KB 让出，支持暂停/停止及时响应
+    bitBuffer = (bitBuffer << 8) | bytes[i];
+    bitCount += 8;
+    while (bitCount >= bitsPerChar) {
+      const shift = bitCount - bitsPerChar;
+      appendGlyph(alphabet[(bitBuffer >> shift) & mask]);
+      bitBuffer &= ((1 << shift) - 1);
+      bitCount = shift;
+    }
+    if (i % PROGRESS_STEP === 0) {
+      self.postMessage({ type: 'progress', task: 'baseN', progress: Math.floor((i / totalBytes) * 100), subtask: 'encoding' });
+    }
+  }
+  if (bitCount > 0) {
+    appendGlyph(alphabet[(bitBuffer << (bitsPerChar - bitCount)) & mask]);
+  }
+
+  self.postMessage({ type: 'progress', task: 'dummies', progress: 95, subtask: 'finalizing' });
+
+  // 自检：用解密侧同样的流式解码还原，与原始字节逐字节比对
+  if (selfCheckDecoder) {
+    const restorePost = self.postMessage;
+    try {
+      self.postMessage = () => {}; // 屏蔽自检期间解码产生的进度消息
+      const tailChunk = buffer; // 尚未 flush 的最后一片
+      if (tailChunk) selfCheckDecoder.push(tailChunk);
+      const expected = bytes;
+      // 公开头记录了精确字节数：按 expected.length 截断后必须逐字节完全一致
+      const back = selfCheckDecoder.finish(expected.length);
+      let same = back.length === expected.length;
+      if (same) {
+        for (let i = 0; i < expected.length; i++) {
+          if (back[i] !== expected[i]) { same = false; break; }
+        }
+      }
+      if (!same) {
+        throw new Error(`SELF_CHECK_FAILED: 还原 ${back.length} 字节，原始 ${expected.length} 字节（base=${baseN}, dummy=${dummyPercentage}%）`);
+      }
+    } finally {
+      self.postMessage = restorePost;
+    }
+  }
+
+  flushChunk(); // 把最后一片（含盐值）收进去
+
+  const finalLength = totalChars;
+  self.postMessage({ type: 'progress', task: 'dummies', progress: 100, subtask: 'dummy_insertion_complete' });
+
+  if (!STREAM_TO_MAIN && finalLength <= JOIN_THRESHOLD) {
+    return chunks.join('');
+  }
+  // 非流式模式下分片还在 worker 手里，必须一并返回；流式模式已经逐片发过，这里不再重复
+  return { chunks: STREAM_TO_MAIN ? [] : chunks, length: finalLength, isChunked: true, streamed: STREAM_TO_MAIN };
 }
 
 /**
@@ -1006,94 +1032,14 @@ async function combineBaseNAndDummies(bytes, baseN, emojiLibrary, realIndices, d
  * @param {string} separator 分段分隔符
  * @returns {string} 合并后的结果
  */
-async function mergeCombinedResults(segments, separator) {
-  // 每次合并20个段就报告一次进度
-  const reportInterval = Math.max(1, Math.floor(segments.length / 20));
-  
-  // 采用分批合并的方法，避免一次性处理过大字符串
-  let result = '';
-  const batchSize = 10; // 每批10个段
-  
-  // 计算总段数以便报告进度
-  const totalSegments = segments.length;
-  
-  for (let i = 0; i < segments.length; i += batchSize) {
-    // 获取当前批次
-    const currentBatch = segments.slice(i, Math.min(i + batchSize, segments.length));
-    
-    // 当前批次内直接使用分隔符连接
-    const batchResult = currentBatch.join(separator);
-    
-    // 将当前批次结果添加到最终结果
-    if (result === '') {
-      result = batchResult;
-    } else {
-      result += separator + batchResult;
-    }
-    
-    // 报告进度
-    if (i % reportInterval === 0 || i + batchSize >= segments.length) {
-      const progress = Math.min(100, Math.floor((i + batchSize) / totalSegments * 100));
-      self.postMessage({ 
-        type: 'progress', 
-        task: 'merge', 
-        progress,
-        subtask: 'combining'
-      });
-      
-      // 让UI有机会更新，避免worker阻塞
-      await new Promise(resolve => setTimeout(resolve, 0));
-    }
-  }
-  
-  self.postMessage({ type: 'progress', task: 'merge', progress: 100 });
-  return result;
-}
+
 
 /**
  * 直接合并分段加密结果，不使用分隔符
  * @param {string[]} segments 多个加密段的结果数组
  * @returns {string} 合并后的结果
  */
-async function mergeSegmentsDirectly(segments) {
-  // 每次合并20个段就报告一次进度
-  const reportInterval = Math.max(1, Math.floor(segments.length / 20));
-  
-  // 采用分批合并的方法，避免一次性处理过大字符串
-  let result = '';
-  const batchSize = 10; // 每批10个段
-  
-  // 计算总段数以便报告进度
-  const totalSegments = segments.length;
-  
-  for (let i = 0; i < segments.length; i += batchSize) {
-    // 获取当前批次
-    const currentBatch = segments.slice(i, Math.min(i + batchSize, segments.length));
-    
-    // 直接连接当前批次，不使用分隔符
-    const batchResult = currentBatch.join('');
-    
-    // 将当前批次结果添加到最终结果
-    result += batchResult;
-    
-    // 报告进度
-    if (i % reportInterval === 0 || i + batchSize >= segments.length) {
-      const progress = Math.min(100, Math.floor((i + batchSize) / totalSegments * 100));
-      self.postMessage({ 
-        type: 'progress', 
-        task: 'merge', 
-        progress,
-        subtask: 'combining'
-      });
-      
-      // 让UI有机会更新，避免worker阻塞
-      await new Promise(resolve => setTimeout(resolve, 0));
-    }
-  }
-  
-  self.postMessage({ type: 'progress', task: 'merge', progress: 100 });
-  return result;
-}
+
 
 /**
  * 解压缩数据
@@ -1193,23 +1139,21 @@ async function decryptData(ciphertext, key, iv, algorithmName) {
 
   if (algorithmName === 'AES-256-GCM') {
     cryptoAlgorithm = { name: 'AES-GCM' };
-  } else if (algorithmName === 'ChaCha20-Poly1305') {
-    cryptoAlgorithm = { name: 'ChaCha20-Poly1305' };
+  } else if (algorithmName === CHACHA_ALGORITHM_NAME) {
+    cryptoAlgorithm = { name: CHACHA_ALGORITHM_NAME };
   } else {
     throw new Error(`Unsupported decryption algorithm: ${algorithmName}`);
   }
 
+  // ChaCha20-Poly1305：原生优先 + JS 回退
+  if (algorithmName === CHACHA_ALGORITHM_NAME) {
+    self.postMessage({ type: 'progress', task: 'decrypt', progress: 50 });
+    return decryptChaCha20Poly1305(ciphertext, key, iv);
+  }
+
   try {
-    console.log("开始解密数据:", {
-      algorithm: algorithmName,
-      ivLength: iv.length,
-      ciphertextLength: ciphertext.byteLength,
-      keyLength: key.byteLength
-    });
     
     // 记录IV和密文的前几个字节（对调试有帮助）
-    console.log("IV前8字节:", Array.from(iv.slice(0, 8)).map(b => b.toString(16).padStart(2, '0')).join(' '));
-    console.log("密文前8字节:", Array.from(new Uint8Array(ciphertext.slice(0, 8))).map(b => b.toString(16).padStart(2, '0')).join(' '));
     
     // 导入密钥
     const cryptoKey = await crypto.subtle.importKey(
@@ -1220,7 +1164,6 @@ async function decryptData(ciphertext, key, iv, algorithmName) {
       ['decrypt']
     );
     
-    console.log("密钥导入成功");
     
     // 开始解密
     self.postMessage({ type: 'progress', task: 'decrypt', progress: 50 });
@@ -1233,310 +1176,253 @@ async function decryptData(ciphertext, key, iv, algorithmName) {
         cryptoKey,
         ciphertext
       );
-      console.log("解密操作成功完成");
     } catch (specificError) {
       console.error("Web Crypto解密操作失败:", specificError);
-      // 记录更多信息，帮助诊断
-      throw new Error(`Web Crypto解密失败: ${specificError.name}: ${specificError.message}`);
+      // OperationError 表示 AEAD 校验失败：密钥不对（密码错误）或数据被改动/截断
+      const reason =
+        specificError && specificError.name === 'OperationError'
+          ? 'AEAD 校验失败（密码错误或数据已损坏）'
+          : `${specificError.name}: ${specificError.message || '未知错误'}`;
+      throw new Error(`Web Crypto 解密失败: ${reason}`);
     }
     
     // 记录解密结果
-    console.log("解密数据成功，解密后数据大小:", plaintext.byteLength, "字节");
     if (plaintext.byteLength > 0) {
       const firstBytes = new Uint8Array(plaintext.slice(0, 8));
-      console.log("解密后数据前8字节:", Array.from(firstBytes).map(b => b.toString(16).padStart(2, '0')).join(' '));
     }
     
-    self.postMessage({ type: 'progress', task: 'decrypt', progress: 100 });
+    // 移除过早的100%进度报告，每个子任务不应该直接报告100%
+    // self.postMessage({ type: 'progress', task: 'decrypt', progress: 100 });
+    
     return plaintext;
   } catch (error) {
     console.error("解密函数失败:", error.message, error.stack);
-    throw new Error(`Decryption failed: ${error.message}`);
+    // 不再层层加 "Decryption failed:" 前缀，避免出现
+    // "Decryption failed: Web Crypto 解密失败: ..." 这种套娃信息
+    if (error instanceof Error) throw error;
+    throw new Error(String(error));
   }
 }
 
 /**
- * 移除虚拟表情符号并返回有效的加密字符串
- * @param {string} inputEmojiString 包含虚拟表情符号的完整表情符号字符串
- * @param {number[]} realIndices 真实表情符号索引
- * @param {string[]} emojiLibrary 表情符号库
- * @param {string} saltPBKDF2 盐值（在解密流程中不需要使用这个参数，因为调用前已移除）
- * @returns {string} 去除虚拟表情符号后的字符串
+ * 单次流式完成「去 dummy + BaseN 解码」。
+ * 大密文下如果先 removeDummyEmojis 拼出一个巨型字符串再 baseNDecode，
+ * 会多占一整份密文大小的内存（数亿字符时就是几百 MB），这里合并成一遍遍历。
+ * @returns {Uint8Array} 解码后的字节
  */
-function removeDummyEmojis(inputEmojiString, realIndices, emojiLibrary, saltPBKDF2) {
-  // 调试日志
-  console.log("removeDummyEmojis 参数:", {
-    inputLength: inputEmojiString.length,
-    realIndicesLength: realIndices.length,
-    saltPBKDF2Length: saltPBKDF2 ? saltPBKDF2.length : 0
-  });
+async function decodeBaseNFromEmojiString(inputString, realIndices, emojiLibrary, base, options = {}) {
+  const bitsPerChar = Math.log2(base);
+  if (!Number.isInteger(bitsPerChar)) {
+    throw new Error(`Base ${base} is not a power of 2.`);
+  }
 
-  // 确保我们正确使用Segmenter处理表情符号
+  const alphabet = realIndices.map(i => emojiLibrary[i]);
+  const indexMap = new Map();
+  for (let i = 0; i < alphabet.length; i++) indexMap.set(alphabet[i], i);
+
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  const segments = Array.from(segmenter.segment(inputEmojiString));
-  const emojis = segments.map(s => s.segment);
-  console.log("输入字符串包含表情符号数量:", emojis.length, "前5个:", emojis.slice(0, 5));
+  const mask = (1 << bitsPerChar) - 1;
 
-  // 创建真实表情符号集合
-  const realEmojiSet = new Set(realIndices.map(index => emojiLibrary[index]));
-  console.log("真实表情符号集合大小:", realEmojiSet.size);
+  let result = new Uint8Array(Math.max(1024, Math.ceil((inputString.length / 2) * bitsPerChar / 8) + 16));
+  const ensure = (need) => {
+    if (need <= result.length) return;
+    let next = result.length;
+    while (next < need) next = Math.ceil(next * 1.5) + 1024;
+    const bigger = new Uint8Array(next);
+    bigger.set(result.subarray(0, byteIndex));
+    result = bigger;
+  };
 
-  // 收集一些实际的真实表情符号作为示例，用于调试
-  const realEmojiSamples = realIndices.slice(0, 10).map(idx => emojiLibrary[idx]);
-  console.log("真实表情符号样例:", realEmojiSamples);
-  
-  // 使用严格模式过滤，只保留确定属于实际编码字母表的表情符号
-  const realEmojis = [];
-  const skippedEmojis = [];
-  for (const emoji of emojis) {
-    if (realEmojiSet.has(emoji)) {
-      realEmojis.push(emoji);
-    } else {
-      skippedEmojis.push(emoji);
+  let bitBuffer = 0, bitCount = 0, byteIndex = 0, matched = 0, skipped = 0;
+  // skipChars：跳过开头 N 个字形（公开头），无需切出副本来省内存
+  const skipChars = Math.max(0, options.skipChars || 0);
+  const byteLimit = (typeof options.byteLimit === 'number' && options.byteLimit >= 0) ? options.byteLimit : Infinity;
+  let graphemesSeen = 0;
+  const totalUnitsForProgress = Math.max(1, inputString.length);
+  let consumedUnits = 0;
+  let lastReportedPct = -1;
+
+  for (const { segment } of segmenter.segment(inputString)) {
+    consumedUnits += segment.length;
+    if (graphemesSeen < skipChars) { graphemesSeen++; continue; }
+    graphemesSeen++;
+    const value = indexMap.get(segment);
+    if (value === undefined) { skipped++; continue; }
+    matched++;
+
+    bitBuffer = (bitBuffer << bitsPerChar) | value;
+    bitCount += bitsPerChar;
+    while (bitCount >= 8) {
+      const shift = bitCount - 8;
+      ensure(byteIndex + 1);
+      result[byteIndex++] = (bitBuffer >> shift) & 0xFF;
+      bitBuffer = bitBuffer & ((1 << shift) - 1);
+      bitCount = shift;
+    }
+
+    // 每约 1% 上报一次，避免大密文解码时进度条长时间不动
+    if ((matched & 0x7FFFF) === 0) await __coopYield(); // 暂停/停止
+    if ((matched & 0xFFFF) === 0) {
+      const pct = Math.min(100, Math.floor((consumedUnits / totalUnitsForProgress) * 100));
+      if (pct !== lastReportedPct) {
+        lastReportedPct = pct;
+        self.postMessage({ type: 'progress', task: 'baseNDecode', progress: pct, subtask: 'decoding' });
+      }
     }
   }
-  
-  if (skippedEmojis.length > 0) {
-    console.log(`跳过了${skippedEmojis.length}个非编码表情符号，前5个:`, skippedEmojis.slice(0, 5));
-  }
-  
-  console.log("过滤后的真实表情符号数量:", realEmojis.length);
-  
-  // 将过滤后的真实表情符号重新组合为一个字符串
-  const result = realEmojis.join('');
-  console.log("最终返回的表情符号字符串长度:", result.length);
-  return result;
+
+  self.postMessage({ type: 'progress', task: 'baseNDecode', progress: 100, subtask: 'decoding_complete' });
+  return result.subarray(0, Math.min(byteIndex, byteLimit));
 }
 
-/**
- * Process messages from the main thread
- */
+
 self.onmessage = async function(e) {
+  const data = e.data;
+  if (data && data.type === 'control') {
+    // 控制消息（暂停/继续/停止/复位），在任务进行中也会被处理
+    if (data.action === 'pause') __pauseRequested = true;
+    else if (data.action === 'resume') __pauseRequested = false;
+    else if (data.action === 'stop') { __stopRequested = true; __pauseRequested = false; }
+    else if (data.action === 'reset') __resetControlFlags();
+    return;
+  }
+
+  // 注意：绝不能在每个任务开始时 reset 控制标志——
+  // 否则“流式解密里 chunk 与 chunk 之间点下的停止/暂停”会在下一个子任务开始时被吞掉。
+  // 改为：主线程在每次加/解密操作开始前显式发 {type:'control', action:'reset'}。
+
   try {
-    const data = e.data;
-    
-    // Handle BaseN encoding task
-    if (data.task === 'baseN') {
-      // Get data from the message
-      const bytes = new Uint8Array(data.dataUint8ArrayBuffer);
-      const baseN = data.baseN;
-      const emojiLibrary = data.emojiLibrary;
-      const emojiIndices = data.emojiSeedRealIndices;
-      
-      // Select the emoji alphabet based on indices
-      const emojiAlphabet = emojiIndices.map(index => emojiLibrary[index]);
-      
-      // Perform the encoding
-      const result = baseNEncode(bytes, baseN, emojiAlphabet);
-      
-      // Return the result to the main thread
-      self.postMessage({ success: true, result, type: 'result', task: 'baseN' });
-    }
-    
+
     // Handle PBKDF2 key derivation task
-    else if (data.task === 'pbkdf2') {
-      const { password, saltString, iterations } = data;
-      
+    if (data.task === 'pbkdf2') {
+      const { password, saltString, saltBytes, iterations } = data;
+
       self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 0 });
-      const keyMaterial = await deriveKeyPBKDF2(password, saltString, iterations);
-      
-      self.postMessage({ 
-        success: true, 
-        result: keyMaterial, 
-        type: 'result', 
-        task: 'pbkdf2' 
+      const keyMaterial = await deriveKeyPBKDF2(password, saltString, iterations, saltBytes);
+
+      self.postMessage({
+        success: true,
+        result: keyMaterial,
+        type: 'result',
+        task: 'pbkdf2'
       }, [keyMaterial]);
     }
-    
+
     // Handle encrypt task
     else if (data.task === 'encrypt') {
-      const { jsonString, key, algorithmName } = data;
-      
+      const { payload, payloadBytesBuffer, key, algorithmName } = data;
+
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 0 });
-      
-      // 1. 在Worker内部将JSON字符串转换为Uint8Array
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 10, subtask: 'converting' });
-      const plaintextUint8Array = stringToUint8Array(jsonString);
-      
-      // 2. 压缩数据
+
+      // 1. 组装容器：[flags][nameLen u16 LE][name UTF-8][content]
+      //    文本以 UTF-8 原始字节存放、二进制以原始字节存放，都不再走 base64。
+      const isBinary = !!(payload && payload.isBinary);
+      let contentBytes;
+      if (payloadBytesBuffer) {
+        // 文件上传：原始字节（文本文件也走这里，只是容器标记为“文本”，解密时按 UTF-8 还原）
+        contentBytes = new Uint8Array(payloadBytesBuffer);
+      } else if (isBinary) {
+        if (payload && typeof payload.base64 === 'string') {
+          contentBytes = base64ToBytesWorker(payload.base64);
+        } else {
+          throw new Error('二进制内容缺失');
+        }
+      } else {
+        contentBytes = stringToUint8Array((payload && typeof payload.text === 'string') ? payload.text : '');
+      }
+      const nameBytes = stringToUint8Array((payload && payload.filename) || 'content.txt');
+      if (nameBytes.length > 0xFFFF) throw new Error('文件名过长');
+      const container = new Uint8Array(3 + nameBytes.length + contentBytes.length);
+      container[0] = isBinary ? 1 : 0;
+      container[1] = nameBytes.length & 0xFF;
+      container[2] = (nameBytes.length >>> 8) & 0xFF;
+      container.set(nameBytes, 3);
+      container.set(contentBytes, 3 + nameBytes.length);
+
+      // 2. 压缩
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 20, subtask: 'compressing' });
-      const compressionResult = await compressData(plaintextUint8Array);
-      
-      // 记录压缩信息
+      const compressionResult = await compressData(container);
+
       const compressionInfo = {
         algorithm: compressionResult.algorithm,
-        originalSize: plaintextUint8Array.length,
+        originalSize: container.length,
         compressedSize: compressionResult.compressedData.length,
         compressionRatio: compressionResult.compressionRatio.toFixed(2)
       };
-      
-      // 3. 加密数据
-      self.postMessage({ 
-        type: 'progress', 
-        task: 'encrypt', 
-        progress: 40, 
+
+      // 3. 明文 = [0xDE,0x02][method] + 压缩数据（method 在 AEAD 内部，受认证保护）
+      const methodByte = compressionResult.algorithm === 'gzip' ? 1
+        : compressionResult.algorithm === 'deflate' ? 2 : 0;
+      const framed = new Uint8Array(3 + compressionResult.compressedData.length);
+      framed[0] = 0xDE; framed[1] = 0x02; framed[2] = methodByte;
+      framed.set(compressionResult.compressedData, 3);
+
+      self.postMessage({
+        type: 'progress',
+        task: 'encrypt',
+        progress: 40,
         subtask: 'encrypting',
         compressionInfo: compressionInfo
       });
-      const { iv, ciphertext } = await encryptData(compressionResult.compressedData, key, algorithmName);
-      
-      // 4. 完成
+      const { iv, ciphertext } = await encryptData(framed, key, algorithmName);
+      await __coopYield();
+
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 100 });
-      
-      // 返回结果
-      self.postMessage({ 
+
+      self.postMessage({
         success: true,
         type: 'result',
-        task: 'encrypt', 
+        task: 'encrypt',
         result: {
           iv: iv.buffer,
           ciphertext: ciphertext,
-        compressionInfo: compressionInfo
+          compressionInfo: compressionInfo
         }
       }, [iv.buffer, ciphertext]);
     }
-    
+
     // Handle decrypt task
     else if (data.task === 'decrypt') {
-      const { 
-        encryptedEmojiString, 
-        key, 
-        algorithm, 
-        baseN, 
-        emojiLibrary, 
+      const {
+        encryptedEmojiString,
+        key,
+        algorithm,
+        baseN,
+        emojiLibrary,
         realIndices,
-        saltPBKDF2 
+        skipChars,
+        bodyLength
       } = data;
-      
+
       self.postMessage({ type: 'progress', task: 'decrypt', progress: 0 });
-      
+
       try {
-        console.log("开始解密过程，收到的参数:", {
-          encryptedStringLength: encryptedEmojiString.length,
-          saltPBKDF2,
-          saltPBKDF2Length: saltPBKDF2.length,
-          baseN,
-          realIndicesLength: realIndices.length,
-          keyLength: key.byteLength
-        });
-        
-        // 验证关键参数
         if (!encryptedEmojiString || encryptedEmojiString.length < 10) {
           throw new Error("加密字符串太短或为空");
         }
-        
-        if (key.byteLength !== 32) { // AES-256需要32字节密钥
+        if (key.byteLength !== 32) {
           throw new Error(`密钥长度不正确: ${key.byteLength}字节, 期望32字节`);
         }
-        
-        // 1. 提取盐值并移除虚拟表情符号
-        self.postMessage({ type: 'progress', task: 'decrypt', progress: 10, subtask: 'removing_dummies' });
-        
-        // 使用Segmenter正确处理表情符号字符串
-        const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-        const inputSegments = Array.from(segmenter.segment(encryptedEmojiString));
-        const inputEmojis = inputSegments.map(s => s.segment);
-        
-        // 提取盐值
-        const saltSegments = Array.from(segmenter.segment(saltPBKDF2));
-        const saltEmojis = saltSegments.map(s => s.segment);
-        console.log("盐值表情符号个数:", saltEmojis.length);
-        
-        // 确认输入字符串的末尾是否包含盐值
-        const lastNEmojis = inputEmojis.slice(-saltEmojis.length);
-        console.log("对比盐值:", {
-          expected: saltEmojis,
-          actual: lastNEmojis,
-          matches: JSON.stringify(saltEmojis) === JSON.stringify(lastNEmojis)
+
+        self.postMessage({ type: 'progress', task: 'baseNDecode', progress: 0, subtask: 'decoding_start' });
+        // 跳过开头的公开头，并按头部记录的正文长度精确截断
+        const combinedData = await decodeBaseNFromEmojiString(encryptedEmojiString, realIndices, emojiLibrary, baseN, {
+          skipChars: skipChars || 0,
+          byteLimit: bodyLength
         });
-        
-        // 移除盐值
-        const emojiStringWithoutSalt = inputEmojis.slice(0, -saltEmojis.length).join('');
-        console.log("移除盐值后的字符串长度:", emojiStringWithoutSalt.length);
-        
-        // 过滤虚拟表情符号，只保留真实表情符号
-        console.log("实际编码使用的表情符号样例:", 
-          realIndices.slice(0, 5).map(idx => emojiLibrary[idx]));
-        
-        // 使用公共函数移除虚拟表情符号
-        const realEmojiString = removeDummyEmojis(emojiStringWithoutSalt, realIndices, emojiLibrary, "");
-        
-        // 2. 使用BaseN解码恢复二进制数据
-        self.postMessage({ type: 'progress', task: 'decrypt', progress: 20, subtask: 'decoding' });
-        
-        // 创建实际使用的表情符号字母表
-        const emojiAlphabet = realIndices.map(index => emojiLibrary[index]);
-        
-        // 记录字母表的一些信息
-        console.log("字母表大小:", emojiAlphabet.length, "其中不重复的有:", new Set(emojiAlphabet).size);
-        if (emojiAlphabet.length !== new Set(emojiAlphabet).size) {
-          console.warn("警告: 字母表中有重复表情符号!");
-        }
-        
-        // 确保表情符号字母表中没有undefined
-        if (emojiAlphabet.includes(undefined)) {
-          console.error("错误: 表情符号字母表包含undefined值!");
-          // 找出哪些索引导致了undefined
-          const badIndices = realIndices.filter(idx => emojiLibrary[idx] === undefined);
-          console.error("导致undefined的索引:", badIndices);
-        }
-        
-        // 执行BaseN解码
-        const combinedData = baseNDecode(realEmojiString, baseN, emojiAlphabet);
-        
-        // 3. 分离IV和密文
-        self.postMessage({ type: 'progress', task: 'decrypt', progress: 30, subtask: 'separating' });
-        const ivLength = (algorithm === 'AES-256-GCM' || algorithm === 'ChaCha20-Poly1305') ? 12 : 0;
-        
-        if (combinedData.length < ivLength) {
-          throw new Error(`解码后数据太短(${combinedData.length}字节)，无法提取${ivLength}字节IV`);
-        }
-        
-        const iv = combinedData.slice(0, ivLength);
-        const ciphertext = combinedData.slice(ivLength);
-        
-        if (ciphertext.length === 0) {
-          throw new Error("提取的密文为空");
-        }
-        
-        console.log("分离后的数据: IV长度=", iv.length, "密文长度=", ciphertext.length);
-        
-        // 4. 解密数据
-        self.postMessage({ type: 'progress', task: 'decrypt', progress: 40, subtask: 'decrypting' });
-        const decryptedCompressedData = await decryptData(ciphertext, key, iv, algorithm);
-        
-        // 5. 检测压缩算法并解压缩
-        self.postMessage({ type: 'progress', task: 'decrypt', progress: 60, subtask: 'checking_compression' });
-        
-        // 解压之前检查数据的前几个字节来确定压缩算法
-        const compressedData = new Uint8Array(decryptedCompressedData);
-        
-        // 检测Gzip (标准头部为 0x1F 0x8B)
-        const isGzip = compressedData[0] === 0x1F && compressedData[1] === 0x8B;
-        // 检测Deflate (没有标准头部，但通常前字节会包含特定位模式)
-        const isDeflate = !isGzip; // 如果不是gzip，我们就假设是deflate
-        
-        // 使用检测到的算法解压缩
-        let compressionAlgorithm = isGzip ? 'gzip' : 'deflate';
-        self.postMessage({ type: 'progress', task: 'decrypt', progress: 70, subtask: 'decompressing' });
-        
-        console.log("使用", compressionAlgorithm, "解压缩数据，压缩数据大小:", compressedData.length, "字节");
-        const decompressedData = await decompressData(compressedData, compressionAlgorithm);
-        
-        // 6. 转换为字符串
-        self.postMessage({ type: 'progress', task: 'decrypt', progress: 90, subtask: 'converting' });
-        const jsonString = uint8ArrayToString(decompressedData);
-        
-        // 7. 完成
+        self.postMessage({ type: 'progress', task: 'baseNDecode', progress: 100, subtask: 'decoding_complete' });
+
+        const result = await decryptDecodedBytes(combinedData, key, algorithm);
+
         self.postMessage({ type: 'progress', task: 'decrypt', progress: 100, subtask: 'complete' });
-        
-        // 返回结果
-      self.postMessage({ 
-        success: true, 
-        type: 'result', 
+
+        self.postMessage({
+          success: true,
+          type: 'result',
           task: 'decrypt',
-          result: jsonString
-        });
+          result
+        }, result && result.contentBytes ? [result.contentBytes.buffer] : []);
       } catch (error) {
         console.error("解密过程失败:", error.message, "\n堆栈:", error.stack);
         self.postMessage({
@@ -1547,89 +1433,97 @@ self.onmessage = async function(e) {
         });
       }
     }
-    
+
+    // ---- 流式解密任务（大密文文件） ----
+    else if (data.task === 'decryptStreamInit') {
+      try {
+        streamDecodeSession = createEmojiStreamDecoder(data.realIndices, data.emojiLibrary, data.baseN, true, {
+          skipChars: data.skipChars || 0
+        });
+        streamDecodeSession.byteLimit = data.byteLimit;
+        self.postMessage({ success: true, type: 'result', task: 'decryptStreamInit' });
+      } catch (e) {
+        streamDecodeSession = null;
+        self.postMessage({ success: false, type: 'result', task: 'decryptStreamInit', error: e.message });
+      }
+      return;
+    }
+    else if (data.task === 'decryptStreamChunk') {
+      try {
+        if (!streamDecodeSession) throw new Error('流式解码会话未初始化');
+        await streamDecodeSession.push(data.chunk);
+        self.postMessage({ success: true, type: 'result', task: 'decryptStreamChunk', stats: streamDecodeSession.stats() });
+      } catch (e) {
+        self.postMessage({ success: false, type: 'result', task: 'decryptStreamChunk', error: e.message });
+      }
+      return;
+    }
+    else if (data.task === 'decryptStreamFinal') {
+      try {
+        if (!streamDecodeSession) throw new Error('流式解码会话未初始化');
+        const byteLimit = streamDecodeSession.byteLimit;
+        const combined = await streamDecodeSession.finish(byteLimit);
+        streamDecodeSession = null;
+        self.postMessage({ type: 'progress', task: 'decrypt', progress: 55, subtask: 'streamDecoding_complete' });
+        const result = await decryptDecodedBytes(combined, data.key, data.algorithm);
+        self.postMessage({ success: true, type: 'result', task: 'decryptStreamFinal', result },
+          result && result.contentBytes ? [result.contentBytes.buffer] : []);
+      } catch (e) {
+        streamDecodeSession = null;
+        console.error('流式解密失败:', e.message);
+        self.postMessage({ success: false, type: 'result', task: 'decryptStreamFinal', error: e.message });
+      }
+      return;
+    }
+
     // Handle key derivation and seeds task
     else if (data.task === 'deriveKeysAndSeeds') {
-      const { 
-        keyMaterial, 
-        info,
+      const {
+        keyMaterial,
         allIndices,
         uniqueSaltIndices
       } = data;
-      
+
       // HKDF for cipher key
       self.postMessage({ type: 'progress', task: 'hkdf', progress: 0, subtask: 'cipher' });
       const cipherKey = await hkdfExpand(keyMaterial, "cipherKey", 32);
-      
+
       // HKDF for real emoji key
       self.postMessage({ type: 'progress', task: 'hkdf', progress: 0, subtask: 'real' });
       const emojiKeyReal = await hkdfExpand(keyMaterial, "emojiKeyReal", 32);
-      
+
       // HKDF for dummy emoji key
       self.postMessage({ type: 'progress', task: 'hkdf', progress: 0, subtask: 'dummy' });
       const emojiKeyDummy = await hkdfExpand(keyMaterial, "emojiKeyDummy", 32);
-      
-      // HKDF for auth key
-      self.postMessage({ type: 'progress', task: 'hkdf', progress: 0, subtask: 'auth' });
-      const authKey = await hkdfExpand(keyMaterial, "authKey", 32);
-      
+
       // Shuffle indices for real emojis
       self.postMessage({ type: 'progress', task: 'shuffle', progress: 0, subtask: 'real' });
       const shuffledRealIndices = await seededShuffleIndices(emojiKeyReal, allIndices);
-      
+
       // Shuffle indices for dummy emojis
       self.postMessage({ type: 'progress', task: 'shuffle', progress: 0, subtask: 'dummy' });
       const realIndicesSet = new Set(shuffledRealIndices.slice(0, data.baseN));
-      const saltIndicesSet = new Set(uniqueSaltIndices);
-      
-      // 修改为仅排除emojiSeedReal和saltPBKDF2
-      const availableDummyIndices = allIndices.filter(index => 
-        !realIndicesSet.has(index) && 
+      const saltIndicesSet = new Set(uniqueSaltIndices || []);
+
+      const availableDummyIndices = allIndices.filter(index =>
+        !realIndicesSet.has(index) &&
         !saltIndicesSet.has(index)
       );
-      
+
       const shuffledDummyIndices = await seededShuffleIndices(emojiKeyDummy, availableDummyIndices);
-      
-      // Return all results
+
       self.postMessage({
         success: true,
         type: 'result',
         task: 'deriveKeysAndSeeds',
         result: {
           cipherKey: cipherKey,
-          authKey: authKey,
           emojiSeedRealIndices: shuffledRealIndices.slice(0, data.baseN),
           emojiSeedDummyIndices: shuffledDummyIndices
         }
-      }, [cipherKey, authKey]);
+      }, [cipherKey]);
     }
-    
-    // Handle virtual emoji insertion and final assembly task
-    else if (data.task === 'insertDummiesAndFinalize') {
-      const {
-        baseNString,
-        dummyPercentage,
-        emojiLibrary,
-        emojiSeedDummyIndices,
-        saltPBKDF2
-      } = data;
-      
-      const finalString = await finalizeEmojiString(
-        baseNString,
-        dummyPercentage,
-        emojiLibrary,
-        emojiSeedDummyIndices,
-        saltPBKDF2
-      );
-      
-      self.postMessage({
-        success: true,
-        type: 'result',
-        task: 'insertDummiesAndFinalize',
-        result: finalString
-      });
-    }
-    
+
     // 处理合并的BaseN编码和虚拟表情符号插入任务
     else if (data.task === 'combineBaseNAndDummies') {
       const {
@@ -1639,13 +1533,11 @@ self.onmessage = async function(e) {
         emojiSeedRealIndices,  // BaseN使用的表情符号索引
         dummyPercentage,       // 虚拟表情符号比例
         emojiSeedDummyIndices, // 虚拟表情符号索引
-        saltPBKDF2             // 加密salt
+        headerString           // 公开头字形（24 个）
       } = data;
-      
-      // 从ArrayBuffer创建Uint8Array
+
       const bytes = new Uint8Array(dataUint8ArrayBuffer);
-      
-      // 调用合并处理函数
+
       const finalString = await combineBaseNAndDummies(
         bytes,
         baseN,
@@ -1653,10 +1545,9 @@ self.onmessage = async function(e) {
         emojiSeedRealIndices,
         dummyPercentage,
         emojiSeedDummyIndices,
-        saltPBKDF2
+        headerString
       );
-      
-      // 返回最终结果
+
       self.postMessage({
         success: true,
         type: 'result',
@@ -1664,35 +1555,57 @@ self.onmessage = async function(e) {
         result: finalString
       });
     }
-    
-    // Handle preloadLibrary task
-    else if (data.task === 'preloadLibrary') {
-      handlePreloadLibrary(data);
-    }
-    
-    // Handle mergeSegmentsDirectly task
-    else if (data.task === 'mergeSegmentsDirectly') {
-      const result = await mergeSegmentsDirectly(data.segments);
+
+    // ======== 处理Base64转换相关任务 ========
+
+    // 基础任务: Base64转换为二进制字符串
+    else if (data.task === 'base64ToBinaryTask') {
+      const { base64String } = data;
+      const binaryString = base64ToBinaryWorker(base64String);
       self.postMessage({
         success: true,
-        result,
         type: 'result',
-        task: 'mergeSegmentsDirectly'
+        task: 'base64ToBinaryTask',
+        result: binaryString
       });
     }
-    
-    // Handle mergeCombinedResults task
-    else if (data.task === 'mergeCombinedResults') {
-      const result = await mergeCombinedResults(data.segments, data.separator);
+
+    // 基础任务: 二进制字符串转换为Base64
+    else if (data.task === 'binaryToBase64Task') {
+      const { binaryString } = data;
+      const base64String = binaryToBase64Worker(binaryString);
       self.postMessage({
         success: true,
-        result,
         type: 'result',
-        task: 'mergeCombinedResults'
+        task: 'binaryToBase64Task',
+        result: base64String
       });
     }
-    
-    // Handle unknown task
+
+    // 高级任务: Base64转换为Unicode文本 (使用UTF-8解码)
+    else if (data.task === 'base64ToUnicodeTask') {
+      const { base64String } = data;
+      const unicodeString = base64ToUnicodeWorker(base64String);
+      self.postMessage({
+        success: true,
+        type: 'result',
+        task: 'base64ToUnicodeTask',
+        result: unicodeString
+      });
+    }
+
+    // 高级任务: Unicode文本转换为Base64 (使用UTF-8编码)
+    else if (data.task === 'unicodeToBase64Task') {
+      const { unicodeString } = data;
+      const base64String = unicodeToBase64Worker(unicodeString);
+      self.postMessage({
+        success: true,
+        type: 'result',
+        task: 'unicodeToBase64Task',
+        result: base64String
+      });
+    }
+
     else {
       throw new Error(`Unknown task type: ${data.task}`);
     }
@@ -1705,32 +1618,80 @@ self.onmessage = async function(e) {
   }
 };
 
+
+// ======== 优化的Base64/二进制/Unicode转换系统 =========
+
 /**
- * Handles preloading and caching emoji libraries in the worker
- * @param {Object} data Task data containing library information
+ * 基础函数: Base64转换为二进制字符串 (核心操作)
+ * @param {string} base64 Base64编码的字符串
+ * @returns {string} 二进制字符串
  */
-function handlePreloadLibrary(data) {
-  // Extract data
-  const { emojiLibrary, libraryKey } = data;
-  
-  // Store in cache using the key
-  if (emojiLibrary && emojiLibrary.length > 0 && libraryKey) {
-    cachedEmojiLibraries[libraryKey] = emojiLibrary;
-    currentEmojiLibrary = emojiLibrary;
+function base64ToBinaryWorker(base64) {
+  try {
+    return atob(base64);
+  } catch (error) {
+    throw new Error('Worker: Failed to decode Base64 to binary data.');
+  }
+}
+
+/**
+ * 基础函数: 二进制字符串转换为Base64 (核心操作)
+ * @param {string} binaryString 二进制字符串
+ * @returns {string} Base64编码的字符串
+ */
+function binaryToBase64Worker(binaryString) {
+  try {
+    return btoa(binaryString);
+  } catch (error) {
+    throw new Error('Worker: Failed to encode binary data to Base64.');
+  }
+}
+
+/**
+ * 高级函数: Base64转换为Unicode文本 (基于基础函数)
+ * @param {string} base64 Base64编码的字符串
+ * @returns {string} Unicode文本
+ */
+function base64ToUnicodeWorker(base64) {
+  try {
+    // 1. 先将Base64转换为二进制
+    const binaryString = base64ToBinaryWorker(base64);
     
-    console.log(`Worker: Emoji library ${libraryKey} cached (${emojiLibrary.length} emojis)`);
+    // 2. 将二进制字符串转换为Uint8Array
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryString.charCodeAt(i);
+    }
     
-    // Report success
-    self.postMessage({
-      type: 'result',
-      success: true,
-      task: 'preloadLibrary',
-      result: {
-        libraryKey,
-        emojiCount: emojiLibrary.length
-      }
-    });
-  } else {
-    throw new Error('Invalid emoji library data for preloading');
+    // 3. 将Uint8Array解码为Unicode文本
+    const decoder = new TextDecoder(); // 默认使用'utf-8'
+    return decoder.decode(bytes);
+  } catch (error) {
+    throw new Error('Worker: Failed to decode Base64 content.');
+  }
+}
+
+/**
+ * 高级函数: Unicode文本转换为Base64 (基于基础函数)
+ * @param {string} unicodeString Unicode文本
+ * @returns {string} Base64编码的字符串
+ */
+function unicodeToBase64Worker(unicodeString) {
+  try {
+    // 1. 将Unicode文本编码为UTF-8字节
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(unicodeString);
+    
+    // 2. 将UTF-8字节转换为二进制字符串
+    let binaryString = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binaryString += String.fromCharCode(bytes[i]);
+    }
+    
+    // 3. 将二进制字符串转换为Base64
+    return binaryToBase64Worker(binaryString);
+  } catch (error) {
+    throw new Error('Worker: Failed to encode Unicode content to Base64.');
   }
 } 

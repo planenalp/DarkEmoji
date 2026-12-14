@@ -1,4 +1,4 @@
-// Add passive touch listeners for potential performance improvement
+﻿// Add passive touch listeners for potential performance improvement
 document.addEventListener('touchstart', function() {}, { passive: true });
 document.addEventListener('touchend', function() {}, { passive: true });
 document.addEventListener('touchcancel', function() {}, { passive: true });
@@ -18,6 +18,18 @@ const cipherMenu = document.getElementById('cipherMenu');
 const defaultBtn = document.getElementById('defaultBtn');
 const customBtn = document.getElementById('customBtn');
 const title = document.querySelector('.title');
+
+// 文件大小护栏（字节）。实测：不可压缩文件的密文长度约为原文件的 6~8 倍，
+// 且加密过程中需要把整段 emoji 密文读进内存，峰值内存约为原文件的 60 倍
+// （58MB → 峰值 3.5GB / 18 秒）。超过阈值直接拦截，避免标签页被 OOM 杀掉。
+// 不做任何大小拦截；加密时在 Output 框内展示按当前参数预测的密文体积。
+const PREDICT_DEBOUNCE_MS = 250;
+
+// 加密结果的“内联”长度上限（按字符串长度 = UTF-16 单元数计）。
+// 实测（本机 Chrome，大视口）：5 万字符密文塞入文本框最坏长帧约 250ms、解密约 90ms；
+// 30 万字符解密约 340ms；120 万字符解密要 10.8 秒并明显卡顿。
+// 因此以 5 万为界：以内直接显示全文并允许一键复制，超过则显示预览并引导下载文件。
+const INLINE_CIPHER_LIMIT = 50000;
 const container = document.querySelector('.container'); // Get container element
 
 // New Option Groups
@@ -64,7 +76,7 @@ let isDarkTheme = localStorage.getItem('theme') !== 'light'; // Default to dark 
 
 // State for preserving content across modes
 const encryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null };
-const decryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null };
+const decryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null, outputBytes: null };
 
 // 为加密和解密状态分别创建进度元素变量
 let encryptProgressElement = null; 
@@ -84,7 +96,6 @@ function detectDevicePerformance() {
         return devicePerformanceLevel;
     }
     
-    console.log("正在测量设备性能...");
     const start = performance.now();
     
     // 执行简单的基准测试
@@ -106,7 +117,6 @@ function detectDevicePerformance() {
     }
     
     const duration = performance.now() - start;
-    console.log(`性能测试耗时: ${duration.toFixed(2)}ms`);
     
     // 根据性能测试结果分类
     if (duration < 30) {
@@ -117,7 +127,6 @@ function detectDevicePerformance() {
         devicePerformanceLevel = 'low';
     }
     
-    console.log(`设备性能级别: ${devicePerformanceLevel}`);
     return devicePerformanceLevel;
 }
 
@@ -156,7 +165,6 @@ function getOptimalChunkSizes() {
     
     hasMeasuredPerformance = true;
     
-    console.log(`优化参数: 处理块大小=${optimalChunkSize}, 显示块大小=${optimalDisplayChunkSize}, 拼接块大小=${optimalConcatChunkSize}`);
     
     return {
         processChunkSize: optimalChunkSize,
@@ -294,14 +302,15 @@ function updatePasswordVisibilityState() {
 
 // Update subtitle text
 function updateSubtitle() {
-    let shortEncrypt = currentEncrypt;
-    if (currentEncrypt.startsWith('AES')) {
+    let shortEncrypt = String(currentEncrypt || '');
+    if (shortEncrypt.startsWith('AES')) {
         shortEncrypt = 'AES';
-    } else if (currentEncrypt.startsWith('ChaCha')) {
+    } else if (shortEncrypt.startsWith('ChaCha')) {
         shortEncrypt = 'ChaCha';
     }
     // EXTENDED Subtitle to include DummyEmoji
-    cipherSubtitle.textContent = `| ${shortEncrypt} | ${currentIterations.replace('Iterations-', '')} | ${currentEncode.replace('Base', '')} | ${currentDummyEmoji.replace('DummyEmoji-', '').replace('%', '')}% | ${currentEmoji.replace('Emoji-', '')} |`; // Keep % in display
+    cipherSubtitle.textContent = `| ${shortEncrypt} | ${String(currentIterations || '').replace('Iterations-', '')} | ${String(currentEncode || '').replace('Base', '')} | ${String(currentDummyEmoji || '').replace('DummyEmoji-', '').replace('%', '')}% | ${String(currentEmoji || '').replace('Emoji-', '')} |`; // Keep % in display
+
 }
 
 // Initialize menu state
@@ -336,10 +345,7 @@ defaultBtn.addEventListener("click", () => {
     currentEmoji = "Emoji-v13.1"; // CHANGED DEFAULT
     currentDummyEmoji = 'DummyEmoji-0%'; // ADDED Default with %
     switchCipherMode("default");
-    
-    // Visual state is handled by switchCipherMode and setActiveOption
-    
-    // updateSubtitle(); // Called within switchCipherMode now
+    onEncryptionOptionsChanged();
 });
 
 customBtn.addEventListener("click", () => {
@@ -352,10 +358,7 @@ customBtn.addEventListener("click", () => {
     
     // Now switch the mode; it will use the values set above
     switchCipherMode("custom");
-    
-    // Visual state and subtitle update are handled by switchCipherMode
-
-    // updateSubtitle(); // Called within switchCipherMode now
+    onEncryptionOptionsChanged();
 });
 
 function switchCipherMode(mode) {
@@ -392,6 +395,7 @@ function switchCipherMode(mode) {
         setActiveOption(optionDummyEmojiContainer, currentDummyEmoji); // ADDED
     }
         
+    syncOptionExclusionState();
     updateSubtitle();
 }
 
@@ -402,6 +406,28 @@ function setActiveOption(container, value) {
     buttons.forEach(btn => {
         btn.classList.toggle('active', btn.dataset.value === value);
     });
+}
+
+// === Output Base 2048 ↔ Emoji Version v4.0 互斥 ===
+// v4.0 词库的 emoji 数量凑不够 Base2048 需要的 2048 个，两者不能同时生效：
+//  - 选中 2048 → v4.0 选项文字变黑；若当前正是 v4.0，则自动改选 v5.0
+//  - 选中 v4.0 → 2048 选项文字变黑；若当前正是 2048，则自动改选 1024
+//  - 选回其它选项 → 对方的文字颜色恢复
+// 注意：变黑只是视觉提示，选项仍然可点（点了就走上面的自动改选逻辑）。
+const BASE_2048 = 'Base2048';
+const BASE_1024 = 'Base1024';
+const EMOJI_V4 = 'Emoji-v4.0';
+const EMOJI_V5 = 'Emoji-v5.0';
+
+function syncOptionExclusionState() {
+    if (optionBaseContainer) {
+        const b2048 = optionBaseContainer.querySelector(`[data-value="${BASE_2048}"]`);
+        if (b2048) b2048.classList.toggle('option-unavailable', currentEmoji === EMOJI_V4);
+    }
+    if (optionEmojiContainer) {
+        const v40 = optionEmojiContainer.querySelector(`[data-value="${EMOJI_V4}"]`);
+        if (v40) v40.classList.toggle('option-unavailable', currentEncode === BASE_2048);
+    }
 }
 
 // Helper function to set up option group behavior
@@ -444,6 +470,7 @@ function setupOptionGroup(container, callback) {
             }
         }
         // --- END NEW LOGIC ---
+        onEncryptionOptionsChanged();
     });
 }
 
@@ -460,11 +487,23 @@ setupOptionGroup(optionIterationsContainer, (value) => {
 
 setupOptionGroup(optionBaseContainer, (value) => {
     currentEncode = value;
+    // 互斥：选中 2048 时 v4.0 不可用；若当前正是 v4.0，自动改选 v5.0
+    if (value === BASE_2048 && currentEmoji === EMOJI_V4) {
+        currentEmoji = EMOJI_V5;
+        setActiveOption(optionEmojiContainer, currentEmoji);
+    }
+    syncOptionExclusionState();
     updateSubtitle();
 });
 
 setupOptionGroup(optionEmojiContainer, (value) => {
     currentEmoji = value;
+    // 互斥：选中 v4.0 时 2048 不可用；若当前正是 2048，自动改选 1024
+    if (value === EMOJI_V4 && currentEncode === BASE_2048) {
+        currentEncode = BASE_1024;
+        setActiveOption(optionBaseContainer, currentEncode);
+    }
+    syncOptionExclusionState();
     updateSubtitle();
 });
 
@@ -494,117 +533,350 @@ document.addEventListener('click', (e) => {
 window.isEncryptMode = isEncryptMode;
 // IMPORTANT: Make switchMode global so language.js can call it
 window.switchMode = switchMode;
-function switchMode(mode, saveState = true) { // Add saveState flag
+
+// 切换加/解密模式：保存当前模式状态、恢复目标模式状态、刷新占位文案与按钮态
+function switchMode(mode, saveState = true) {
+    const targetEncrypt = (mode === 'encrypt');
+
     if (saveState) {
-        const previousMode = isEncryptMode ? 'encrypt' : 'decrypt';
-        // 保存当前模式的内容 (包括密码)
-        if (previousMode === 'encrypt') {
+        // 保存当前模式的输入/输出/密码
+        if (isEncryptMode) {
             encryptState.input = inputText.value;
-            // 保存显示的输出结果，但限制大小以防止性能问题
-            const outputValue = outputText.value;
-            // 如果输出内容超过一定大小，只保存预览部分
-            if (outputValue && outputValue.length > 5000) {
-                // 检查是否已经是预览格式
-                if (outputValue.startsWith('Preview [')) {
-                    encryptState.output = outputValue;
-                } else {
-                    // 创建预览格式字符串
-                    encryptState.output = `Preview [5000/${outputValue.length}]\n${outputValue.substring(0, 5000)}...`;
-                    // 完整数据已经保存在fullEncryptedOutput或outputCache中，这里不再重复保存
-                }
-            } else {
-                encryptState.output = outputValue;
-            }
+            encryptState.output = outputText.value;
             encryptState.password = password.value;
         } else {
             decryptState.input = inputText.value;
-            // 同样处理解密模式下的输出
-            const outputValue = outputText.value;
-            if (outputValue && outputValue.length > 5000) {
-                if (outputValue.startsWith('Preview [')) {
-                    decryptState.output = outputValue;
-                } else {
-                    decryptState.output = `Preview [5000/${outputValue.length}]\n${outputValue.substring(0, 5000)}...`;
-                }
-            } else {
-                decryptState.output = outputValue;
-            }
+            decryptState.output = outputText.value;
             decryptState.password = password.value;
         }
     }
-    
-    isEncryptMode = mode === 'encrypt';
-    window.isEncryptMode = isEncryptMode; // Update global variable
-    
-    // 清理两种状态的进度显示，确保切换模式时不会残留
-    if (encryptProgressElement) {
-        encryptProgressElement.remove();
-        encryptProgressElement = null;
-    }
-    
-    if (decryptProgressElement) {
-        decryptProgressElement.remove();
-        decryptProgressElement = null;
-    }
-    
-    // Update button states - MOVED OUTSIDE if(saveState)
+
+    isEncryptMode = targetEncrypt;
+    window.isEncryptMode = isEncryptMode;
+    // 切换模式时作废进行中的实时预览
+    __livePreviewToken++;
+    __livePreviewActive = false;
+
+    // 按钮激活态
     encryptBtn.classList.toggle('active', isEncryptMode);
     decryptBtn.classList.toggle('active', !isEncryptMode);
-    
-    // Update action button text with emoji
-    actionBtn.innerHTML = isEncryptMode ? '<span>🔒</span>' : '<span>🔓</span>';
-    
-    // Update placeholders using translations (using global getTranslation)
-    // Ensure elements exist before setting placeholder
-    if (inputText) inputText.placeholder = window.getTranslation(isEncryptMode ? 'inputPlaceholderEncrypt' : 'inputPlaceholderDecrypt');
-    if (outputText) outputText.placeholder = window.getTranslation(isEncryptMode ? 'outputPlaceholderEncrypt' : 'outputPlaceholderDecrypt');
+
+    // 底部主按钮图标随模式切换：加密 🔒 / 解密 🔓（两个 span 常驻，只切 class）
+    actionBtn.classList.toggle('decrypt-mode', !isEncryptMode);
+
+    // 无文字图标按钮的可访问名称（读屏 / 悬停提示）随模式更新
+    const __actionLabel = (window.getTranslation
+        ? window.getTranslation(isEncryptMode ? 'ariaEncryptMode' : 'ariaDecryptMode')
+        : (isEncryptMode ? 'Encrypt' : 'Decrypt'));
+    actionBtn.setAttribute('aria-label', __actionLabel);
+    actionBtn.setAttribute('title', __actionLabel);
+
+    // 恢复目标模式之前保存的内容。
+    // 关键：如果该模式此前上传过文件，必须保留 cachedInputData 并恢复“已上传”视图，
+    // 否则输入框里的 "Uploaded [xxx] (size)" 这行展示文本会被当成正文去加密/解密。
+    const incomingState = isEncryptMode ? encryptState : decryptState;
+    const cached = incomingState.cachedInputData;
+    const hasUploadedFile = !!(cached && (cached.data || cached.bytes || cached.isStreamedFile));
 
     if (saveState) {
-        // 恢复新模式的内容 (包括密码)
-        if (isEncryptMode) {
-            inputText.value = encryptState.input;
-            outputText.value = encryptState.output || '';
-            password.value = encryptState.password;
-            
-            // 确保输出内容不会过大导致UI卡顿
-            if (outputText.value && outputText.value.length > 10000) {
-                // 如果输出过大，确保显示的只是预览
-                if (!outputText.value.startsWith('Preview [')) {
-                    outputText.value = `Preview [5000/${outputText.value.length}]\n${outputText.value.substring(0, 5000)}...`;
-                }
-            }
+        if (hasUploadedFile) {
+            inputText.value = incomingState.input || `Uploaded [${cached.filename}] (${cached.sizeInMB}MB)`;
+            inputText.readOnly = true;
+            inputText.classList.add('filename-display');
         } else {
-            inputText.value = decryptState.input;
-            outputText.value = decryptState.output || '';
-            password.value = decryptState.password;
-            
-            // 同样确保解密模式下输出内容不会过大
-            if (outputText.value && outputText.value.length > 10000) {
-                if (!outputText.value.startsWith('Preview [')) {
-                    outputText.value = `Preview [5000/${outputText.value.length}]\n${outputText.value.substring(0, 5000)}...`;
-                }
-            }
+            inputText.value = incomingState.input || '';
+            inputText.readOnly = false;
+            inputText.classList.remove('filename-display');
+        }
+        outputText.value = incomingState.output || '';
+        password.value = incomingState.password || '';
+    } else {
+        // 不保存状态（例如语言切换）：只同步只读/文件名样式，内容保持不动
+        if (hasUploadedFile) {
+            inputText.readOnly = true;
+            inputText.classList.add('filename-display');
+        } else {
+            inputText.readOnly = false;
+            inputText.classList.remove('filename-display');
         }
     }
-    
-    // 始终确保输入框可编辑状态与当前模式匹配
-    // 修复Encrypt上传文件后，Decrypt无法输入的bug
-    inputText.readOnly = false;
-    inputText.classList.remove('filename-display');
-    
-    if (saveState) {
-        // 重置所有按钮状态 (除了密码框内容)
-        // Ensure buttons exist before accessing classList
-        if (outputButtons.copy) outputButtons.copy.classList.remove('is-success');
-        if (passwordButtons.generate) passwordButtons.generate.classList.remove('is-success');
-        if (passwordButtons.clear) passwordButtons.clear.classList.remove('is-success', 'is-query');
-        if (inputButtons.clear) inputButtons.clear.classList.remove('is-success', 'is-query');
+    // 注意：这里绝不能清空 incomingState.cachedInputData（切回来会丢文件）
 
-        // Update button visibility states (Ensure functions exist)
-        if (typeof updateInputButtonState === 'function') updateInputButtonState();
-        if (typeof updatePasswordButtonState === 'function') updatePasswordButtonState();
-        if (typeof updatePasswordVisibilityState === 'function') updatePasswordVisibilityState();
+    // 占位文案与 data-translate-key
+    const inputKey = isEncryptMode ? 'inputPlaceholderEncrypt' : 'inputPlaceholderDecrypt';
+    const outputKey = isEncryptMode ? 'outputPlaceholderEncrypt' : 'outputPlaceholderDecrypt';
+    inputText.setAttribute('data-translate-key', inputKey);
+    inputText.placeholder = window.getTranslation(inputKey);
+    outputText.setAttribute('data-translate-key', outputKey);
+    outputText.placeholder = window.getTranslation(outputKey);
+
+    // 刷新按钮与副标题状态
+    updateSubtitle();
+    updateInputButtonState();
+    updatePasswordButtonState();
+    updatePasswordVisibilityState();
+}
+
+
+
+// === 加密输出体积预测（按当前算法/基数/Dummy 比例，显示在 Output 框） ===
+let __predictTimer = null;
+let __predictSeq = 0;
+let __emojiUnitStatsCache = null;
+
+// 统计当前表情库平均“每字形簇占用多少 UTF-16 单元 / 多少 UTF-8 字节”，
+// 用于把“会生成多少个 emoji”换算成“文件多少 MB”。
+function getEmojiUnitStats(emojiLibrary) {
+    if (__emojiUnitStatsCache && __emojiUnitStatsCache.version === (window.currentEmojiVersionForStats || '') && __emojiUnitStatsCache.size === emojiLibrary.length) {
+        return __emojiUnitStatsCache;
     }
+    const encoder = new TextEncoder();
+    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    let units = 0, utf8 = 0, count = 0;
+    const step = Math.max(1, Math.floor(emojiLibrary.length / 600)); // 抽样 600 个足够稳定
+    for (let i = 0; i < emojiLibrary.length; i += step) {
+        const e = emojiLibrary[i];
+        if (typeof e !== 'string' || !e) continue;
+        let u = 0;
+        for (const _ of segmenter.segment(e)) u += _.segment.length;
+        units += u; utf8 += encoder.encode(e).length; count++;
+    }
+    const stats = {
+        unitsPerGlyph: count ? units / count : 5.3,
+        utf8PerUnit: count ? utf8 / Math.max(1, units) : 2.15,
+        version: window.currentEmojiVersionForStats || '',
+        size: emojiLibrary.length
+    };
+    __emojiUnitStatsCache = stats;
+    return stats;
+}
+
+async function estimateCompressedBytes(file) {
+    // 取中段样本做一次真实 gzip，估算整体压缩率（比拍脑袋的比例准得多）
+    const sampleSize = Math.min(file.size, 2 * 1024 * 1024);
+    if (!sampleSize) return 0;
+    if (typeof CompressionStream === 'undefined') return file.size;
+    try {
+        const start = Math.max(0, Math.floor((file.size - sampleSize) / 2));
+        const buf = await file.slice(start, start + sampleSize).arrayBuffer();
+        const cs = new CompressionStream('gzip');
+        const writer = cs.writable.getWriter();
+        writer.write(new Uint8Array(buf));
+        writer.close();
+        const out = await new Response(cs.readable).arrayBuffer();
+        const ratio = out.byteLength / sampleSize;
+        return Math.min(file.size, Math.max(256, file.size * ratio));
+    } catch (e) {
+        console.warn('压缩率采样失败，按不压缩估算:', e);
+        return file.size;
+    }
+}
+
+function getPredictionOptions() {
+    const algorithm = getSelectedOptionValue('algorithm');
+    const baseValue = optionBaseValueMap[getSelectedOptionValue('base')] || 64;
+    const dummyPct = parseInt(String(getSelectedOptionValue('dummyEmoji')).replace(/[^0-9]/g, ''), 10) || 0;
+    return { algorithm, baseValue, dummyPct };
+}
+
+async function updateEncryptedSizePrediction() {
+    // 只在“加密模式 + 已上传文件 + 还没有加密结果”时展示预测
+    // 已有加密结果（单串或分片）时不要用预测覆盖输出框
+    const cachedInput = encryptState.cachedInputData;
+    if (!isEncryptMode || !cachedInput || (!cachedInput.data && !cachedInput.bytes)) return;
+    if (encryptState.fullEncryptedOutput || (encryptState.outputChunks && encryptState.outputChunks.length)) return;
+
+    const seq = ++__predictSeq;
+    const { baseValue, dummyPct } = getPredictionOptions();
+    const file = encryptState.cachedInputData.file || null;
+    let compressedBytes = encryptState.cachedInputData.estimatedCompressedBytes;
+
+    if (file && compressedBytes === undefined) {
+        compressedBytes = await estimateCompressedBytes(file);
+        encryptState.cachedInputData.estimatedCompressedBytes = compressedBytes;
+    }
+    if (compressedBytes === undefined) {
+        // 没有原始文件引用时：按缓存的文本/字节长度估算
+        const rawLen = cachedInput.bytes
+            ? cachedInput.bytes.length
+            : new TextEncoder().encode(cachedInput.data || '').length;
+        compressedBytes = rawLen + 6 + (String(cachedInput.filename || '').length * 3);
+    }
+    if (seq !== __predictSeq) return; // 期间又变了，丢弃这次结果
+
+    const glyphs = (compressedBytes * 8 / Math.log2(baseValue)) * (1 + dummyPct / 100);
+    let stats = { unitsPerGlyph: 5.3, utf8PerUnit: 2.15 };
+    try {
+        if (typeof currentEmojiLibrary !== 'undefined' && currentEmojiLibrary && currentEmojiLibrary.length) {
+            stats = getEmojiUnitStats(currentEmojiLibrary);
+        }
+    } catch (e) { /* 忽略：用默认系数 */ }
+
+    const chars = glyphs * stats.unitsPerGlyph;
+    const outMB = (chars * stats.utf8PerUnit) / (1024 * 1024);
+
+    const shown = outMB >= 0.1 ? outMB.toFixed(1) : outMB.toFixed(2);
+    const text = window.getTranslation('outputSizePrediction', shown, String(baseValue), String(dummyPct));
+    if (encryptState.fullEncryptedOutput || (encryptState.outputChunks && encryptState.outputChunks.length)) return;
+    outputText.value = text;
+}
+
+function scheduleEncryptedSizePrediction() {
+    if (__predictTimer) clearTimeout(__predictTimer);
+    __predictTimer = setTimeout(() => { updateEncryptedSizePrediction().catch(e => console.warn('预测失败:', e)); }, PREDICT_DEBOUNCE_MS);
+}
+
+// === 加密状态 · 文本输入的实时 Emoji 预览 ===
+// 仅在“未上传文件、直接打字输入”时生效；上传文件时 Output 框显示的是体积预测。
+// 预览用的是完整加密流程（同样的算法/基数/干扰/表情库），但盐值是随机的，
+// 所以它只代表“长什么样”，点击加密后生成的是另一份正式密文。
+let __livePreviewToken = 0;
+let __livePreviewTimer = null;
+let __livePreviewActive = false;
+let __livePreviewBusy = false;     // 同一时刻只跑一个预览，避免把 worker 排队塞满
+let __livePreviewPending = false;  // 运行期间输入又变了 → 结束后补跑一次
+
+// 预览/预测文案依赖语言：切换语言后由 language.js 调用
+window.refreshPredictionText = function () {
+    if (typeof scheduleEncryptedSizePrediction === 'function') scheduleEncryptedSizePrediction();
+};
+
+function invalidateEncryptResult() {
+    encryptState.fullEncryptedOutput = null;
+    encryptState.outputChunks = null;
+    encryptState.cipherTotalLength = 0;
+    encryptState.output = '';
+    try { outputCache.setOriginalText(''); } catch (e) { /* 忽略 */ }
+}
+
+// 加密选项（算法/迭代/基数/干扰/表情库/Default-Custom）真正发生变化时调用。
+// 注意不能挂在 updateSubtitle 上：模式切换、语言切换也会走那里，误作废会丢掉已生成的密文。
+function onEncryptionOptionsChanged() {
+    if (!isEncryptMode) return;
+    // 旧密文对应旧参数，视为过期
+    invalidateEncryptResult();
+    __livePreviewActive = false;
+    if (encryptState.cachedInputData) {
+        // 上传文件：不自动重加密（可能上百 MB），改为重新显示按新参数预测的体积
+        scheduleEncryptedSizePrediction();
+    } else {
+        scheduleLiveEmojiPreview();
+    }
+}
+
+let __livePreviewPromise = null;
+
+function scheduleLiveEmojiPreview() {
+    if (__livePreviewTimer) clearTimeout(__livePreviewTimer);
+    __livePreviewToken++; // 让上一轮仍在跑的预览作废
+    // 防抖 100ms：合并连续敲击。设为 0 也能工作（忙时不排队），只是每次敲键都会触发一次完整加密，
+    // 对 100k 迭代约 30~60ms、50M 迭代可达十几秒，纯属浪费且会占用 worker。
+    __livePreviewTimer = setTimeout(() => {
+        __livePreviewPromise = runLiveEmojiPreview(__livePreviewToken).catch(() => {});
+    }, 100);
+}
+
+// 复制/下载前调用：停掉排队中的预览并等在途那次结束，
+// 保证“导出的就是当前显示的那一份”，不会在导出途中被新盐值的结果覆盖。
+// 清空输入时同步清空输出，避免旧结果残留在输出框
+function onInputCleared() {
+    outputText.value = '';
+    __livePreviewToken++;
+    if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
+    __livePreviewActive = false;
+    if (isEncryptMode) {
+        invalidateEncryptResult();
+    } else {
+        decryptState.cachedOutputData = null;
+        decryptState.outputBytes = null;
+        decryptState.fullEncryptedOutput = null;
+        decryptState.output = '';
+        try { outputCache.setOriginalText(''); } catch (e) { /* 忽略 */ }
+    }
+    outputButtons.copy.classList.remove('is-success');
+}
+
+async function settleLivePreview() {
+    if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
+    __livePreviewToken++;      // 在途预览跑完后会因 token 过期而丢弃结果
+    __livePreviewPending = false;
+    if (__livePreviewPromise) {
+        try { await __livePreviewPromise; } catch (e) { /* 忽略 */ }
+        __livePreviewPromise = null;
+    }
+}
+
+async function runLiveEmojiPreview(token) {
+    if (!isEncryptMode) return;
+    if (encryptState.cachedInputData) return;        // 上传文件：走体积预测
+    if (actionBtn.disabled) return;                  // 正在正式加/解密
+    if (__livePreviewBusy) {                         // 上一轮还没跑完：不排队，记下来补跑
+        __livePreviewPending = true;
+        return;
+    }
+    const text = inputText.value;
+    if (!text.trim()) {
+        // 输入清空：没有正式密文时把 Output 框清干净
+        if (!encryptState.fullEncryptedOutput && !(encryptState.outputChunks && encryptState.outputChunks.length)) {
+            outputText.value = '';
+        }
+        __livePreviewActive = false;
+        return;
+    }
+
+    // 用与正式加密完全相同的参数（不再封顶迭代次数）：
+    // 预览产出的就是一份合法、可解密、与所选参数一致的密文。
+    const previewOptions = {
+        selectedAlgorithm: getSelectedOptionValue('algorithm'),
+        selectedIterations: getSelectedOptionValue('iterations'),
+        selectedBase: getSelectedOptionValue('base'),
+        selectedDummyEmoji: getSelectedOptionValue('dummyEmoji'),
+        selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
+    };
+
+    let result;
+    __livePreviewBusy = true;
+    try {
+        result = await encrypt({ filename: 'content.txt', isBinary: false, text }, password.value, previewOptions, () => {});
+    } catch (e) {
+        console.warn('实时预览失败:', e);
+        __livePreviewBusy = false;
+        if (__livePreviewPending) { __livePreviewPending = false; scheduleLiveEmojiPreview(); }
+        return;
+    }
+    __livePreviewBusy = false;
+    if (__livePreviewPending) { __livePreviewPending = false; scheduleLiveEmojiPreview(); }
+    if (token !== __livePreviewToken) return;        // 期间输入又变了，丢弃
+    if (!isEncryptMode || encryptState.cachedInputData || actionBtn.disabled) return;
+
+    const isChunked = !!(result && result.isChunked);
+    const head = isChunked ? ((result.chunks && result.chunks[0]) || '') : (result || '');
+    const total = isChunked ? (result.length || 0) : (result || '').length;
+
+    if (total > INLINE_CIPHER_LIMIT) {
+        // 超过 50000 字符上限：缩略显示（前 100 个字形 + 计数）
+        let preview = '';
+        let count = 0;
+        const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+        for (const seg of segmenter.segment(head)) {
+            if (count >= 100) break;
+            preview += seg.segment;
+            count++;
+        }
+        outputText.value = `${window.getTranslation('previewLabel', 100, total)}\n${preview}...`;
+    } else {
+        outputText.value = head;   // 50000 以内：完整显示
+    }
+
+    // 预览本身就是一份合法密文：写入状态，让“复制/下载”直接可用（不再需要点一次加密）
+    encryptState.fullEncryptedOutput = isChunked ? null : result;
+    encryptState.outputChunks = isChunked ? (result.chunks || []) : null;
+    encryptState.cipherTotalLength = total;
+    encryptState.output = outputText.value;
+    if (!isChunked) {
+        try { outputCache.setOriginalText(result); } catch (e) { /* 忽略 */ }
+    }
+    __livePreviewActive = true;
 }
 
 // 滚动到页面顶部的函数，结合多种方法确保最大兼容性
@@ -673,11 +945,12 @@ decryptBtn.addEventListener('click', () => {
             return;
         }
         
-        // 在触发actionBtn点击前先尝试提取和设置参数
+        // 在触发actionBtn点击前先尝试提取和设置参数 - 这部分逻辑将移到actionBtn的处理器中
+        /*
         let inputContent = '';
         if (decryptState.cachedInputData) {
             try {
-                inputContent = base64ToUnicode(decryptState.cachedInputData.data);
+                inputContent = await base64ToUnicode(decryptState.cachedInputData.data);
             } catch (error) {
                 console.error("解码上传文件内容失败:", error);
                 inputContent = inputText.value;
@@ -687,17 +960,16 @@ decryptBtn.addEventListener('click', () => {
         }
         
         // 测试emoji提取逻辑
-        testEmojiExtraction(inputContent);
+        // testEmojiExtraction(inputContent); // REMOVE - Redundant
         
         const encryptionParams = extractEncryptionParametersFromSalt(inputContent);
         if (encryptionParams) {
             setDecryptionOptions(encryptionParams);
-            console.log("已自动设置解密参数:", encryptionParams);
         } else {
-            console.log("无法识别加密参数，使用当前UI设置");
         }
+        */
         
-        // --- MODIFIED: Trigger action button click instead of placeholder ---
+        // --- MODIFIED: Trigger actionBtn click instead of placeholder ---
         actionBtn.click(); 
         // --- End Modification ---
 
@@ -715,28 +987,74 @@ async function copyInputToClipboard() {
     if (!inputText.value) return false; // Indicate failure if empty
 
     try {
+        // 添加loading状态
+        inputPasteBtn.classList.add('is-processing');
+        
+        // 轻微延迟让UI更新
+        await new Promise(resolve => setTimeout(resolve, 10));
+        
         await navigator.clipboard.writeText(inputText.value);
+        
+        // 移除loading状态
+        inputPasteBtn.classList.remove('is-processing');
+        
         return true; // Indicate success
     } catch (err) {
         console.error('Failed to copy input text: ', err);
         alert(window.getTranslation('alertCopyTextFailed'));
+        
+        // 出错时也移除loading状态
+        inputPasteBtn.classList.remove('is-processing');
+        
         return false; // Indicate failure
     }
 }
 
 // Paste text from clipboard (Return success indicator)
 async function pasteFromClipboard(textarea) {
+    // 找到对应的paste按钮元素
+    let pasteButton = null;
+    
+    if (textarea === inputText) {
+        pasteButton = inputPasteBtn;
+    } else if (textarea === password) {
+        pasteButton = passwordPasteBtn;
+    }
+    
+    // 添加loading状态
+    if (pasteButton) {
+        pasteButton.classList.add('is-processing');
+    }
+    
     try {
+        // 使用微任务异步处理粘贴，避免UI卡死
+        await new Promise(resolve => setTimeout(resolve, 10));
+        
         const text = await navigator.clipboard.readText();
         // Check if text was actually read (clipboard might be empty or denied)
         if (typeof text === 'string') { 
         textarea.value = text;
             // Manually trigger input event AFTER changing value
             textarea.dispatchEvent(new Event('input', { bubbles: true })); 
+            
+            // 移除loading状态
+            if (pasteButton) {
+                pasteButton.classList.remove('is-processing');
+            }
             return true; // Indicate success
+        }
+        
+        // 移除loading状态
+        if (pasteButton) {
+            pasteButton.classList.remove('is-processing');
         }
         return false; // Indicate failure (no text read)
     } catch (err) {
+        // 移除loading状态
+        if (pasteButton) {
+            pasteButton.classList.remove('is-processing');
+        }
+        
         if (textarea === password) {
             console.error('Failed to paste password: ', err);
              // Avoid alert if it's just a lack of text/permission denied gracefully
@@ -754,89 +1072,6 @@ async function pasteFromClipboard(textarea) {
     }
 }
 
-// --- NEW: Generic Copy to Clipboard Function ---
-async function copyToClipboard(textareaElement, buttonElement) {
-    // 获取要复制的文本，优先从outputCache获取完整内容
-    let textToCopy = '';
-    
-    // 判断是否为outputText元素的复制操作
-    if (textareaElement === outputText) {
-        // 首先检查缓存系统中是否有完整内容
-        textToCopy = outputCache.getOriginalText();
-    
-        // 如果缓存中没有，检查当前模式的完整输出
-        if (!textToCopy) {
-            if (isEncryptMode && encryptState.fullEncryptedOutput) {
-                textToCopy = encryptState.fullEncryptedOutput;
-            } else if (!isEncryptMode && decryptState.fullEncryptedOutput) {
-                textToCopy = decryptState.fullEncryptedOutput;
-            } else {
-                // 如果没有完整内容的记录，则使用显示的内容
-                textToCopy = textareaElement.value;
-            }
-        }
-    } else {
-        // 非输出框的复制操作，直接使用元素值
-        textToCopy = textareaElement.value;
-    }
-    
-    // 获取引用到各状态文本的span元素
-    const defaultSpan = buttonElement.querySelector('.btn-text.default');
-    const successSpan = buttonElement.querySelector('.btn-text.success');
-    const querySpan = buttonElement.querySelector('.btn-text.query'); // Assuming .query class exists for empty state
-
-    // Function to reset button to default state
-    const resetToDefault = () => {
-        if (defaultSpan) defaultSpan.style.opacity = '1';
-        if (defaultSpan) defaultSpan.style.pointerEvents = 'auto';
-        if (successSpan) successSpan.style.opacity = '0';
-        if (successSpan) successSpan.style.pointerEvents = 'none';
-        if (querySpan) querySpan.style.opacity = '0';
-        if (querySpan) querySpan.style.pointerEvents = 'none';
-        buttonElement.classList.remove('is-success', 'is-query');
-    };
-    
-    if (!textToCopy.trim()) { // If empty or only whitespace
-        if (querySpan) {
-            // Show Empty state
-            if (defaultSpan) defaultSpan.style.opacity = '0';
-            if (successSpan) successSpan.style.opacity = '0';
-            querySpan.style.opacity = '1';
-            querySpan.style.pointerEvents = 'auto'; // Allow interaction if needed?
-            buttonElement.classList.add('is-query'); // Use is-query class for visual feedback
-            
-            setTimeout(() => {
-                resetToDefault();
-            }, 500);
-        } else {
-            // Fallback if querySpan doesn't exist (should not happen now)
-            buttonElement.classList.add('is-query');
-            setTimeout(() => buttonElement.classList.remove('is-query'), 500);
-        }
-        return false; // Indicate failure (nothing to copy)
-    }
-
-    try {
-        await navigator.clipboard.writeText(textToCopy);
-        // Show Success state
-        if (defaultSpan) defaultSpan.style.opacity = '0';
-        if (successSpan) successSpan.style.opacity = '1';
-        if (successSpan) successSpan.style.pointerEvents = 'auto';
-        if (querySpan) querySpan.style.opacity = '0'; 
-        buttonElement.classList.add('is-success');
-
-        setTimeout(() => {
-            resetToDefault();
-        }, 500);
-        return true; // Indicate success
-    } catch (err) {
-        console.error('Failed to copy text: ', err);
-        alert(window.getTranslation('alertCopyTextFailed'));
-        resetToDefault(); // Reset on error too
-        // Optionally add an 'is-error' class here if needed
-        return false; // Indicate failure
-    }
-}
 
 // Clear textarea
 function clearTextarea(textarea) {
@@ -932,6 +1167,7 @@ inputPasteBtn.addEventListener('click', async () => {
 
     if (isEmpty) {
         // --- PASTE LOGIC ---
+        // 不需要再这里添加is-processing类，pasteFromClipboard函数中已处理
         success = await pasteFromClipboard(inputText);
         if (success) {
             // Show 'Pasted' temporarily
@@ -986,7 +1222,8 @@ inputButtons.clear.addEventListener('click', () => {
     }
     clearTextarea(inputText);
     inputText.blur();
-    
+    onInputCleared();
+
     // 使用新的滚动函数
     scrollToTop();
 });
@@ -1031,12 +1268,28 @@ outputButtons.expand.addEventListener('click', (e) => {
 });
 
 outputButtons.copy.addEventListener('click', async () => {
+    // 先让实时预览稳定下来：导出的必须是当前显示的那份
+    await settleLivePreview();
+
+    // 二进制文件解密后没有文本内容（只有原始字节），复制没有意义，引导去下载
+    if (!isEncryptMode && decryptState.outputBytes) {
+        showToast(window.getTranslation('alertBinaryUseDownload'), 'info');
+        return;
+    }
+
     // 立即更新按钮视觉状态，提供即时反馈
     outputButtons.copy.classList.add('is-processing');
     
     // 使用微任务异步处理复制操作，避免UI卡死
     setTimeout(async () => {
         try {
+            // 分片密文（大文件）无法合成单体字符串，直接按“过长”处理
+            if (isEncryptMode && encryptState.outputChunks && encryptState.outputChunks.length) {
+                outputButtons.copy.classList.remove('is-processing');
+                alert(window.getTranslation('alertCopyTooLarge', encryptState.cipherTotalLength || 0));
+                return;
+            }
+
             // 从多个来源中尝试获取完整内容
             let textToCopy = null;
             
@@ -1063,6 +1316,15 @@ outputButtons.copy.addEventListener('click', async () => {
                 return;
             }
             
+            // 加密结果过长时不再复制到剪贴板：
+            // 这种体量的 emoji 粘进解密框会把主线程顶住（实测 120 万字符解密要 10.8 秒），
+            // 改为引导用户下载成文件、再拖进解密窗口。
+            if (isEncryptMode && textToCopy.length > INLINE_CIPHER_LIMIT) {
+                outputButtons.copy.classList.remove('is-processing');
+                alert(window.getTranslation('alertCopyTooLarge', textToCopy.length));
+                return;
+            }
+
             // 检查是否需要分片处理
             const isLargeContent = textToCopy.length > 100000; // 10万字符以上视为大量数据
             
@@ -1163,6 +1425,17 @@ inputText.addEventListener('input', () => {
 inputText.addEventListener('input', () => {
     const currentState = isEncryptMode ? encryptState : decryptState;
     currentState.cachedInputData = null;
+    if (!inputText.value.trim()) {
+        // 输入被清空：同步清空输出
+        onInputCleared();
+        return;
+    }
+    if (isEncryptMode) {
+        // 输入变了：之前那次的密文已失效，改为实时预览
+        invalidateEncryptResult();
+        __livePreviewActive = false;
+        scheduleLiveEmojiPreview();
+    }
 });
 
 // Ensure all button clicks prevent default behavior and focus loss
@@ -1219,24 +1492,45 @@ password.addEventListener('input', () => {
     // 保存密码到当前模式状态
     if (isEncryptMode) {
         encryptState.password = password.value;
+        // 密码参与密钥派生：之前的结果失效
+        invalidateEncryptResult();
+        __livePreviewActive = false;
+        if (encryptState.cachedInputData) {
+            scheduleEncryptedSizePrediction();
+        } else {
+            scheduleLiveEmojiPreview();
+        }
     } else {
         decryptState.password = password.value;
     }
 });
 
 // File drop functionality
-fileDropArea.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    fileDropArea.classList.add('highlight');
-});
+// 拖拽区域：整个输入区（文本框 + 按钮条空白处）都接收文件，不再只限于 Select or Drop 小按钮。
+// 三个普通按钮（Expand / Paste / Clear）被排除，`Select or Drop` 仍然有效。
+const inputSection = document.querySelector('.input-section');
+let fileDragDepth = 0;
 
-fileDropArea.addEventListener('dragleave', () => {
-    fileDropArea.classList.remove('highlight');
-});
+// 只在拖入“文件”时接管；拖动文本框里选中的文字时保持浏览器原生行为
+function isFileDragEvent(e) {
+    const types = e.dataTransfer && e.dataTransfer.types;
+    return !!types && Array.prototype.indexOf.call(types, 'Files') !== -1;
+}
 
-fileDropArea.addEventListener('drop', (e) => {
+// 排除普通操作按钮（Select or Drop 是 div，不在排除范围内）
+function isExcludedDropTarget(target) {
+    return !!(target && typeof target.closest === 'function' && target.closest('button'));
+}
+
+function setFileDragState(active) {
+    if (inputSection) inputSection.classList.toggle('drag-over', active);
+    if (fileDropArea) fileDropArea.classList.toggle('highlight', active);
+}
+
+async function handleFileDrop(e) {
     e.preventDefault();
-    fileDropArea.classList.remove('highlight');
+    fileDragDepth = 0;
+    setFileDragState(false);
 
     const file = e.dataTransfer.files[0];
     if (file) {
@@ -1249,53 +1543,23 @@ fileDropArea.addEventListener('drop', (e) => {
         currentState.cachedInputData = null; // Clear cache initially
 
         if (isEncryptMode) {
-            // Encrypt Mode: Handle all files the same way
-            if (fileExtension === 'txt') {
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                    try {
-                        const content = e.target.result;
-                        currentState.cachedInputData = { filename: fileName, data: unicodeToBase64(content) };
-                        inputText.value = `Uploaded [${fileName}]`;
-                        inputText.readOnly = true; // 禁用输入
-                        inputText.classList.add('filename-display'); // 添加文件名显示样式
+            try {
+                // 使用分段读取处理文件
+                const processedData = await readFileInChunks(file);
+                currentState.cachedInputData = processedData;
+                // 新文件进来：上一次生成的密文已失效（否则输出框会一直显示旧密文、预测也被跳过）
+                if (isEncryptMode) {
+                    invalidateEncryptResult();
+                    __livePreviewActive = false;
+                    scheduleEncryptedSizePrediction();
+                }
+                inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
+                inputText.readOnly = true;
+                inputText.classList.add('filename-display');
+                if (isEncryptMode) scheduleEncryptedSizePrediction();
                     } catch (error) {
-                        console.error('Error encoding Base64:', error);
-                        alert(window.getTranslation('alertEncodeError', error.message || 'Error encoding file content.'));
-                        inputText.value = ''; // Clear input on error
-                        inputText.readOnly = false;
-                        inputText.classList.remove('filename-display');
-                        currentState.cachedInputData = null;
-                    } finally {
-                        // Remove processing state when complete
-                        fileDropArea.classList.remove('is-processing');
-                    }
-                };
-                reader.onerror = () => {
-                    alert(window.getTranslation('alertReadFileError', 'Error reading file.'));
-                    console.error("Error reading file:", fileName);
-                    inputText.value = '';
-                    inputText.readOnly = false; // Ensure input is enabled on error
-                    inputText.classList.remove('filename-display'); // Remove centering class
-                    currentState.cachedInputData = null;
-                    // Remove processing state on error
-                    fileDropArea.classList.remove('is-processing');
-                };
-                reader.readAsText(file);
-            } else {
-                // For non-.txt files in encrypt mode, read as Data URL
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                    try {
-                        const dataUrl = e.target.result;
-                        const base64Data = dataUrl.substring(dataUrl.indexOf(',') + 1);
-                        currentState.cachedInputData = { filename: fileName, data: base64Data };
-                        inputText.value = `Uploaded [${fileName}]`;
-                        inputText.readOnly = true; // 禁用输入
-                        inputText.classList.add('filename-display'); // 添加文件名显示样式
-                    } catch (error) {
-                         console.error('Error processing Data URL:', error);
-                         alert(window.getTranslation('alertReadFileError', error.message || 'Error processing file.'));
+                console.error('Error processing file:', error);
+                         alert(window.getTranslation('alertReadFileError', error.message || String(error)));
                          inputText.value = '';
                          inputText.readOnly = false;
                          inputText.classList.remove('filename-display');
@@ -1303,35 +1567,25 @@ fileDropArea.addEventListener('drop', (e) => {
                     } finally {
                         // Remove processing state when complete
                         fileDropArea.classList.remove('is-processing');
-                    }
-                };
-                reader.onerror = () => {
-                    alert(window.getTranslation('alertReadFileError', 'Error reading file.'));
-                    console.error("Error reading file:", fileName);
-                    inputText.value = '';
-                    inputText.readOnly = false; // Ensure input is enabled on error
-                    inputText.classList.remove('filename-display'); // Remove centering class
-                    currentState.cachedInputData = null;
-                    // Remove processing state on error
-                    fileDropArea.classList.remove('is-processing');
-                };
-                reader.readAsDataURL(file);
             }
         } else {
             // Decrypt Mode: Only allow .txt files
             if (fileExtension === 'txt') {
-                const reader = new FileReader();
-                reader.onload = (e) => {
                     try {
-                        const content = e.target.result;
-                        currentState.cachedInputData = { filename: fileName, data: unicodeToBase64(content) };
-                        inputText.value = `Uploaded [${fileName}]`;
-                        inputText.readOnly = true; // 禁用输入
-                        inputText.classList.add('filename-display'); // 添加文件名显示样式
+                    const processedData = await readFileInChunks(file);
+                    currentState.cachedInputData = processedData;
+                    if (isEncryptMode) {
+                        invalidateEncryptResult();
+                        __livePreviewActive = false;
+                        scheduleEncryptedSizePrediction();
+                    }
+                    inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
+                    inputText.readOnly = true;
+                    inputText.classList.add('filename-display');
                     } catch (error) {
-                        console.error('Error encoding Base64:', error);
-                        alert(window.getTranslation('alertEncodeError', error.message || 'Error encoding file content.'));
-                        inputText.value = ''; // Clear input on error
+                    console.error('Error processing file:', error);
+                    alert(window.getTranslation('alertReadFileError', error.message || String(error)));
+                    inputText.value = '';
                         inputText.readOnly = false;
                         inputText.classList.remove('filename-display');
                         currentState.cachedInputData = null;
@@ -1339,25 +1593,13 @@ fileDropArea.addEventListener('drop', (e) => {
                         // Remove processing state when complete
                         fileDropArea.classList.remove('is-processing');
                     }
-                };
-                 reader.onerror = () => {
-                    alert(window.getTranslation('alertReadFileError', 'Error reading file.'));
-                    console.error("Error reading file:", fileName);
-                    inputText.value = '';
-                    inputText.readOnly = false; // Ensure input is enabled on error
-                    inputText.classList.remove('filename-display'); // Remove centering class
-                    currentState.cachedInputData = null;
-                    // Remove processing state on error
-                    fileDropArea.classList.remove('is-processing');
-                };
-                reader.readAsText(file);
             } else {
                 // Show error for non-.txt files in decrypt mode
-                alert(window.getTranslation('alertInvalidFileType', 'Only .txt files are allowed in decrypt mode.'));
-                inputText.value = ''; // Clear input
-                inputText.readOnly = false; // Ensure input is enabled
-                inputText.classList.remove('filename-display'); // Remove centering class
-                currentState.cachedInputData = null; // Ensure cache is cleared
+                alert(window.getTranslation('alertFileTypeNotTxt'));
+                inputText.value = '';
+                inputText.readOnly = false;
+                inputText.classList.remove('filename-display');
+                currentState.cachedInputData = null;
                 // Remove processing state immediately for invalid files
                 fileDropArea.classList.remove('is-processing');
             }
@@ -1365,9 +1607,9 @@ fileDropArea.addEventListener('drop', (e) => {
         // Clear file input value AFTER processing/error to allow re-selection
         fileInput.value = '';
     }
-});
+}
 
-fileInput.addEventListener('change', (e) => {
+fileInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (file) {
         // Add processing state for visual feedback
@@ -1379,19 +1621,23 @@ fileInput.addEventListener('change', (e) => {
         currentState.cachedInputData = null; // Clear cache initially
 
         if (isEncryptMode) {
-            // Encrypt Mode: Handle all files the same way
-            if (fileExtension === 'txt') {
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                    try {
-                        const content = e.target.result;
-                        currentState.cachedInputData = { filename: fileName, data: unicodeToBase64(content) };
-                        inputText.value = `Uploaded [${fileName}]`;
-                        inputText.readOnly = true; // 禁用输入
-                        inputText.classList.add('filename-display'); // 添加文件名显示样式
+            try {
+                // 使用分段读取处理文件
+                const processedData = await readFileInChunks(file);
+                currentState.cachedInputData = processedData;
+                // 新文件进来：上一次生成的密文已失效（否则输出框会一直显示旧密文、预测也被跳过）
+                if (isEncryptMode) {
+                    invalidateEncryptResult();
+                    __livePreviewActive = false;
+                    scheduleEncryptedSizePrediction();
+                }
+                inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
+                inputText.readOnly = true;
+                inputText.classList.add('filename-display');
+                if (isEncryptMode) scheduleEncryptedSizePrediction();
                     } catch (error) {
-                        console.error('Error encoding Base64:', error);
-                        alert(window.getTranslation('alertEncodeError', error.message || 'Error encoding file content.'));
+                console.error('Error processing file:', error);
+                         alert(window.getTranslation('alertReadFileError', error.message || String(error)));
                         inputText.value = '';
                         inputText.readOnly = false;
                         inputText.classList.remove('filename-display');
@@ -1400,32 +1646,23 @@ fileInput.addEventListener('change', (e) => {
                         // Remove processing state when complete
                         fileDropArea.classList.remove('is-processing');
                     }
-                };
-                 reader.onerror = () => {
-                    alert(window.getTranslation('alertReadFileError', 'Error reading file.'));
-                    console.error("Error reading file:", fileName);
-                    inputText.value = '';
-                    inputText.readOnly = false; // Ensure input is enabled on error
-                    inputText.classList.remove('filename-display'); // Remove centering class
-                    currentState.cachedInputData = null;
-                    // Remove processing state on error
-                    fileDropArea.classList.remove('is-processing');
-                };
-                reader.readAsText(file);
             } else {
-                // For non-.txt files in encrypt mode, read as Data URL
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                     try {
-                        const dataUrl = e.target.result;
-                        const base64Data = dataUrl.substring(dataUrl.indexOf(',') + 1);
-                        currentState.cachedInputData = { filename: fileName, data: base64Data };
-                        inputText.value = `Uploaded [${fileName}]`;
-                        inputText.readOnly = true; // 禁用输入
-                        inputText.classList.add('filename-display'); // 添加文件名显示样式
+            // Decrypt Mode: Only allow .txt files
+            if (fileExtension === 'txt') {
+                    try {
+                    const processedData = await readFileInChunks(file);
+                    currentState.cachedInputData = processedData;
+                    if (isEncryptMode) {
+                        invalidateEncryptResult();
+                        __livePreviewActive = false;
+                        scheduleEncryptedSizePrediction();
+                    }
+                    inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
+                    inputText.readOnly = true;
+                    inputText.classList.add('filename-display');
                     } catch (error) {
-                         console.error('Error processing Data URL:', error);
-                         alert(window.getTranslation('alertReadFileError', error.message || 'Error processing file.'));
+                    console.error('Error processing file:', error);
+                         alert(window.getTranslation('alertReadFileError', error.message || String(error)));
                          inputText.value = '';
                          inputText.readOnly = false;
                          inputText.classList.remove('filename-display');
@@ -1433,61 +1670,14 @@ fileInput.addEventListener('change', (e) => {
                     } finally {
                         // Remove processing state when complete
                         fileDropArea.classList.remove('is-processing');
-                    }
-                };
-                reader.onerror = () => {
-                    alert(window.getTranslation('alertReadFileError', 'Error reading file.'));
-                    console.error("Error reading file:", fileName);
-                    inputText.value = '';
-                    inputText.readOnly = false; // Ensure input is enabled on error
-                    inputText.classList.remove('filename-display'); // Remove centering class
-                    currentState.cachedInputData = null;
-                    // Remove processing state on error
-                    fileDropArea.classList.remove('is-processing');
-                };
-                reader.readAsDataURL(file);
             }
         } else {
-            // Decrypt Mode: Only allow .txt files
-            if (fileExtension === 'txt') {
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                    try {
-                        const content = e.target.result;
-                        currentState.cachedInputData = { filename: fileName, data: unicodeToBase64(content) };
-                        inputText.value = `Uploaded [${fileName}]`;
-                        inputText.readOnly = true; // 禁用输入
-                        inputText.classList.add('filename-display'); // 添加文件名显示样式
-                    } catch (error) {
-                        console.error('Error encoding Base64:', error);
-                        alert(window.getTranslation('alertEncodeError', error.message || 'Error encoding file content.'));
-                        inputText.value = ''; // Clear input on error
+                // Show error for non-.txt files in decrypt mode
+                alert(window.getTranslation('alertFileTypeNotTxt'));
+                inputText.value = '';
                         inputText.readOnly = false;
                         inputText.classList.remove('filename-display');
                         currentState.cachedInputData = null;
-                    } finally {
-                        // Remove processing state when complete
-                        fileDropArea.classList.remove('is-processing');
-                    }
-                };
-                 reader.onerror = () => {
-                    alert(window.getTranslation('alertReadFileError', 'Error reading file.'));
-                    console.error("Error reading file:", fileName);
-                    inputText.value = '';
-                    inputText.readOnly = false; // Ensure input is enabled on error
-                    inputText.classList.remove('filename-display'); // Remove centering class
-                    currentState.cachedInputData = null;
-                    // Remove processing state on error
-                    fileDropArea.classList.remove('is-processing');
-                };
-                reader.readAsText(file);
-            } else {
-                // Show error for non-.txt files in decrypt mode
-                alert(window.getTranslation('alertInvalidFileType', 'Only .txt files are allowed in decrypt mode.'));
-                inputText.value = ''; // Clear input
-                inputText.readOnly = false; // Ensure input is enabled
-                inputText.classList.remove('filename-display'); // Remove centering class
-                currentState.cachedInputData = null; // Ensure cache is cleared
                 // Remove processing state immediately for invalid files
                 fileDropArea.classList.remove('is-processing');
             }
@@ -1495,6 +1685,54 @@ fileInput.addEventListener('change', (e) => {
         // Clear file input value AFTER processing/error to allow re-selection
         fileInput.value = '';
     }
+});
+
+if (inputSection) {
+    inputSection.addEventListener('dragenter', (e) => {
+        if (!isFileDragEvent(e) || isExcludedDropTarget(e.target)) return;
+        e.preventDefault();
+        fileDragDepth++;
+        setFileDragState(true);
+    });
+
+    inputSection.addEventListener('dragover', (e) => {
+        if (!isFileDragEvent(e)) return;
+        if (isExcludedDropTarget(e.target)) {
+            // 按钮上方不接受文件，也不显示高亮
+            setFileDragState(false);
+            return;
+        }
+        e.preventDefault(); // 必须阻止默认行为，否则浏览器会打开文件
+        e.dataTransfer.dropEffect = 'copy';
+        if (!inputSection.classList.contains('drag-over')) setFileDragState(true);
+    });
+
+    inputSection.addEventListener('dragleave', (e) => {
+        if (!isFileDragEvent(e)) return;
+        // 用计数器抵消子元素之间的 dragenter/dragleave 抖动
+        fileDragDepth = Math.max(0, fileDragDepth - 1);
+        if (fileDragDepth === 0) setFileDragState(false);
+    });
+
+    inputSection.addEventListener('drop', (e) => {
+        if (!isFileDragEvent(e) || isExcludedDropTarget(e.target)) return;
+        handleFileDrop(e);
+    });
+}
+
+// 拖到输入区以外时：阻止浏览器直接打开文件（会丢掉当前页面状态），并清掉高亮
+window.addEventListener('dragover', (e) => {
+    if (isFileDragEvent(e)) e.preventDefault();
+});
+window.addEventListener('drop', (e) => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault();
+    fileDragDepth = 0;
+    setFileDragState(false);
+});
+window.addEventListener('dragend', () => {
+    fileDragDepth = 0;
+    setFileDragState(false);
 });
 
 // 添加点击事件给文件选择区域，设置焦点到输入框
@@ -1506,6 +1744,84 @@ fileDropArea.addEventListener('click', () => {
 });
 
 // Save file functionality
+// ---------------------------------------------------------------------------
+// 下载文件名模板
+// 支持 ComfyUI 风格的 %date:格式% 占位符，在“点击下载”的瞬间按当前时间求值，
+// 因此每次保存都会得到不同的文件名，不会覆盖上一次的结果。
+//   可用格式符号：yyyy yy MM M dd d hh mm ss SSS
+//   示例：'DarkEmoji-%date:yyyyMMddhhmmss%.txt' -> DarkEmoji-20261212013153.txt
+//         'DarkEmoji-%date:yyyy-MM-dd_hh-mm-ss%.txt' -> DarkEmoji-2026-12-12_01-31-53.txt
+// 想改命名风格，只要改这一行即可。
+const DOWNLOAD_FILENAME_TEMPLATE = 'DarkEmoji-%date:yyyyMMddhhmmss%.txt';
+
+function padNumber(num, len) {
+    return String(num).padStart(len, '0');
+}
+
+/**
+ * 按模式格式化日期（先匹配长符号，避免 MM 被 M 抢先替换）
+ * @param {Date} date
+ * @param {string} pattern
+ * @returns {string}
+ */
+function formatDateByPattern(date, pattern) {
+    const tokens = {
+        yyyy: String(date.getFullYear()),
+        yy: String(date.getFullYear()).slice(-2),
+        MM: padNumber(date.getMonth() + 1, 2),
+        M: String(date.getMonth() + 1),
+        dd: padNumber(date.getDate(), 2),
+        d: String(date.getDate()),
+        hh: padNumber(date.getHours(), 2),
+        mm: padNumber(date.getMinutes(), 2),
+        ss: padNumber(date.getSeconds(), 2),
+        SSS: padNumber(date.getMilliseconds(), 3)
+    };
+    return pattern.replace(/yyyy|SSS|yy|MM|dd|hh|mm|ss|M|d/g, (token) =>
+        Object.prototype.hasOwnProperty.call(tokens, token) ? tokens[token] : token
+    );
+}
+
+/**
+ * 解析文件名模板中的 %date:...% 占位符
+ * @param {string} template 例如 'DarkEmoji-%date:yyyyMMddhhmmss%.txt'
+ * @param {Date} [now] 注入时间，便于测试
+ * @returns {string} 可直接用于 a.download 的文件名
+ */
+function resolveDownloadFilename(template, now = new Date()) {
+    let name = String(template || '').replace(/%date:([^%]+)%/g, (_, pattern) =>
+        formatDateByPattern(now, pattern)
+    );
+    // 替换文件名非法字符（Windows 保留字符），避免浏览器静默改名或保存失败
+    name = name.replace(/[\\/:*?"<>|]/g, '-').trim();
+    if (!name || name === '.txt') {
+        name = `DarkEmoji-${formatDateByPattern(now, 'yyyyMMddhhmmss')}.txt`;
+    }
+    return name;
+}
+
+// 分片密文下载：Blob 由多个字符串分片拼装，避免任何单点巨型字符串分配
+function debugLogDownloadChunks(chunks) {
+    try {
+        const blob = new Blob(chunks, { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const total = chunks.reduce((n, c) => n + c.length, 0);
+        const name = `darkemoji-${total}-chars.txt`;
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        setTimeout(() => downloadFileArea.classList.remove('is-processing'), 600);
+    } catch (e) {
+        console.error('分片下载失败:', e);
+        alert(window.getTranslation('alertDownloadFailed'));
+        downloadFileArea.classList.remove('is-processing');
+    }
+}
+
 downloadFileArea.addEventListener('click', () => {
     // 立即提供视觉反馈
     downloadFileArea.classList.add('is-processing');
@@ -1513,14 +1829,29 @@ downloadFileArea.addEventListener('click', () => {
     // 使用微任务处理下载逻辑，避免UI卡死
     setTimeout(async () => {
         try {
+            // 先让实时预览稳定下来：导出的必须是当前显示的那份
+            await settleLivePreview();
+
             // 从多个来源中尝试获取完整内容
             let contentToDownload = null;
-            
+
+            // 0. 分片密文（大文件）：直接用分片数组拼 Blob，绝不合成为单体字符串
+            const chunkedForDownload = isEncryptMode ? encryptState.outputChunks : null;
+            if (chunkedForDownload && chunkedForDownload.length) {
+                debugLogDownloadChunks(chunkedForDownload);
+                return;
+            }
+
+            // 解密出的二进制：直接用原始字节拼 Blob（不经过 base64 字符串）
+            const binaryBytes = (!isEncryptMode && decryptState.outputBytes instanceof Uint8Array)
+                ? decryptState.outputBytes
+                : null;
+
             // 1. 首先尝试从outputCache获取
-            contentToDownload = outputCache.getOriginalText();
+            if (!binaryBytes) contentToDownload = outputCache.getOriginalText();
             
             // 2. 如果缓存中没有，尝试从状态中的完整内容变量获取
-            if (!contentToDownload) {
+            if (!contentToDownload && !binaryBytes) {
                 if (isEncryptMode && encryptState.fullEncryptedOutput) {
                     contentToDownload = encryptState.fullEncryptedOutput;
                 } else if (!isEncryptMode && decryptState.fullEncryptedOutput) {
@@ -1531,48 +1862,205 @@ downloadFileArea.addEventListener('click', () => {
                 }
             }
             
-            if (!contentToDownload) {
+            if (!contentToDownload && !binaryBytes) {
                 // 如果没有内容可下载，则提示
         alert(window.getTranslation('alertNoContentToDownload'));
                 downloadFileArea.classList.remove('is-processing');
         return;
     }
 
-            // 检查缓存中是否已有处理好的Blob
-            let downloadBlob = outputCache.getProcessedBlob();
+            // 设置下载文件名（加密模式使用带时间戳的模板，避免覆盖上一次保存）
+            let fileName = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
+            let fileType = 'text/plain'; // 默认为文本类型
+            let isBase64Binary = false; // 标记是否为转换自Base64的二进制数据
             
-            // 对于大文件，先让UI刷新
-            if (contentToDownload.length > 100000 && !downloadBlob) { // 10万字符以上的大文件且没有缓存
-                await new Promise(resolve => setTimeout(resolve, 50));
+            // 检查是否为解密模式以及是否为二进制文件
+            if (!isEncryptMode && decryptState.cachedOutputData) {
+                fileName = decryptState.cachedOutputData.filename || 'decrypted.txt';
+                
+                // 从缓存或状态中获取内容类型标志
+                isBase64Binary = outputCache.getIsBase64Binary() || 
+                                (decryptState.cachedOutputData && decryptState.cachedOutputData.isBase64Binary);
+            
+                // 检查文件扩展名，确定文件类型和处理方式
+                const fileExt = fileName.split('.').pop().toLowerCase();
+                // 与解密侧保持一致：只有明确的文本扩展名才按文本处理；
+                // 其余（heic/m4v/avif/jfif/dng/cr2/mts/apk/epub 等）一律按二进制精确还原。
+                const TEXT_LIKE_EXT = new Set([
+                    'txt', 'text', 'md', 'markdown', 'rst', 'log', 'csv', 'tsv',
+                    'json', 'jsonl', 'xml', 'yml', 'yaml', 'toml', 'ini', 'conf', 'cfg', 'properties', 'env',
+                    'html', 'htm', 'xhtml', 'css', 'scss', 'less', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx',
+                    'py', 'rb', 'php', 'go', 'rs', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'hpp', 'cs',
+                    'sh', 'bash', 'bat', 'cmd', 'ps1', 'sql', 'tex', 'bib', 'diff', 'patch',
+                    'srt', 'vtt', 'ass', 'ssa', 'nfo', 'cue', 'rtf', 'adoc', 'org'
+                ]);
+                if (!TEXT_LIKE_EXT.has(fileExt) || isBase64Binary) {
+                    // 设置isBase64Binary标志，确保处理为二进制
+                    isBase64Binary = true;
+                    
+                    // 根据扩展名设置适当的MIME类型
+                    const mimeTypes = {
+                        // 图像格式
+                        'pdf': 'application/pdf',
+                        'png': 'image/png',
+                        'jpg': 'image/jpeg',
+                        'jpeg': 'image/jpeg',
+                        'gif': 'image/gif',
+                        'bmp': 'image/bmp',
+                        'tiff': 'image/tiff',
+                        'webp': 'image/webp',
+                        'svg': 'image/svg+xml',
+                        'ico': 'image/x-icon',
+                        // 音频格式
+                        'mp3': 'audio/mpeg',
+                        'wav': 'audio/wav',
+                        'ogg': 'audio/ogg',
+                        'flac': 'audio/flac',
+                        'aac': 'audio/aac',
+                        'm4a': 'audio/mp4',
+                        'wma': 'audio/x-ms-wma',
+                        // 视频格式
+                        'mp4': 'video/mp4',
+                        'avi': 'video/x-msvideo',
+                        'mkv': 'video/x-matroska',
+                        'mov': 'video/quicktime',
+                        'wmv': 'video/x-ms-wmv',
+                        'flv': 'video/x-flv',
+                        'webm': 'video/webm',
+                        '3gp': 'video/3gpp',
+                        // 压缩和存档格式
+                        'zip': 'application/zip',
+                        'rar': 'application/vnd.rar',
+                        '7z': 'application/x-7z-compressed',
+                        'tar': 'application/x-tar',
+                        'gz': 'application/gzip',
+                        'bz2': 'application/x-bzip2',
+                        'xz': 'application/x-xz',
+                        // 文档格式
+                        'doc': 'application/msword',
+                        'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                        'xls': 'application/vnd.ms-excel',
+                        'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        'ppt': 'application/vnd.ms-powerpoint',
+                        'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                        'odt': 'application/vnd.oasis.opendocument.text',
+                        'ods': 'application/vnd.oasis.opendocument.spreadsheet',
+                        'odp': 'application/vnd.oasis.opendocument.presentation',
+                        // 可执行文件和脚本
+                        'exe': 'application/vnd.microsoft.portable-executable',
+                        'dll': 'application/x-msdownload',
+                        'so': 'application/octet-stream',
+                        'dmg': 'application/x-apple-diskimage',
+                        'app': 'application/octet-stream',
+                        'msi': 'application/x-msi',
+                        'bin': 'application/octet-stream',
+                        'jar': 'application/java-archive',
+                        // 其他二进制格式
+                        'iso': 'application/x-iso9660-image',
+                        'torrent': 'application/x-bittorrent',
+                        'dat': 'application/octet-stream',
+                        'db': 'application/octet-stream',
+                        'sqlite': 'application/x-sqlite3',
+                        'mdb': 'application/x-msaccess',
+                        'accdb': 'application/x-msaccess',
+                        'psd': 'image/vnd.adobe.photoshop',
+                        'ai': 'application/postscript',
+                        'eps': 'application/postscript'
+                    };
+            
+                    // 获取扩展名对应的MIME类型，如果没有明确定义则使用通用二进制类型
+                    fileType = mimeTypes[fileExt] || 'application/octet-stream';
+                }
             }
-
-            // 使用缓存的Blob或创建新Blob
-            if (!downloadBlob) {
-                downloadBlob = new Blob([contentToDownload], { type: 'text/plain' });
-                outputCache.setProcessedBlob(downloadBlob);
+            else if (isEncryptMode) {
+                fileName = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
+            }
+            
+            // 创建适当的Blob对象
+            let downloadBlob;
+            
+            if (isBase64Binary && binaryBytes) {
+                // 解密产物就是原始字节：直接 Blob，不经过 base64（省一次 1.33x 的巨型字符串）
+                downloadBlob = new Blob([binaryBytes], { type: fileType });
+            } else if (isBase64Binary) {
+                // 兼容旧路径：内容以 base64 字符串形式存在
+                try {
+                    
+                    // 确保我们有一个有效的Base64字符串
+                    // 先检查字符串是否是有效的Base64格式
+                    let base64Content = contentToDownload;
+                    
+                    // 修复: 自定义安全的Base64解码函数 (支持异步)
+                    const safeBase64ToArrayBuffer = async (base64) => {
+                        try {
+                            // 尝试直接处理，可能适用于简单的Base64字符串
+                            const binaryString = await base64ToBinary(base64);
+                            const bytes = new Uint8Array(binaryString.length);
+                            for (let i = 0; i < binaryString.length; i++) {
+                                bytes[i] = binaryString.charCodeAt(i);
+                }
+                            return bytes;
+                        } catch (e) {
+                            console.warn("标准Base64解码失败，尝试使用更健壮的方法:", e);
+                            
+                            // 如果标准方法失败，尝试使用TextDecoder/TextEncoder方法
+                            try {
+                                // 先将可能包含Unicode的字符串转为标准的Base64字符集
+                                // 移除所有非Base64字符
+                                base64 = base64.replace(/[^A-Za-z0-9+/=]/g, '');
+                                
+                                // 分块处理，防止大文件导致内存问题
+                                const chunks = [];
+                                const chunkSize = 1024 * 1024; // 1MB分块
+                                
+                                for (let i = 0; i < base64.length; i += chunkSize) {
+                                    const chunk = base64.slice(i, i + chunkSize);
+                                    // 使用标准的atob解码 (异步)
+                                    const binaryChunk = await base64ToBinary(chunk);
+                                    const bytesChunk = new Uint8Array(binaryChunk.length);
+                                    for (let j = 0; j < binaryChunk.length; j++) {
+                                        bytesChunk[j] = binaryChunk.charCodeAt(j);
+                }
+                                    chunks.push(bytesChunk);
+                                }
+                                
+                                // 合并所有块
+                                let totalLength = 0;
+                                for (const chunk of chunks) {
+                                    totalLength += chunk.length;
+                                }
+                                
+                                const result = new Uint8Array(totalLength);
+                                let offset = 0;
+                                for (const chunk of chunks) {
+                                    result.set(chunk, offset);
+                                    offset += chunk.length;
+                                }
+                                
+                                return result;
+                            } catch (innerError) {
+                                console.error("健壮的Base64解码也失败:", innerError);
+                                throw new Error(`无法解码Base64内容: ${innerError.message}`);
+                            }
+                        }
+                    };
+                    
+                    // 使用增强的Base64解码方法 (异步)
+                    const bytes = await safeBase64ToArrayBuffer(base64Content);
+                    downloadBlob = new Blob([bytes], { type: fileType });
+                } catch (error) {
+                    console.error("Base64转换为二进制失败:", error);
+                    alert(window.getTranslation('alertBase64ToBinaryFailed'));
+                    downloadFileArea.classList.remove('is-processing');
+                    return;
+                }
+            } else {
+                // 对于文本文件，直接使用内容创建Blob
+                downloadBlob = new Blob([contentToDownload], { type: fileType });
             }
             
             // 使用URL.createObjectURL创建临时URL
             const url = URL.createObjectURL(downloadBlob);
-            
-            // 设置下载文件名
-            let fileName = 'DarkEmoji.txt';
-            
-            // 首先尝试从outputCache获取自定义文件名
-            let customFileName = outputCache.getCustomFilename();
-            if (customFileName) {
-                fileName = customFileName;
-                if (!fileName.toLowerCase().endsWith('.txt')) {
-                    fileName += '.txt';
-                }
-            }
-            // 如果没有自定义文件名，并且是解密结果，尝试使用解密结果中的文件名
-            else if (!isEncryptMode && decryptState.cachedOutputData && decryptState.cachedOutputData.filename) {
-                fileName = decryptState.cachedOutputData.filename;
-                if (!fileName.toLowerCase().endsWith('.txt')) {
-                    fileName += '.txt';
-                }
-            }
             
             // 创建下载链接并模拟点击
     const a = document.createElement('a');
@@ -1597,7 +2085,7 @@ downloadFileArea.addEventListener('click', () => {
             
         } catch (error) {
             console.error('下载失败:', error);
-            alert('下载失败: ' + error.message);
+            alert(window.getTranslation('alertDownloadFailed'));
             downloadFileArea.classList.remove('is-processing');
         }
     }, 10);
@@ -1605,6 +2093,11 @@ downloadFileArea.addEventListener('click', () => {
 
 // Action button click handler
 actionBtn.addEventListener('click', async () => { // Make the handler async
+    // 正式加解密开始：作废进行中的实时预览，正式结果将接管 Output 框
+    __livePreviewToken++;
+    __livePreviewActive = false;
+    // 复位 worker 的控制标志（清掉上一次操作遗留的停止/暂停状态）
+    if (typeof window.__sendWorkerControl === 'function') window.__sendWorkerControl('reset');
     collapseAllTextareas();
     if (!inputText.value.trim()) {
         alert(window.getTranslation('alertNoInput')); // Use global translation
@@ -1613,97 +2106,336 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
     
     // 记录操作开始时的模式，用于确保结果归属正确
     const startingMode = isEncryptMode ? 'encrypt' : 'decrypt';
+    // 若上一次任务的进度条尚未淡出移除，复用时把按钮高亮复位回“继续/播放”
+    const __staleProgressEl = startingMode === 'encrypt' ? encryptProgressElement : decryptProgressElement;
+    if (__staleProgressEl) {
+        __staleProgressEl.querySelectorAll('.progress-ctrl-btn').forEach(b => {
+            b.classList.toggle('active', b.dataset.action === 'resume');
+        });
+    }
     const currentModeState = isEncryptMode ? encryptState : decryptState;
     
-    // 在解密模式下尝试提取和设置参数
-    if (!isEncryptMode) {
-        // 提取输入内容
-        let inputContent = '';
-        if (currentModeState.cachedInputData) {
-            try {
-                // 如果是上传的文件，从base64解码获取内容
-                inputContent = base64ToUnicode(currentModeState.cachedInputData.data);
-            } catch (error) {
-                console.error("解码上传文件内容失败:", error);
-                inputContent = inputText.value; // 降级使用显示内容
-            }
-        } else {
-            // 直接使用输入框内容
-            inputContent = inputText.value;
-        }
-        
-        // 测试emoji提取逻辑
-        testEmojiExtraction(inputContent);
-        
-        // 提取和设置解密参数
-        const encryptionParams = extractEncryptionParametersFromSalt(inputContent);
-        if (encryptionParams) {
-            setDecryptionOptions(encryptionParams);
-            console.log("已自动设置解密参数:", encryptionParams);
-        } else {
-            console.log("无法识别加密参数，使用当前UI设置");
-        }
-    }
-    
-    // Disable button during operation
-    actionBtn.disabled = true;
-    actionBtn.classList.add('is-loading'); // Add loading visual state
-    
-    // 只清除当前模式的输出
-    if (isEncryptMode) {
-        outputText.value = ''; // Clear previous output in current mode
-    }
-    
-    let progressElement = null;
+    // 首先声明进度相关变量，确保在使用前就已定义
     let currentProgressValue = 0;
-    
-    // 创建进度显示函数
+    // 进度条平滑：目标值(currentProgressValue)可能一次跳很远，
+    // 显示值按固定速率追上去，避免“瞬间跳一大步”，也不会长时间停在某个值不动。
+    const PROGRESS_TICK_MS = 60;
+    const PROGRESS_MAX_STEP = 4;   // 每个 tick 最多前进 4%
+    let __progressFrozen = false;
+    // 任务已判定失败/中止：此后到达的进度回调一律丢弃，
+    // 否则 worker 迟到的进度会把已经回退的进度条重新顶上去（甚至顶成绿色 100%）。
+    let __progressFailed = false;
+    let displayedProgressValue = 0;
+    let progressAnimTimer = null;
+    const renderProgress = (el, v) => {
+        const fill = el.querySelector('.progress-bar-fill');
+        const text = el.querySelector('.progress-text');
+        if (fill) fill.style.width = `${v}%`;
+        if (text) text.textContent = `${Math.floor(v)}%`;
+    };
+    // 绿色“完成”样式只在结果确实产出后才允许出现（见 markProgressCompleted）
+    const clearProgressCompleted = (el) => {
+        if (!el) return;
+        const fill = el.querySelector('.progress-bar-fill');
+        const text = el.querySelector('.progress-text');
+        if (fill) fill.classList.remove('completed');
+        if (text) text.classList.remove('completed');
+    };
+    const markProgressCompleted = (el) => {
+        if (!el) return;
+        const fill = el.querySelector('.progress-bar-fill');
+        const text = el.querySelector('.progress-text');
+        if (fill) fill.classList.add('completed');
+        if (text) text.classList.add('completed');
+    };
+    const getProgressElement = () => (startingMode === 'encrypt' ? encryptProgressElement : decryptProgressElement);
+    const animateProgress = (el) => {
+        if (progressAnimTimer || __progressFrozen || __progressFailed) return;
+        progressAnimTimer = setInterval(() => {
+            const target = Math.min(100, Math.max(0, currentProgressValue));
+            if (displayedProgressValue >= target) {
+                clearInterval(progressAnimTimer);
+                progressAnimTimer = null;
+                return;
+            }
+            const gap = target - displayedProgressValue;
+            const step = Math.min(gap, target >= 100 ? 12 : (gap > 30 ? PROGRESS_MAX_STEP * 1.5 : PROGRESS_MAX_STEP));
+            displayedProgressValue = Math.min(target, displayedProgressValue + step);
+            renderProgress(el, displayedProgressValue);
+        }, PROGRESS_TICK_MS);
+    };
+
+    // 停止 / 失败时把进度条“动画过渡”回退到 0%（而不是误导性地停在 100%，也不要瞬间归零）
+    const resetProgressToZero = (el) => {
+        // 任务已终结：后续迟到的进度回调一律忽略，绿色完成态也要立刻摘掉
+        __progressFailed = true;
+        clearProgressCompleted(el);
+        if (progressAnimTimer) { clearInterval(progressAnimTimer); progressAnimTimer = null; }
+        __progressFrozen = false;
+        currentProgressValue = 0;
+        const start = displayedProgressValue;
+        if (start <= 0) { if (el) renderProgress(el, 0); return; }
+        const startTime = Date.now();
+        const DURATION = 500; // 归零动画统一 500ms
+        progressAnimTimer = setInterval(() => {
+            const tms = Date.now() - startTime;
+            const k = Math.min(1, tms / DURATION);
+            const eased = 1 - Math.pow(1 - k, 2); // ease-out：先快后慢
+            // 用 ceil：避免 ease-out 尾段因为四舍五入提前显示 0%，保证 0% 正好落在 500ms 终点
+            displayedProgressValue = Math.ceil(start * (1 - eased));
+            if (el) renderProgress(el, displayedProgressValue);
+            if (k >= 1) { clearInterval(progressAnimTimer); progressAnimTimer = null; }
+        }, 30);
+    };
+    // 任何“任务没成功”的出口（报错弹窗、密码错误/缺密码、输入无效、用户停止）统一走这里：
+    // 进度条动画回退到 0%，绝不显示绿色完成态。
+    const failProgress = () => resetProgressToZero(getProgressElement());
+    // 提前 return（还没进入 try/finally）时用：回退到 0% 后淡出并移除，避免进度条残留在界面上
+    const dismissProgressBar = () => {
+        const el = getProgressElement();
+        if (!el) return;
+        setTimeout(() => {
+            el.classList.remove('visible');
+            setTimeout(() => {
+                el.remove();
+                if (startingMode === 'encrypt') {
+                    if (encryptProgressElement === el) encryptProgressElement = null;
+                } else {
+                    if (decryptProgressElement === el) decryptProgressElement = null;
+                }
+            }, 300);
+        }, 500);
+    };
     const updateProgress = (progress, subtask = '', extraInfo = null) => {
-        currentProgressValue = progress;
+        // 任务已失败/中止：迟到的进度一律丢弃，不能把回退中的进度条再顶上去
+        if (__progressFailed) return;
+        // Ensure progress only ever increases, unless it's the final 100% which should always be shown.
+        if (progress < currentProgressValue && progress < 100) {
+            // console.warn(`Progress jump back attempt ignored: current ${currentProgressValue}%, new ${progress}%`);
+            return; // Ignore progress updates that would cause a jump back, unless it's 100%
+        }
+        currentProgressValue = Math.max(currentProgressValue, progress); // Update to the new highest progress reported
+        
+        // 根据起始模式选择正确的进度条元素
+        let progressElement = startingMode === 'encrypt' ? encryptProgressElement : decryptProgressElement;
         
         if (!progressElement) {
-            // 创建并插入进度条元素
+            // 创建并插入进度条元素 - 移除subtask-text元素
             progressElement = document.createElement('div');
             progressElement.className = 'progress-bar-container';
+            // 控制按钮的可访问名称 / 悬停提示随当前语言（按钮每次任务重建，创建时取一次即可）
+            const __lblResume = (window.getTranslation ? window.getTranslation('progressResume') : 'Resume');
+            const __lblPause = (window.getTranslation ? window.getTranslation('progressPause') : 'Pause');
+            const __lblStop = (window.getTranslation ? window.getTranslation('progressStop') : 'Stop');
             progressElement.innerHTML = `
                 <div class="progress-bar">
                     <div class="progress-bar-fill" style="width: 0%"></div>
                 </div>
                 <div class="progress-text">0%</div>
-                <div class="subtask-text"></div>
+                <div class="progress-controls">
+                    <button class="progress-ctrl-btn active" data-action="resume" title="${__lblResume}" aria-label="${__lblResume}">&#9654;</button>
+                    <button class="progress-ctrl-btn" data-action="pause" title="${__lblPause}" aria-label="${__lblPause}">&#9208;</button>
+                    <button class="progress-ctrl-btn" data-action="stop" title="${__lblStop}" aria-label="${__lblStop}">&#9209;</button>
+                </div>
             `;
+            // 当前状态只靠按钮高亮表达：默认“继续/播放”，点哪个就高亮哪个
+            const setControlActive = (action) => {
+                progressElement.querySelectorAll('.progress-ctrl-btn').forEach(b => {
+                    b.classList.toggle('active', b.dataset.action === action);
+                });
+            };
+            progressElement.querySelectorAll('.progress-ctrl-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const action = btn.dataset.action;
+                    setControlActive(action);
+                    if (action === 'pause') {
+                        // 立即冻结进度动画，视觉上立刻“停住”，不等 worker 真正停
+                        if (progressAnimTimer) { clearInterval(progressAnimTimer); progressAnimTimer = null; }
+                        __progressFrozen = true;
+                    } else if (action === 'resume') {
+                        __progressFrozen = false;
+                        animateProgress(progressElement);
+                    } else if (action === 'stop') {
+                        if (progressAnimTimer) { clearInterval(progressAnimTimer); progressAnimTimer = null; }
+                        __progressFrozen = true;
+                    }
+                    if (typeof window.__sendWorkerControl === 'function') {
+                        window.__sendWorkerControl(action);
+                    }
+                });
+            });
             document.querySelector('.container').appendChild(progressElement);
-        }
-        
-        // 更新进度条宽度
-        const progressBarFill = progressElement.querySelector('.progress-bar-fill');
-        progressBarFill.style.width = `${progress}%`;
-        
-        // 更新进度文本
-        const progressText = progressElement.querySelector('.progress-text');
-        progressText.textContent = `${Math.floor(progress)}%`;
-        
-        // 更新子任务文本
-        const subtaskText = progressElement.querySelector('.subtask-text');
-        
-        if (subtask) {
-            subtaskText.style.display = 'block';
-            subtaskText.textContent = subtask;
-                            } else {
-            subtaskText.style.display = 'none';
-        }
-        
-        // 如果有extraInfo，使用自定义更新逻辑
-        if (extraInfo && extraInfo.compressionInfo) {
-            const compressionInfo = extraInfo.compressionInfo;
-            // 如果包含压缩比信息，显示压缩相关的状态
-            if (compressionInfo.compressionRatio !== undefined || compressionInfo.ratio !== undefined) {
-                subtaskText.style.display = 'block';
-                const ratio = compressionInfo.compressionRatio || compressionInfo.ratio;
-                subtaskText.textContent = compressionInfo.message || `Compression: ${ratio}%`;
+            
+            // 更新全局进度条引用
+            if (startingMode === 'encrypt') {
+                encryptProgressElement = progressElement;
+            } else {
+                decryptProgressElement = progressElement;
             }
+            
+            // 进度条一经出现就常驻在界面上，直到任务结束由 finally / dismissProgressBar() 淡出移除。
+            // 不再根据当前 UI 模式决定显示与否——否则中途切换模式会消失、切回来要等下一次进度回调才恢复。
+            progressElement.style.display = 'flex';
+            // 添加淡入效果，使用setTimeout确保DOM更新后再添加visible类
+            setTimeout(() => {
+                progressElement.classList.add('visible');
+            }, 10);
         }
+        
+        // 目标值更新后，启动平滑动画让显示值追上去（不直接跳）
+        animateProgress(progressElement);
+
+        // 注意：这里不再根据 progress>=100 就加绿色 completed 样式。
+        // 进度跑到 100% 只代表“阶段跑完”，不代表任务成功（密码错误、JSON 解析失败等都可能发生在 100% 之后）。
+        // 绿色完成态只在结果确实产出后由 markProgressCompleted() 标记，失败路径一律 failProgress() 回退到 0%。
+
+        // 移除子任务文本相关代码
+        // 不再处理subtask和extraInfo的显示
     };
+
+    // 立即显示初始进度，不等待解密过程开始
+    updateProgress(1, '开始处理');
+
+    let preDecodedInputForDecrypt = null; // Variable to store pre-decoded input for decryption
+    // 是否成功从输入中识别出加密参数（盐值/算法等）。
+    // 用于区分“密文结构正确但密钥不对（密码错误）”与“输入根本不是密文”。
+    let decryptCipherRecognized = false;
+    // 参数提取阶段解析出的公开头（解密时直接复用，省一次解析）
+    let parsedEnvelopeForAction = null;
+
+    // 在解密模式下尝试提取和设置参数 (只执行一次)
+    if (!isEncryptMode) {
+        // 更新进度到3%，表示开始准备解码输入
+        updateProgress(2, '准备解码输入');
+        let inputContentForParamExtraction = '';
+        if (currentModeState.cachedInputData && (currentModeState.cachedInputData.data || currentModeState.cachedInputData.isStreamedFile)) {
+            if (currentModeState.cachedInputData.isStreamedFile) {
+                // 大密文流式解密：只用文件头部文本识别参数（公开头在最前面）
+                inputContentForParamExtraction = currentModeState.cachedInputData.headText || '';
+                preDecodedInputForDecrypt = null;
+                updateProgress(5, '使用文件尾部提取参数');
+            } else if (currentModeState.cachedInputData.isPlainText) {
+                // 文本文件已按文本读取（密文 .txt），直接用，无需再 base64 解码
+                inputContentForParamExtraction = currentModeState.cachedInputData.data;
+                preDecodedInputForDecrypt = inputContentForParamExtraction;
+                updateProgress(5, '使用文本输入');
+            } else try {
+                // 使用Worker异步解码，防止UI卡顿
+                actionBtn.disabled = true; // 解码期间禁用按钮
+                actionBtn.classList.add('is-loading');
+                updateSubtitle('正在解码文件内容...');
+                
+                // 更新进度到5%，表示正在解码
+                updateProgress(3, '解码输入文件');
+
+                inputContentForParamExtraction = await base64ToUnicodeInWorker(currentModeState.cachedInputData.data, (progress, subtask, extraInfo) => {
+                    // 解码过程映射为5%-10%的总体进度
+                    if (progress > 0) {
+                        const mappedProgress = 3 + Math.floor(progress * 0.03);
+                        updateProgress(mappedProgress, 'decodingBase64', extraInfo);
+                    }
+                });
+                
+                preDecodedInputForDecrypt = inputContentForParamExtraction; // Store for later use
+                updateSubtitle('文件内容解码完成');
+                
+                // 更新进度到10%，表示解码完成
+                updateProgress(6, '解码完成');
+
+            } catch (error) {
+                console.error("通过Worker解码上传文件内容失败 (参数提取阶段):", error);
+                showToast(window.getTranslation('toastDecodeFileFailed'), 'error');
+                // 如果解码失败，可能需要回退或提示用户
+                inputContentForParamExtraction = inputText.value; // 回退到文本框内容，但这可能不是期望的
+                actionBtn.disabled = false;
+                actionBtn.classList.remove('is-loading');
+                updateSubtitle('');
+                // 任务中止：进度条回退到 0% 并淡出（此处还没进入 try/finally，需要手动收尾）
+                failProgress();
+                dismissProgressBar();
+                return; // 阻止后续操作
+            }
+        } else {
+            inputContentForParamExtraction = inputText.value;
+            // 更新进度到10%，表示直接使用输入文本，跳过解码
+            updateProgress(5, '使用文本输入');
+        }
+
+        // 只有在成功获取到用于参数提取的内容后才继续
+        if (inputContentForParamExtraction) {
+            try {
+                actionBtn.disabled = true; // 提取参数期间禁用按钮
+                actionBtn.classList.add('is-loading');
+                updateSubtitle('正在提取加密参数...');
+                
+                // 更新进度到12%，表示开始提取参数
+                updateProgress(5, '开始提取参数');
+        
+                const encryptionParams = await extractEncryptionParametersInWorker(inputContentForParamExtraction, (progress, subtask, extraInfo) => {
+                    // 参数提取映射为12%-20%的总体进度
+                    if (progress > 0) {
+                        const mappedProgress = 12 + Math.floor(progress * 0.08);
+                        updateProgress(mappedProgress, subtask, extraInfo);
+                    }
+                    
+                    // 使用简单日志记录进度，不引用外部updateProgress函数
+                    if (subtask && progress % 25 === 0) {
+                    }
+                    
+                    // 只在有emoji计数时记录
+                    if (extraInfo && extraInfo.info && extraInfo.info.emojiCount) {
+                    }
+                });
+
+        if (encryptionParams) {
+                    decryptCipherRecognized = true; // 输入结构上确实是一段合法密文
+                    setDecryptionOptions(encryptionParams); // 设置UI选项
+                    currentModeState.extractedSalt = null;
+                    parsedEnvelopeForAction = encryptionParams.header || null;
+                    updateSubtitle('加密参数提取完成');
+                    // 更新进度到20%，表示参数提取完成
+                    updateProgress(6, '参数提取完成');
+                     // 可以在这里保存一份解码后的文本，避免重复解码
+                    preDecodedInputForDecrypt = inputContentForParamExtraction;
+        } else {
+                    console.warn("未能从内容中提取到有效的加密参数。可能不是加密文件，或格式不支持。");
+                    // 不再弹橙色提示（过于打扰）：仅在控制台提示，解密仍会按 UI 参数继续尝试
+                    updateSubtitle('参数提取失败');
+                    // 即使提取失败，也更新进度到20%
+                    updateProgress(6, '使用默认参数');
+                }
+            } catch (error) {
+                console.error("提取加密参数时出错:", error);
+                showToast(window.getTranslation('toastParamsExtractError'), 'error');
+                updateSubtitle('参数提取出错');
+                // 提取出错，更新进度到20%并继续
+                updateProgress(6, '参数提取出错，使用默认设置');
+        }
+        } else {
+            // 无可提取内容，也更新进度到20%
+            updateProgress(6, '无可提取内容');
+        }
+        // 参数提取或解码完成后，恢复按钮状态 (如果之前没有因为错误提前返回)
+        actionBtn.disabled = false;
+        actionBtn.classList.remove('is-loading');
+        // updateSubtitle(''); // 根据情况决定是否清除副标题
+
+    } else {
+        // 加密模式下清除已提取的盐值（如果存在）
+        currentModeState.extractedSalt = null;
+        preDecodedInputForDecrypt = null; // 清除预解码的输入
+        // 加密模式也立即显示初始进度
+        updateProgress(1, '准备加密'); // 显示5%的初始进度
+    }
+
+    // 在实际执行加/解密操作之前，禁用按钮并显示加载状态
+    actionBtn.disabled = true;
+    actionBtn.classList.add('is-loading'); // Add loading visual state
+    
+    // 不再提前清空输出：加密进行中保留“体积预测/实时预览”，
+    // 等加密完成产出 emoji 时才由结果覆盖。
+    
+    // updateProgress已在函数顶部定义，此处不需要重复声明
     
     try {
         // 根据当前模式执行操作
@@ -1716,39 +2448,93 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
         } else {
             // Generate cache data for direct input
             try {
-                 dataToOutput = {
-                    filename: "content.txt",
-                    data: unicodeToBase64(inputText.value)
-                 };
+                 dataToOutput = { filename: "content.txt" };
                  // Optionally update the cache for potential reuse
                  // encryptState.cachedInputData = dataToOutput; 
             } catch (error) {
                  console.error('Error encoding direct input Base64:', error);
-                 alert(window.getTranslation('alertEncodeError', error.message || 'Error encoding input content.'));
+                 alert(window.getTranslation('alertEncodeError'));
                  if (startingMode === 'encrypt' && isEncryptMode) {
                      outputText.value = ''; // 只有在仍在加密模式时才清空输出
                  }
                  actionBtn.disabled = false;
                  actionBtn.classList.remove('is-loading');
+                 failProgress();
                  return;
             }
         }
         
-        try {
-            // 1. Prepare the JSON string from the data object
-            jsonStringToEncrypt = JSON.stringify(dataToOutput); // No pretty print needed for encryption
-        } catch (error) {
-             console.error('Error stringifying JSON data:', error);
-             alert(window.getTranslation('alertJSONError', 'Error formatting output data.'));
-             if (startingMode === 'encrypt' && isEncryptMode) {
-                 outputText.value = ''; // 只有在仍在加密模式时才清空输出
-             }
-             actionBtn.disabled = false; // Re-enable button
-             actionBtn.classList.remove('is-loading'); // Remove loading state
-             updateProgress(100); // Clear progress indicator
-             return;
+        // 检查是否是超大文件引用
+        if (dataToOutput.isLargeFile) {
+            // 显示超大文件警告
+            alert(window.getTranslation('alertVeryLargeFile', dataToOutput.sizeInMB));
+            
+            // 为超大文件创建特殊标识符
+            try {
+                // 只加密文件的基本信息和标识符，而不是实际内容
+                const fileInfo = {
+                    filename: dataToOutput.filename,
+                    size: dataToOutput.sizeInMB,
+                    timestamp: Date.now(),
+                    isLargeFile: true,
+                    message: "此文件过大，请使用专用工具加密"
+                };
+                
+                // 将文件信息转换为JSON字符串
+                jsonStringToEncrypt = JSON.stringify(fileInfo);
+                
+                // 更新UI显示
+                const message = `已生成超大文件引用 [${dataToOutput.filename}] (${dataToOutput.sizeInMB}MB)`;
+                if (startingMode === 'encrypt' && isEncryptMode) {
+                    outputText.value = message;
+                }
+                
+                encryptState.output = message;
+                outputCache.setOriginalText(message);
+                
+                // 重新启用按钮
+                actionBtn.disabled = false;
+                actionBtn.classList.remove('is-loading');
+                
+                // 没有真正加密任何内容（只是生成了一个“过大”引用）——按失败处理，回退到 0%
+                failProgress();
+                return;
+            } catch (error) {
+                console.error('Error processing large file reference:', error);
+                alert(window.getTranslation('alertLargeFileProcessError'));
+                if (startingMode === 'encrypt' && isEncryptMode) {
+                    outputText.value = '';
+                 }
+                 actionBtn.disabled = false;
+                 actionBtn.classList.remove('is-loading');
+                 failProgress();
+                 return;
+            }
         }
         
+        // 1. 组装待加密内容：文本走 UTF-8 原始字节，二进制走原始字节（都不再套 base64）
+        const encInput = (() => {
+            if (encryptState.cachedInputData && encryptState.cachedInputData.isPlainText) {
+                return {
+                    filename: encryptState.cachedInputData.filename || 'content.txt',
+                    isBinary: false,
+                    text: encryptState.cachedInputData.data || ''
+                };
+            }
+            if (encryptState.cachedInputData) {
+                const c = encryptState.cachedInputData;
+                return {
+                    filename: c.filename || 'file.bin',
+                    // .txt/.md/.json 等文本扩展名仍按“文本”语义加密（解密时按 UTF-8 还原成可读文字），
+                    // 但内容以原始字节参与加密，不拼成巨型字符串。
+                    isBinary: !c.isText,
+                    bytes: c.bytes || null,
+                    text: (c.bytes ? undefined : (c.data || ''))
+                };
+            }
+            return { filename: 'content.txt', isBinary: false, text: inputText.value };
+        })();
+
             // 2. 收集用户输入的设置（选项）
             try {
                 // 获取加密设置
@@ -1759,57 +2545,180 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     selectedDummyEmoji: getSelectedOptionValue('dummyEmoji'),
                     selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
                 };
-                console.log("Using encryption options:", encryptionOptions);
+                // console.log("Using encryption options:", encryptionOptions);
                 
                 // 3. 执行加密
-                console.log(`Starting encryption of ${jsonStringToEncrypt.length} characters...`);
-                const encryptedResult = await encrypt(jsonStringToEncrypt, password.value, encryptionOptions, updateProgress);
-                console.log(`Encryption complete. Result length: ${encryptedResult.length}`);
+                const encryptedResult = await encrypt(encInput, password.value, encryptionOptions, updateProgress);
+                // 结果确实产出：此刻才允许进度条显示绿色完成态
+                markProgressCompleted(getProgressElement());
+
+                // 大文件加密会返回 { chunks, length, isChunked }（分片），小结果仍是字符串。
+                // 分片的目的是绕开 V8 单字符串长度上限（约 5.37 亿字符），下载时用 Blob 分片拼装。
+                const isChunkedCipher = !!(encryptedResult && encryptedResult.isChunked);
+                const cipherChunks = isChunkedCipher ? encryptedResult.chunks : null;
+                const cipherTotalLength = isChunkedCipher ? encryptedResult.length : encryptedResult.length;
+                const cipherHead = isChunkedCipher ? (encryptedResult.chunks[0] || '') : encryptedResult;
             
                 // 4. 处理和显示加密结果
                 if (startingMode === 'encrypt' && isEncryptMode) { // 确保用户没有切换模式
                     
-                    // 存储完整结果，用于下载 
-                    encryptState.fullEncryptedOutput = encryptedResult;
+                    // 存储完整结果，用于下载（分片时保存数组，避免合成巨型字符串）
+                    encryptState.outputChunks = isChunkedCipher ? cipherChunks : null;
+                    encryptState.cipherTotalLength = cipherTotalLength;
+                    encryptState.fullEncryptedOutput = isChunkedCipher ? null : encryptedResult;
                     
-                    // 显示结果
-                    outputText.value = encryptedResult;
+                    // 对于特别长的结果，只显示前100个表情符号作为预览
+                    if (cipherTotalLength > INLINE_CIPHER_LIMIT) {
+                        // 使用迭代器方式处理Emoji，避免一次性处理整个字符串
+                        let preview = '';
+                        let count = 0;
+                        const previewLimit = 100;
+                        
+                        try {
+                            const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+                            const segments = segmenter.segment(cipherHead);
+                            
+                            // 使用迭代器，只处理所需的部分
+                            for (const segment of segments) {
+                                if (count >= previewLimit) break;
+                                preview += segment.segment;
+                                count++;
+                            }
+                            
+                        } catch (e) {
+                            // 降级处理：如果Intl.Segmenter不可用，回退到简单截取
+                            console.warn("Intl.Segmenter不可用，回退到简单截取:", e);
+                            preview = cipherHead.substring(0, 100);
+                        }
+                        
+                        // 在开头添加预览信息，末尾添加省略号
+                        const previewText = `${window.getTranslation('previewLabel', 100, cipherTotalLength)}\n${preview}...`;
+                        outputText.value = previewText;
+                        
+                        // 保存预览文本到状态，以便用户切换回加密模式后能看到
+                        encryptState.output = previewText;
+                    } else {
+                        // 结果较短，直接显示
+                        outputText.value = isChunkedCipher ? (cipherChunks[0] || '') : encryptedResult;
+                        
+                        // 保存到状态
+                        encryptState.output = outputText.value;
+                    }
                     
-                    // 缓存原始结果
-                    outputCache.setOriginalText(encryptedResult);
+                    // 缓存原始结果（分片时不做整体字符串缓存）
+                    if (!isChunkedCipher) outputCache.setOriginalText(encryptedResult);
                     
                     // 显示成功提示
-                    console.log("Encrypted result successfully displayed");
-    } else {
-                    console.log("Mode changed during operation. Output not updated.");
+                } else {
+                    
+                    // 即使用户已切换模式，仍然保存结果到状态中
+                    encryptState.outputChunks = isChunkedCipher ? cipherChunks : null;
+                    encryptState.cipherTotalLength = cipherTotalLength;
+                    encryptState.fullEncryptedOutput = isChunkedCipher ? null : encryptedResult;
+                    
+                    // 对于特别长的结果，生成预览文本保存到状态
+                    if (cipherTotalLength > INLINE_CIPHER_LIMIT) {
+                        // 使用迭代器方式处理Emoji，避免一次性处理整个字符串
+                        let preview = '';
+                        let count = 0;
+                        const previewLimit = 100;
+                        
+                        try {
+                            const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+                            const segments = segmenter.segment(cipherHead);
+                            
+                            // 使用迭代器，只处理所需的部分
+                            for (const segment of segments) {
+                                if (count >= previewLimit) break;
+                                preview += segment.segment;
+                                count++;
+                            }
+                        } catch (e) {
+                            // 降级处理：如果Intl.Segmenter不可用，回退到简单截取
+                            preview = cipherHead.substring(0, 100);
+                        }
+                        
+                        // 保存预览文本到状态
+                        encryptState.output = `${window.getTranslation('previewLabel', 100, cipherTotalLength)}\n${preview}...`;
+                    } else {
+                        // 保存完整结果到状态
+                        encryptState.output = isChunkedCipher ? (cipherChunks[0] || '') : encryptedResult;
                     }
+                    
+                    // 缓存原始结果（分片时不做整体字符串缓存）
+                    if (!isChunkedCipher) outputCache.setOriginalText(encryptedResult);
+                }
             } catch (error) {
                 console.error('Encryption error:', error);
-                alert(`${window.getTranslation('alertEncryptError', 'Error during encryption')}: ${error.message}`);
+                // 用户点了“停止”：静默中止，不弹错误
+                if (String(error && error.message || '').includes('__STOPPED__')) {
+                    actionBtn.disabled = false;
+                    actionBtn.classList.remove('is-loading');
+                    failProgress();
+                    return;
+                }
+                const encErrMsg = String(error && error.message || '');
+                if (encErrMsg.startsWith('SELF_CHECK_FAILED')) {
+                    // 加密自检未通过：密文无法还原为原始数据，宁可不出结果也不让用户拿到废密文
+                    console.error('Encryption self-check failed:', encErrMsg);
+                    alert(window.getTranslation('alertEncryptSelfCheckFailed'));
+                } else {
+                    alert(`${window.getTranslation('alertEncryptError')}: ${error.message}`);
+                }
                 if (startingMode === 'encrypt' && isEncryptMode) {
                     outputText.value = ''; // 只有在仍在加密模式时才清空输出
                 }
+                // 加密失败（自检不通过 / worker 报错）：弹窗确认后进度条回退到 0%
+                failProgress();
             }
         } else {
             // 解密模式
             // 1. 获取输入内容
             let inputToDecrypt = '';
-            if (decryptState.cachedInputData) {
+            let streamSourceForDecrypt = null;
+            if (decryptState.cachedInputData && decryptState.cachedInputData.isStreamedFile) {
+                // 流式解密：内容直接从 File 分块读入 worker，主线程不持有整段密文
+                streamSourceForDecrypt = {
+                    file: decryptState.cachedInputData.file,
+                    totalBytes: decryptState.cachedInputData.file.size,
+                    headText: decryptState.cachedInputData.headText || ''
+                };
+                inputToDecrypt = ''; // 仅用于占位，不参与实际解密
+            } else if (preDecodedInputForDecrypt !== null) {
+                // Use the input that was already decoded for parameter extraction
+                inputToDecrypt = preDecodedInputForDecrypt;
+            } else if (decryptState.cachedInputData && decryptState.cachedInputData.data) { // Fallback, should ideally not be needed if preDecoded is set
                 try {
-                    inputToDecrypt = base64ToUnicode(decryptState.cachedInputData.data);
+                    inputToDecrypt = decryptState.cachedInputData.isPlainText
+                        ? decryptState.cachedInputData.data
+                        : await base64ToUnicode(decryptState.cachedInputData.data);
+                    console.warn("解密操作进行了后备解码，这可能表示逻辑流程问题。");
                 } catch (error) {
-                    console.error("解码上传文件内容失败:", error);
-                    inputToDecrypt = inputText.value;
+                    console.error("解码上传文件内容失败 (解密阶段后备):", error);
+                    inputToDecrypt = inputText.value; // Further fallback
                 }
             } else {
-                inputToDecrypt = inputText.value;
+                inputToDecrypt = inputText.value; // For direct text input not from file
                     }
             
             // 检查输入的有效性
-            if (!inputToDecrypt.trim()) {
+            if (!streamSourceForDecrypt && !inputToDecrypt.trim()) {
                 alert(window.getTranslation('alertNoInput'));
             actionBtn.disabled = false;
             actionBtn.classList.remove('is-loading');
+                failProgress();
+                return;
+            }
+            
+            // 检查是否为超大文件引用格式
+            if (!streamSourceForDecrypt && (inputToDecrypt.includes("LARGE_FILE_REFERENCE:") || 
+                (decryptState.cachedInputData && decryptState.cachedInputData.isLargeFile))) {
+                // 无法处理特殊的超大文件引用
+                alert(window.getTranslation('alertLargeFileDecrypt'));
+                
+                actionBtn.disabled = false;
+                actionBtn.classList.remove('is-loading');
+                failProgress(); // 无法解密：回退到 0%
                 return;
             }
             
@@ -1822,51 +2731,137 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     selectedDummyEmoji: getSelectedOptionValue('dummyEmoji'),
                     selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
                 };
-                console.log("Using decryption options:", decryptionOptions);
             
                 // 3. 执行解密 - 使用用户输入的密码或自动从末尾识别的两个表情符号构建密码
-                console.log(`Starting decryption of ${inputToDecrypt.length} characters...`);
-                const decryptResult = await decrypt(inputToDecrypt, password.value, decryptionOptions, updateProgress);
-                console.log(`Decryption complete. Content length: ${decryptResult.content.length}, filename: ${decryptResult.filename}`);
-            
+                
+                // 获取已提取的盐值
+                // 确保encryptionParams是已定义的，在某些情况下可能不存在
+                // 由于前面在提取参数时可能将encryptionParams赋值为null，所以这里要判断一下
+                // 我们将这个变量声明为局部变量，确保它在这个作用域内是可访问的
+                const decryptResult = streamSourceForDecrypt
+                    ? await decrypt(null, password.value, decryptionOptions, updateProgress, parsedEnvelopeForAction, streamSourceForDecrypt)
+                    : await decrypt(inputToDecrypt, password.value, decryptionOptions, updateProgress, parsedEnvelopeForAction);
+                // 结果确实产出：此刻才允许进度条显示绿色完成态
+                markProgressCompleted(getProgressElement());
+
+                // 密文本身没设密码、但用户填了密码：明确告知密码被忽略（否则会以为“随便填都能解”）
+                if (decryptResult && decryptResult.passwordIgnored) {
+                    showToast(window.getTranslation('toastPasswordIgnored'), 'info');
+                }
+
                 // 4. 显示解密结果
                 if (startingMode === 'decrypt' && !isEncryptMode) { // 确保用户没有切换模式
-                    // 存储解密后的原始内容和文件名
+                    // 存储解密后的原始内容和文件名（二进制额外保存原始字节，下载时直接拼 Blob）
+                    decryptState.outputBytes = decryptResult.bytes || null;
                     decryptState.cachedOutputData = {
                         content: decryptResult.content,
-                        filename: decryptResult.filename
+                        filename: decryptResult.filename,
+                        isBase64Binary: decryptResult.isBase64Binary
                     };
-                
-                    // 直接显示解密后的内容
-                    outputText.value = decryptResult.content;
                     
-                    // 缓存解密后的内容，用于下载
+                    // 将解密内容保存在状态和缓存中
+                    decryptState.fullEncryptedOutput = decryptResult.content;
                     outputCache.setOriginalText(decryptResult.content);
+                    outputCache.setIsBase64Binary(decryptResult.isBase64Binary); // 新增: 设置缓存内容类型
+                    
+                    // 保存原始文件名到缓存
                     outputCache.setCustomFilename(decryptResult.filename);
                     
-                    // 显示成功提示
-                    console.log("Decrypted result successfully displayed");
+                    // 根据文件名和类型决定显示内容
+                    if (decryptResult.filename === 'content.txt' && !decryptResult.isBase64Binary) {
+                        outputText.value = decryptResult.content;
+                        decryptState.output = decryptResult.content; // 保存完整内容到状态以供显示
                 } else {
-                    console.log("Mode changed during operation. Output not updated.");
-            }
+                        const restoredMessage = window.getTranslation('restoredLabel', decryptResult.filename);
+                        outputText.value = restoredMessage;
+                        decryptState.output = restoredMessage; // 保存恢复信息到状态
+                    }
+                } else {
+                    
+                    // 即使用户已切换模式，仍然保存结果到状态中
+                    decryptState.outputBytes = decryptResult.bytes || null;
+                    decryptState.cachedOutputData = {
+                        content: decryptResult.content,
+                        filename: decryptResult.filename,
+                        isBase64Binary: decryptResult.isBase64Binary
+                    };
+                    
+                    decryptState.fullEncryptedOutput = decryptResult.content;
+                    outputCache.setOriginalText(decryptResult.content);
+                    outputCache.setIsBase64Binary(decryptResult.isBase64Binary); // 新增: 设置缓存内容类型
+                    outputCache.setCustomFilename(decryptResult.filename);
+
+                    // 更新decryptState.output，以便在切换回解密模式时能正确显示
+                    if (decryptResult.filename === 'content.txt' && !decryptResult.isBase64Binary) {
+                        decryptState.output = decryptResult.content;
+                    } else {
+                        decryptState.output = window.getTranslation('restoredLabel', decryptResult.filename);
+                    }
+                }
         } catch (error) {
                 console.error('Decryption error:', error);
-                alert(`${window.getTranslation('alertDecryptError', 'Error during decryption')}: ${error.message}`);
+
+                // 用户点了“停止”：静默中止，不弹错误
+                if (String(error && error.message || '').includes('__STOPPED__')) {
+                    actionBtn.disabled = false;
+                    actionBtn.classList.remove('is-loading');
+                    failProgress();
+                    return;
+                }
+
+                // 密文用了密码、但没填密码：在解码之前就已判定，直接给出明确提示
+                if (String(error && error.message || '').includes('PASSWORD_REQUIRED')) {
+                    alert(window.getTranslation('alertPasswordRequired'));
+                    if (startingMode === 'decrypt' && !isEncryptMode) {
+                        outputText.value = '';
+                    }
+                    actionBtn.disabled = false;
+                    actionBtn.classList.remove('is-loading');
+                    // 任务失败：弹窗确认后进度条回退到 0%，不能显示绿色完成态
+                    failProgress();
+                    return;
+                }
+
+                // worker 抛出的原始报错（例如“解码后数据太短(5字节)”“OperationError:”）
+                // 是密码不匹配的下游症状，直接弹给用户只会造成困惑，这里换成可操作的提示。
+                const enteredPassword = (password.value || '').trim().length > 0;
+                let friendlyMessage;
+                if (decryptCipherRecognized) {
+                    friendlyMessage = window.getTranslation(
+                        enteredPassword ? 'alertDecryptWrongPassword' : 'alertDecryptMissingPassword'
+                    );
+                } else {
+                    friendlyMessage = window.getTranslation('alertDecryptInvalidCipher');
+                }
+                alert(`${window.getTranslation('alertDecryptError')}: ${friendlyMessage}`);
             if (startingMode === 'decrypt' && !isEncryptMode) {
                     outputText.value = ''; // 只有在仍在解密模式时才清空输出
             }
+                // 密码错误 / 密文无效：同样是失败，弹窗确认后回退到 0%
+                failProgress();
             }
         }
     } catch (error) {
         console.error('Unexpected error:', error);
-        alert(`${window.getTranslation('alertUnexpectedError', 'Unexpected error')}: ${error.message}`);
+        alert(`${window.getTranslation('alertUnexpectedError')}: ${error.message}`);
+        failProgress();
         } finally {
-        // 移除进度条
-        if (progressElement) {
+        // 移除对应模式的进度条
+        const progressToRemove = startingMode === 'encrypt' ? encryptProgressElement : decryptProgressElement;
+        if (progressToRemove) {
             setTimeout(() => {
-                progressElement.remove();
-                progressElement = null;
-            }, 1000); // 延迟1秒后移除，给用户一个完成的视觉反馈
+                // 添加淡出效果
+                progressToRemove.classList.remove('visible');
+                // 等待过渡动画完成后再从DOM移除元素
+            setTimeout(() => {
+                progressToRemove.remove();
+                if (startingMode === 'encrypt') {
+                    encryptProgressElement = null;
+                } else {
+                    decryptProgressElement = null;
+                }
+                }, 300); // 等待过渡动画完成
+            }, 500); // 延迟改为500ms，确保100%进度有足够时间显示
         }
         
         // 重新启用按钮
@@ -1879,6 +2874,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
 document.addEventListener('DOMContentLoaded', () => {
     initializeMenuState();
     updateSubtitle();
+    syncOptionExclusionState();
     updateInputButtonState(); 
     updatePasswordButtonState(); 
     updatePasswordVisibilityState(); 
@@ -1887,7 +2883,25 @@ document.addEventListener('DOMContentLoaded', () => {
     equalizeRowButtonWidths('#optionAlgorithm');
     equalizeRowButtonWidths('#optionIterations');
     equalizeRowButtonWidths('#optionBase');
-    equalizeRowButtonWidths('#optionEmoji');
+    equalizeRowButtonWidths('#optionEmojiVersion');
+
+    // 字体加载完成、窗口缩放、设备旋转后，按钮文本宽度可能变化，重算等宽（防抖）。
+    // 语言切换已在 language.js 的 setLanguage 里单独重算，这里只补这三类时机。
+    let __equalizeTimer = null;
+    const __reequalizeRows = () => {
+        clearTimeout(__equalizeTimer);
+        __equalizeTimer = setTimeout(() => {
+            equalizeRowButtonWidths('#optionAlgorithm');
+            equalizeRowButtonWidths('#optionIterations');
+            equalizeRowButtonWidths('#optionBase');
+            equalizeRowButtonWidths('#optionEmojiVersion');
+        }, 150);
+    };
+    window.addEventListener('resize', __reequalizeRows);
+    window.addEventListener('orientationchange', __reequalizeRows);
+    if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(__reequalizeRows).catch(() => {});
+    }
 
     // Apply initial language setting - REMOVED (Handled in language.js)
     // setLanguage(currentLanguage);
@@ -1909,15 +2923,196 @@ title.addEventListener('click', () => {
 // Initialize theme
 document.documentElement.setAttribute('data-theme', isDarkTheme ? 'dark' : 'light');
 
+// 让 tabindex="0" + role="button" 的非原生可点元素（标题/副标题/下载区）也能用 Enter / 空格 触发
+document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const el = e.target;
+    if (el && el.getAttribute && el.getAttribute('role') === 'button' && el.hasAttribute('tabindex')) {
+        e.preventDefault();
+        el.click();
+    }
+});
+
+// === 键盘导航增强：ESC 关闭下拉、焦点移出下拉自动关闭、方向键移动焦点 ===
+
+// 文本类控件（输入框/密码框/文本域等）保留原生方向键光标移动，不接管
+function __isTextControl(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return true;
+    if (tag === 'INPUT') {
+        const t = (el.type || '').toLowerCase();
+        return ['text', 'password', 'search', 'email', 'url', 'number', 'tel',
+                'date', 'time', 'datetime-local', 'month', 'week'].includes(t);
+    }
+    return false;
+}
+
+// 收集当前可见、可聚焦的元素（DOM 顺序 ≈ Tab 顺序）
+function __getFocusablePool() {
+    const els = document.querySelectorAll('a[href], button, input, textarea, select, [tabindex]');
+    return Array.from(els).filter(el => {
+        if (el.disabled || el.tabIndex < 0) return false;
+        const cs = window.getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        // 明确排除「未展开」的下拉菜单里的选项：关闭动画 0.3s 内 visibility 仍为 visible，
+        // 不能因此被方向键导航误当可聚焦项。
+        const dd = el.closest ? el.closest('.dropdown-menu, .language-dropdown') : null;
+        if (dd && !dd.classList.contains('show')) return false;
+        return true;
+    });
+}
+
+// 元素中心点
+function __center(el) {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+}
+
+// 同一「行」的垂直容差（同一行的按钮中心 y 基本一致；相邻两行之间通常 > 36px）
+const __ROW_GAP = 20;
+
+// 水平移动：只在当前行内找最近的左/右邻居
+function __findHorizontal(dir, pool) {
+    const cur = document.activeElement;
+    const c = __center(cur);
+    let best = null, bestScore = Infinity;
+    for (const el of pool) {
+        if (el === cur) continue;
+        const p = __center(el);
+        if (Math.abs(p.y - c.y) > __ROW_GAP) continue; // 必须同一行
+        const dx = p.x - c.x;
+        let score = Infinity;
+        if (dir === 'left' && dx < 0) score = -dx;
+        else if (dir === 'right' && dx > 0) score = dx;
+        if (score < bestScore) { bestScore = score; best = el; }
+    }
+    return best;
+}
+
+// 垂直移动：先锁定「最近的上一行 / 下一行」，再在该行内取水平最近的元素。
+// Up 时若最近一行是文本框（整行被文本框占满，方向键会被它"吞掉"），则跳过它到再上一行，
+// 保证从「文本框正下方的按钮」向上能顺畅回到「文本框正上方的按钮」，而不会卡进文本框。
+function __findVertical(dir, pool) {
+    const cur = document.activeElement;
+    const c = __center(cur);
+
+    // 目标方向的所有候选（按垂直距离从小到大）
+    const items = [];
+    for (const el of pool) {
+        if (el === cur) continue;
+        const p = __center(el);
+        const dy = p.y - c.y;
+        if (dir === 'down' && dy <= 1) continue;   // 必须在正下方
+        if (dir === 'up' && dy >= -1) continue;    // 必须在正上方
+        items.push({ el, dist: Math.abs(dy), dx: Math.abs(p.x - c.x) });
+    }
+    if (!items.length) return null;
+
+    // 最近的「行」
+    let minDist = Math.min(...items.map(i => i.dist));
+    let row = items.filter(i => i.dist <= minDist + __ROW_GAP);
+
+    // Up：跳过纯文本框行
+    if (dir === 'up') {
+        const rowEls = row.map(i => i.el);
+        if (rowEls.length && rowEls.every(el => __isTextControl(el))) {
+            const excluded = new Set(rowEls);
+            const rest = items.filter(i => !excluded.has(i.el));
+            if (!rest.length) return null;
+            minDist = Math.min(...rest.map(i => i.dist));
+            row = rest.filter(i => i.dist <= minDist + __ROW_GAP);
+        }
+    }
+
+    row.sort((a, b) => a.dx - b.dx);
+    return row[0].el;
+}
+
+// ESC：关闭下拉菜单，并把焦点交还给触发它的按钮，避免焦点丢失
+document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (cipherMenu && cipherMenu.classList.contains('show')) {
+        cipherMenu.classList.remove('show');
+        if (cipherSubtitle) cipherSubtitle.focus({ preventScroll: true });
+        e.preventDefault();
+        e.stopPropagation();
+    } else if (window.languageDropdown && window.languageDropdown.classList.contains('show')) {
+        window.languageDropdown.classList.remove('show');
+        const ll = document.getElementById('languageLink');
+        if (ll) ll.focus({ preventScroll: true });
+        e.preventDefault();
+        e.stopPropagation();
+    }
+});
+
+// 焦点移动到下拉菜单之外时（例如 Tab 出去），自动关闭菜单
+document.addEventListener('focusin', (e) => {
+    const t = e.target;
+    const langLink = document.getElementById('languageLink');
+    if (cipherMenu && cipherMenu.classList.contains('show') &&
+        !cipherMenu.contains(t) && t !== cipherSubtitle) {
+        cipherMenu.classList.remove('show');
+    }
+    if (window.languageDropdown && window.languageDropdown.classList.contains('show') &&
+        !window.languageDropdown.contains(t) && t !== langLink) {
+        window.languageDropdown.classList.remove('show');
+    }
+});
+
+// 方向键：移动焦点（文本控件除外）。下拉菜单打开且焦点在菜单内时，限制只在菜单选项里移动。
+document.addEventListener('keydown', (e) => {
+    const dirMap = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+    const dir = dirMap[e.key];
+    if (!dir) return;
+
+    const el = document.activeElement;
+    if (!el || __isTextControl(el)) return; // 保留原生光标移动
+
+    const cipherOpen = cipherMenu && cipherMenu.classList.contains('show');
+    const langOpen = window.languageDropdown && window.languageDropdown.classList.contains('show');
+
+    let scope = null;
+    if (cipherOpen && cipherMenu.contains(el)) scope = cipherMenu;
+    else if (langOpen && window.languageDropdown.contains(el)) scope = window.languageDropdown;
+
+    const all = __getFocusablePool();
+    const pool = scope ? all.filter(x => scope.contains(x)) : all;
+    if (pool.indexOf(el) === -1) return;
+
+    // 上/下 = 行间移动；左/右 = 行内移动
+    const next = (dir === 'up' || dir === 'down')
+        ? __findVertical(dir, pool)
+        : __findHorizontal(dir, pool);
+    if (next) {
+        e.preventDefault();
+        next.focus();
+    }
+});
+
 // --- New Function: Copy Password ---
 async function copyPasswordToClipboard() {
     if (!password.value) return false; // Indicate failure if empty
     try {
+        // 添加loading状态
+        passwordButtons.copy.classList.add('is-processing');
+        
+        // 轻微延迟让UI更新
+        await new Promise(resolve => setTimeout(resolve, 10));
+        
         await navigator.clipboard.writeText(password.value);
+        
+        // 移除loading状态
+        passwordButtons.copy.classList.remove('is-processing');
+        
         return true; // Indicate success
     } catch (err) {
         console.error('Failed to copy password: ', err);
         alert(window.getTranslation('alertCopyPasswordFailed'));
+        
+        // 出错时也移除loading状态
+        passwordButtons.copy.classList.remove('is-processing');
+        
         return false; // Indicate failure
     }
 }
@@ -1929,6 +3124,7 @@ passwordPasteBtn.addEventListener('click', async () => {
 
     if (isEmpty) {
         // --- PASTE LOGIC ---
+        // 不需要再这里添加is-processing类，pasteFromClipboard函数中已处理
         success = await pasteFromClipboard(password);
         if (success) {
             // Show 'Pasted' temporarily
@@ -1980,7 +3176,7 @@ passwordPasteBtn.addEventListener('click', async () => {
 // Clear 清除密码
 passwordButtons.clear.addEventListener('click', () => {
     const wasEmpty = password.value.trim() === '';
-    password.value = '';
+    applyPasswordValue('');
     if (isEncryptMode) {
         encryptState.password = '';
     } else {
@@ -2006,18 +3202,34 @@ passwordButtons.clear.addEventListener('click', () => {
     scrollToTop();
 });
 
+// 程序化修改密码（Generate / Clear）：直接赋 value 不会触发 input 事件，
+// 会导致“旧密文不作废、实时预览不刷新”。统一在这里补发一次 input。
+function applyPasswordValue(value) {
+    password.value = value;
+    password.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 // Generate 生成随机密码
+// 彩蛋：每次打开/刷新网页后，首次点击 Generate 生成的是这句固定密码；之后再点恢复随机。
+const __passwordGeneratedOnce = { encrypt: false, decrypt: false };
 passwordButtons.generate.addEventListener('click', () => {
-    // 生成16位强随机密码，包含大小写字母、数字和特殊字符
-    const length = 16;
-    const charset = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+[]{}|;:,.<>?';
-    let generatedPassword = '';
-    const randomValues = new Uint32Array(length);
-    window.crypto.getRandomValues(randomValues);
-    for (let i = 0; i < length; i++) {
-        generatedPassword += charset[randomValues[i] % charset.length];
+    const modeKey = isEncryptMode ? 'encrypt' : 'decrypt';
+    let generatedPassword;
+    if (!__passwordGeneratedOnce[modeKey]) {
+        generatedPassword = "It's a secret of my heart.";
+        __passwordGeneratedOnce[modeKey] = true;
+    } else {
+        // 生成16位强随机密码，包含大小写字母、数字和特殊字符
+        const length = 16;
+        const charset = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+[]{}|;:,.<>?';
+        generatedPassword = '';
+        const randomValues = new Uint32Array(length);
+        window.crypto.getRandomValues(randomValues);
+        for (let i = 0; i < length; i++) {
+            generatedPassword += charset[randomValues[i] % charset.length];
+        }
     }
-    password.value = generatedPassword;
+    applyPasswordValue(generatedPassword);
     // 强制设置为密码类型（隐藏）
     password.type = 'password'; 
     
@@ -2060,68 +3272,12 @@ function isMobileDevice() {
     return ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 }
 
-// 估算光标在 textarea 内的垂直偏移 (像素)
-function getCursorVerticalOffset(element) {
-    if (!element || typeof element.selectionStart === 'undefined') {
-        return 0;
-    }
-
-    const textBeforeCursor = element.value.substring(0, element.selectionStart);
-    const lineCount = (textBeforeCursor.match(/\n/g) || []).length;
-
-    // 尝试获取计算后的行高，如果失败则估算
-    let lineHeight = 20; // Default fallback
-    try {
-        const computedStyle = window.getComputedStyle(element);
-        const lineHeightString = computedStyle.lineHeight;
-        const fontSizeString = computedStyle.fontSize;
-        
-        if (lineHeightString && lineHeightString !== 'normal') {
-            lineHeight = parseFloat(lineHeightString);
-        } else if (fontSizeString) {
-            // 如果行高是 normal，根据字体大小估算 (常见比例 1.2 to 1.5)
-            lineHeight = parseFloat(fontSizeString) * 1.4;
-        }
-        // 确保行高是有效数字
-        if (isNaN(lineHeight) || lineHeight <= 0) {
-            lineHeight = 20; 
-        }
-    } catch (e) {
-        console.error("Error getting computed style for line height:", e);
-        lineHeight = 20; // Fallback on error
-    }
-    
-    // 估算偏移量 = 行数 * 行高
-    // 添加半行高，使光标行大致居中
-    return (lineCount * lineHeight) + (lineHeight / 2);
+// 是否尊重系统“减弱动态效果”偏好（用于关闭平滑滚动）
+function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
 
-// 将包含光标的行滚动到可视区域中间
-function scrollCursorLineToCenter(element) {
-    if (!element || typeof element.getBoundingClientRect !== 'function') return;
 
-    const visualViewport = window.visualViewport;
-    if (!visualViewport) return; // 需要 visualViewport API
-
-    const elementRect = element.getBoundingClientRect();
-    const cursorOffsetInTextarea = getCursorVerticalOffset(element);
-
-    // 光标相对于文档顶部的绝对位置
-    const cursorAbsoluteTop = window.scrollY + elementRect.top + cursorOffsetInTextarea;
-
-    // 目标滚动位置：将光标置于可视区域的中间
-    const targetScrollY = cursorAbsoluteTop - (visualViewport.height / 2);
-
-    // 确保滚动位置在有效范围内
-    const maxScrollY = document.documentElement.scrollHeight - visualViewport.height;
-    const finalScrollY = Math.max(0, Math.min(targetScrollY, maxScrollY));
-
-    // 平滑滚动到目标位置
-    window.scrollTo({
-        top: finalScrollY,
-        behavior: 'smooth'
-    });
-}
 
 let scrollTimeoutId = null;
 
@@ -2169,10 +3325,10 @@ function ensureCursorVisibleInTextarea(textarea) {
     const textareaHeight = textarea.clientHeight;
     const idealScrollTop = cursorHeight - (textareaHeight / 2);
     
-    // 设置滚动位置, 使用平滑滚动
+    // 设置滚动位置, 使用平滑滚动（尊重“减弱动态”偏好）
     textarea.scrollTo({
         top: idealScrollTop,
-        behavior: 'smooth'
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth'
     });
 }
 
@@ -2223,7 +3379,7 @@ function handleMobileInputFocus(event) {
             // Scroll the focused *element* (textarea) into view
             // Align top of element with top of visual viewport
             focusedElement.scrollIntoView({
-                behavior: 'smooth',
+                behavior: prefersReducedMotion() ? 'auto' : 'smooth',
                 block: 'start'
             });
             
@@ -2342,15 +3498,6 @@ password.addEventListener('input', () => {
 // Initialize password visibility state
 updatePasswordVisibilityState();
 
-// Update password visibility state when mode changes -- REMOVING DUPLICATE FUNCTION
-/*
-function switchMode(mode) {
-    // ... existing code ...
-    updatePasswordVisibilityState();
-    // ... existing code ...
-}
-*/
-
 // Update password visibility state when clearing
 passwordButtons.clear.addEventListener('click', () => {
     // ... existing code ...
@@ -2374,7 +3521,8 @@ document.getElementById('passwordForm').addEventListener('submit', function(e) {
 window.cipherMenu = cipherMenu;
 
 // --- Helper Functions for Unicode Safe Base64 ---
-function unicodeToBase64(str) {
+// 旧的同步版本，保留为后备方案
+function _unicodeToBase64_sync(str) {
     try {
         // 1. Encode string to UTF-8 bytes
         const encoder = new TextEncoder();
@@ -2393,7 +3541,8 @@ function unicodeToBase64(str) {
     }
 }
 
-function base64ToUnicode(base64) {
+// 旧的同步版本，保留为后备方案
+function _base64ToUnicode_sync(base64) {
     try {
         // 1. Decode Base64 to binary string
         const binaryString = atob(base64);
@@ -2410,6 +3559,40 @@ function base64ToUnicode(base64) {
         console.error("Error decoding Base64 to Unicode:", error);
          // Re-throw to allow caller-specific error handling
         throw new Error('Failed to decode Base64 content.');
+    }
+}
+
+// 使用Worker的异步版本 - 这是主要使用的函数
+async function unicodeToBase64(str) {
+    try {
+        // 检查window.unicodeToBase64InWorker是否存在
+        if (typeof window.unicodeToBase64InWorker === 'function') {
+            return await window.unicodeToBase64InWorker(str);
+        } else {
+            console.warn("Worker版本的unicodeToBase64InWorker不可用，回退到同步版本");
+            return _unicodeToBase64_sync(str);
+        }
+    } catch (error) {
+        console.error("使用Worker进行Unicode转Base64失败:", error);
+        console.warn("回退到同步版本");
+        return _unicodeToBase64_sync(str);
+    }
+}
+
+// 使用Worker的异步版本 - 这是主要使用的函数
+async function base64ToUnicode(base64) {
+    try {
+        // 检查window.base64ToUnicodeInWorker是否存在
+        if (typeof window.base64ToUnicodeInWorker === 'function') {
+            return await window.base64ToUnicodeInWorker(base64);
+        } else {
+            console.warn("Worker版本的base64ToUnicodeInWorker不可用，回退到同步版本");
+            return _base64ToUnicode_sync(base64);
+        }
+    } catch (error) {
+        console.error("使用Worker进行Base64转Unicode失败:", error);
+        console.warn("回退到同步版本");
+        return _base64ToUnicode_sync(base64);
     }
 }
 
@@ -2543,6 +3726,15 @@ document.head.insertAdjacentHTML('beforeend', `
     0% { transform: rotate(0deg); }
     100% { transform: rotate(360deg); }
 }
+
+/* 添加进度条动画效果 */
+.progress-bar-container {
+    opacity: 0;
+    transition: opacity 0.3s ease;
+}
+.progress-bar-container.visible {
+    opacity: 1;
+}
 </style>
 `);
 
@@ -2552,12 +3744,15 @@ const outputCache = {
     encrypt: {
         originalText: null,
         processedBlob: null,
-        lastLength: 0
+        lastLength: 0,
+        isBase64Binary: false  // 新增：标记是否为base64编码的二进制数据
     },
     decrypt: {
         originalText: null,
         processedBlob: null,
-        lastLength: 0
+        lastLength: 0,
+        isBase64Binary: false, // 新增：标记是否为base64编码的二进制数据
+        customFilename: null   // 保存自定义文件名
     },
     // 获取当前模式的缓存
     getCurrentCache() {
@@ -2591,7 +3786,6 @@ const outputCache = {
         currentCache.originalText = null;
         currentCache.processedBlob = null;
         currentCache.lastLength = 0;
-        console.log(`清除了${isEncryptMode ? '加密' : '解密'}缓存`);
     },
     // 获取自定义文件名
     getCustomFilename() {
@@ -2605,133 +3799,312 @@ const outputCache = {
         if (!isEncryptMode) {
             this.decrypt.customFilename = filename;
         }
+    },
+    // 设置缓存内容类型
+    setIsBase64Binary(isBase64Binary) {
+        this.encrypt.isBase64Binary = isBase64Binary;
+        this.decrypt.isBase64Binary = isBase64Binary;
+    },
+    // 获取缓存内容类型
+    getIsBase64Binary() {
+        // 读取当前模式的标记（原先恒返回 encrypt 的标记，解密模式下会读错）
+        return this.getCurrentCache().isBase64Binary;
     }
 };
 
-// 添加函数：从输入中提取最后7个Emoji并识别加密参数
-function extractEncryptionParametersFromSalt(inputContent) {
-  try {
-    console.log("开始从输入中提取加密参数...");
-    console.log("输入内容长度:", inputContent.length);
 
-    // 提取所有表情符号，正确处理组合emoji
-    let emojis = [];
-    
-    // 使用Intl.Segmenter API
-    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter !== 'undefined') {
-      console.log("使用Intl.Segmenter方法提取Emoji");
-      const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-      const segments = Array.from(segmenter.segment(inputContent));
-      
-      // 过滤只保留emoji字符
-      emojis = segments
-        .map(segment => segment.segment)
-        .filter(char => {
-          // 简单测试是否看起来像emoji的启发式方法
-          // 大多数emoji都在这些Unicode范围内
-          const cp = char.codePointAt(0);
-          return (cp >= 0x1F000 && cp <= 0x1FFFF) || // 表情符号和其他象形文字
-                 (cp >= 0x2600 && cp <= 0x27BF) ||   // 杂项符号和箭头
-                 /\p{Emoji}/u.test(char);            // 使用Unicode属性检测
-        });
+// 添加一个函数来获取特定选项组的当前选中值
+function getSelectedOptionValue(optionType) {
+    switch (optionType) {
+        case 'algorithm':
+            return currentEncrypt || 'AES-256-GCM';
+        case 'iterations':
+            return currentIterations || 'Iterations-100k';
+        case 'base':
+            return currentEncode || 'Base64';
+        case 'dummyEmoji':
+            return currentDummyEmoji || 'DummyEmoji-0%';
+        case 'emojiVersion':
+            return currentEmoji || 'Emoji-v13.1';
+        default:
+            console.warn(`Unsupported option type: ${optionType}`);
+            return null;
+    }
+}
 
-      console.log("提取到的emoji总数:", emojis.length);
-    } else {
-      console.warn('Intl.Segmenter不可用，无法提取Emoji');
-      return null;
+// 判断扩展名是否属于纯文本：加密时据此决定容器里的内容类型（文本 UTF-8 / 二进制原始字节）。
+// 与解密端历史行为保持一致的判定口径：除这些扩展名外一律按二进制处理。
+const TEXT_FILE_EXTENSIONS = new Set([
+    'txt', 'text', 'md', 'markdown', 'rst', 'log', 'csv', 'tsv',
+    'json', 'jsonl', 'xml', 'yml', 'yaml', 'toml', 'ini', 'conf', 'cfg', 'properties', 'env',
+    'html', 'htm', 'xhtml', 'css', 'scss', 'less', 'sass',
+    'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'vue', 'svelte',
+    'py', 'rb', 'php', 'go', 'rs', 'java', 'kt', 'kts', 'swift', 'm', 'mm',
+    'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'cs', 'sh', 'bash', 'zsh', 'fish', 'bat', 'cmd', 'ps1',
+    'sql', 'graphql', 'gql', 'proto', 'tex', 'bib', 'diff', 'patch',
+    'srt', 'vtt', 'ass', 'ssa', 'sub', 'nfo', 'cue', 'rtf', 'adoc', 'org'
+]);
+
+function isTextFileName(name) {
+    const ext = String(name || '').split('.').pop().toLowerCase();
+    return TEXT_FILE_EXTENSIONS.has(ext);
+}
+
+// 在适当位置添加大文件处理的函数
+// 定义分段读取文件的函数
+function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
+    return new Promise((resolve, reject) => {
+        // 大文件处理开始
+
+        const sizeMB = file.size / (1024 * 1024);
+        // 注意：不再弹任何“文件过大”提示。加密模式下的输出体积改为在 Output 框里预测显示。
+        
+        // 获取文件扩展名
+        const fileExtension = file.name.split('.').pop().toLowerCase();
+        const isTextFile = isTextFileName(file.name);
+        const reader = new FileReader();
+        const result = {
+            filename: file.name,
+            file: file,
+            data: '',
+            sizeInMB: (file.size / (1024 * 1024)).toFixed(2),
+            isPlainText: false // true 表示 data 已经是文本本身（不再需要 base64 解码）
+        };
+        
+        // 解密模式下的大文本密文：不读成字符串，只取尾部用于识别盐值/参数，
+        // 解密时再由 worker 边读边解码（否则 1.8GB 的密文根本装不进一个 JS 字符串）。
+        const STREAM_TEXT_THRESHOLD = 8 * 1024 * 1024;
+        if (!isEncryptMode && isTextFile && file.size > STREAM_TEXT_THRESHOLD) {
+            // 公开头在文件最前面：只读开头一小段用于识别参数/密码标记
+            const headBytes = Math.min(64 * 1024, file.size);
+            const reader2 = new FileReader();
+            reader2.onload = () => {
+                result.data = null;
+                result.isStreamedFile = true;
+                result.file = file;
+                result.headText = String(reader2.result || '');
+                resolve(result);
+            };
+            reader2.onerror = () => reject(reader2.error || new Error('读取文件头部失败'));
+            reader2.readAsText(file.slice(0, headBytes), 'utf-8');
+            return;
+        }
+
+        // 对于较小的文件，不管是什么格式都使用DataURL直接处理以提高速度
+        if (file.size <= chunkSize) {
+            if (!isEncryptMode && isTextFile) {
+                // 文本文件（如待解密的密文 .txt）直接按文本读取：
+                // 走 base64 会多 33% 体积，还要再解码回字符串，大密文下等于白白多占一倍内存。
+                reader.onload = (e) => {
+                    result.data = e.target.result;
+                    result.isPlainText = true;
+                    resolve(result);
+                };
+                reader.onerror = () => reject(reader.error || new Error('读取文本文件失败'));
+                reader.readAsText(file, 'utf-8');
+                return;
+            }
+
+            reader.onload = (e) => {
+                try {
+                    result.data = null;
+                    result.bytes = new Uint8Array(e.target.result);
+                    result.isText = isTextFile;
+                    resolve(result);
+                } catch (error) {
+                    console.error('Error processing file bytes:', error);
+                    reject(error);
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        } else if (file.size > chunkSize) {
+            // 大型文件需要分段处理
+            
+            // 创建临时显示用的进度元素，移除底部文字描述
+            let progressElement = document.createElement('div');
+            progressElement.className = 'progress-bar-container file-upload-progress';
+            progressElement.innerHTML = `
+                <div class="progress-bar">
+                    <div class="progress-bar-fill" style="width: 0%"></div>
+                </div>
+                <div class="progress-text">0%</div>
+            `;
+
+            // 读取/编码失败时：进度条动画回退到 0% 再淡出移除（不要停在半路或绿色完成态）
+            const rollbackUploadProgress = () => {
+                const fill = progressElement.querySelector('.progress-bar-fill');
+                const text = progressElement.querySelector('.progress-text');
+                if (fill) fill.classList.remove('completed');
+                if (text) text.classList.remove('completed');
+                const start = parseFloat((fill && fill.style.width) || '0') || 0;
+                if (start <= 0) {
+                    progressElement.classList.remove('visible');
+                    setTimeout(() => progressElement.remove(), 300);
+                    return;
+                }
+                const t0 = Date.now();
+                const DURATION = 500; // 归零动画统一 500ms
+                const timer = setInterval(() => {
+                    const k = Math.min(1, (Date.now() - t0) / DURATION);
+                    const eased = 1 - Math.pow(1 - k, 2);
+                    // 用 ceil：保证 0% 正好落在 500ms 终点，而不是被四舍五入提前
+                    const v = Math.ceil(start * (1 - eased));
+                    if (fill) fill.style.width = `${v}%`;
+                    if (text) text.textContent = `${v}%`;
+                    if (k >= 1) {
+                        clearInterval(timer);
+                        progressElement.classList.remove('visible');
+                        setTimeout(() => progressElement.remove(), 300);
+                    }
+                }, 30);
+            };
+            
+            // 插入进度条
+            document.querySelector('.container').appendChild(progressElement);
+            
+            // 添加淡入效果，使用setTimeout确保DOM更新后再添加visible类
+            setTimeout(() => {
+                progressElement.classList.add('visible');
+            }, 10);
+            
+            // Define progressFill and progressText here, so they are available for both paths
+            let progressFill = progressElement.querySelector('.progress-bar-fill');
+            let progressText = progressElement.querySelector('.progress-text');
+
+            // 设置超大文件处理阈值 - 200MB (This will now only affect effectiveChunkSize, not the overall logic)
+            const superLargeFileThreshold = 200 * 1024 * 1024;
+            const isExtremelyLarge = file.size > superLargeFileThreshold;
+            
+            // 超大文件使用更小的块大小 (This remains useful for very large files)
+            const effectiveChunkSize = isExtremelyLarge ? 5 * 1024 * 1024 : chunkSize;
+            
+            // REMOVE the special handling block for isExtremelyLarge files that created a reference.
+            // All large files will now go through the chunked reading and worker-based Base64 encoding.
+            
+            // 常规大文件处理 (非超大文件) - Now applies to ALL files larger than initial chunkSize
+            let offset = 0;
+            let chunks = [];
+            let totalChunks = Math.ceil(file.size / effectiveChunkSize);
+            
+            // 获取进度条元素引用 - No longer needed here as they are defined above
+            // let progressFill = progressElement.querySelector('.progress-bar-fill');
+            // let progressText = progressElement.querySelector('.progress-text');
+            
+            function readNextChunk() {
+                let slice = file.slice(offset, offset + effectiveChunkSize);
+                reader.readAsArrayBuffer(slice);
+            }
+            
+            reader.onload = function(e) {
+                // 转换为Uint8Array并存储在chunks数组中
+                let chunk = new Uint8Array(e.target.result);
+                chunks.push(chunk);
+                
+                // 更新进度条 - 为读取过程分配50%的进度
+                let percentComplete = Math.min(50, Math.floor((chunks.length / totalChunks) * 50));
+                progressFill.style.width = `${percentComplete}%`;
+                progressText.textContent = `${percentComplete}%`;
+                
+                // 检查是否完成
+                offset += effectiveChunkSize;
+                if (offset < file.size) {
+                    // 继续读取下一块
+                    readNextChunk();
+                } else {
+                    // 解密模式的文本密文：用流式 TextDecoder 拼成字符串（加密模式一律走字节，见下）
+                    if (!isEncryptMode && isTextFile) {
+                        try {
+                            const decoder = new TextDecoder('utf-8');
+                            const parts = [];
+                            for (let i = 0; i < chunks.length; i++) {
+                                parts.push(decoder.decode(chunks[i], { stream: true }));
+                                progressFill.style.width = `${Math.min(100, Math.round(((i + 1) / chunks.length) * 100))}%`;
+                                progressText.textContent = `${Math.min(100, Math.round(((i + 1) / chunks.length) * 100))}%`;
+                            }
+                            parts.push(decoder.decode());
+                            result.data = parts.join('');
+                            result.isPlainText = true;
+                            chunks = null;
+                            setTimeout(() => { progressElement.classList.remove('visible'); setTimeout(() => progressElement.remove(), 300); }, 200);
+                            resolve(result);
+                        } catch (err) {
+                            console.error('文本文件解码失败:', err);
+                            rollbackUploadProgress();
+                            reject(err);
+                        }
+                        return;
+                    }
+
+                    // 所有块已读取：直接拼成一个 Uint8Array（二进制原始字节，不再走 base64）
+                    setTimeout(() => {
+                        try {
+                            const total = chunks.reduce((sum, c) => sum + c.length, 0);
+                            const bytes = new Uint8Array(total);
+                            let off = 0;
+                            for (const c of chunks) { bytes.set(c, off); off += c.length; }
+                            result.data = null;
+                            result.bytes = bytes;
+                            result.isText = isTextFile;
+                            chunks = null;
+
+                            progressFill.style.width = '100%';
+                            progressText.textContent = '100%';
+                            progressFill.classList.add('completed');
+                            progressText.classList.add('completed');
+
+                            setTimeout(() => {
+                                progressElement.classList.remove('visible');
+                                setTimeout(() => progressElement.remove(), 300);
+                            }, 500);
+
+                            resolve(result);
+                        } catch (error) {
+                            console.error('Error assembling file bytes:', error);
+                            rollbackUploadProgress();
+                            reject(error);
+                        }
+                    }, 10); 
+                }
+            };
+            
+            reader.onerror = function(error) {
+                console.error('Error reading file chunk:', error);
+                rollbackUploadProgress();
+                reject(error);
+            };
+            
+            // 开始读取第一块
+            readNextChunk();
+        }
+    });
+}
+
+
+
+function _base64ToBinary_sync(base64) {
+    try {
+        return atob(base64);
+    } catch (error) {
+        console.error("Error decoding Base64 to binary:", error);
+        throw new Error('Failed to decode Base64 to binary data.');
     }
-    
-    // 如果没有足够的表情符号，返回null
-    if (emojis.length < 7) {
-      console.log("输入中没有足够的表情符号，需要至少7个。实际数量:", emojis.length);
-      return null;
+}
+
+
+async function base64ToBinary(base64) {
+    try {
+        // 检查window.base64ToBinaryInWorker是否存在
+        if (typeof window.base64ToBinaryInWorker === 'function') {
+            return await window.base64ToBinaryInWorker(base64);
+        } else {
+            console.warn("Worker版本的base64ToBinaryInWorker不可用，回退到同步版本");
+            return _base64ToBinary_sync(base64);
+        }
+    } catch (error) {
+        console.error("使用Worker进行Base64转二进制失败:", error);
+        console.warn("回退到同步版本");
+        return _base64ToBinary_sync(base64);
     }
-    
-    // 提取最后7个表情符号作为saltPBKDF2
-    const lastSevenEmojis = emojis.slice(-7);
-    console.log("最终提取的最后7个表情符号:", lastSevenEmojis);
-    const fullSalt = lastSevenEmojis.join('');
-    console.log("完整salt字符串:", fullSalt);
-    
-    // 按照加密逻辑解析盐值中的参数
-    const emojiAlgorithmKeySymbol = lastSevenEmojis[0];
-    const emojiIterationsKeySymbol = lastSevenEmojis[1];
-    const emojiBaseKeySymbol = lastSevenEmojis[2];
-    const emojiDummyKeySymbol = lastSevenEmojis[3];
-    const emojiVersionKeySymbol = lastSevenEmojis[4];
-    // 最后两个表情符号是密码相关的，不需要解析
-    
-    // 找到对应的参数
-    let selectedAlgorithm = null;
-    let selectedIterations = null;
-    let selectedBase = null;
-    let selectedDummyEmoji = null;
-    let selectedEmojiVersion = null;
-    
-    // 反向查找算法
-    for (const [key, emojiArray] of Object.entries(window.optionAlgorithmEmojiMap || {})) {
-      if (emojiArray.includes(emojiAlgorithmKeySymbol)) {
-        selectedAlgorithm = key;
-        break;
-      }
-    }
-    
-    // 反向查找迭代次数
-    for (const [key, emojiArray] of Object.entries(window.optionIterationsEmojiMap || {})) {
-      if (emojiArray.includes(emojiIterationsKeySymbol)) {
-        selectedIterations = key;
-        break;
-      }
-    }
-    
-    // 反向查找BaseN
-    for (const [key, emojiArray] of Object.entries(window.optionBaseEmojiMap || {})) {
-      if (emojiArray.includes(emojiBaseKeySymbol)) {
-        selectedBase = key;
-        break;
-      }
-    }
-    
-    // 反向查找DummyEmoji百分比
-    for (const [key, emojiArray] of Object.entries(window.optionDummyEmojiEmojiMap || {})) {
-      if (emojiArray.includes(emojiDummyKeySymbol)) {
-        selectedDummyEmoji = key;
-        break;
-      }
-    }
-    
-    // 反向查找Emoji版本
-    for (const [key, emojiArray] of Object.entries(window.optionEmojiVersionEmojiMap || {})) {
-      if (emojiArray.includes(emojiVersionKeySymbol)) {
-        selectedEmojiVersion = key;
-        break;
-      }
-    }
-    
-    // 验证是否所有参数都找到了
-    if (!selectedAlgorithm || !selectedIterations || !selectedBase || 
-        !selectedDummyEmoji || !selectedEmojiVersion) {
-      console.log("无法识别全部加密参数", {
-        selectedAlgorithm,
-        selectedIterations,
-        selectedBase,
-        selectedDummyEmoji,
-        selectedEmojiVersion
-      });
-      return null;
-    }
-    
-    return {
-      selectedAlgorithm,
-      selectedIterations,
-      selectedBase,
-      selectedDummyEmoji,
-      selectedEmojiVersion
-    };
-  } catch (error) {
-    console.error("提取加密参数时出错:", error);
-    return null;
-  }
 }
 
 // 添加函数：设置UI选项
@@ -2776,64 +4149,31 @@ function setDecryptionOptions(options) {
   return true;
 }
 
-// 导出EmojiMap供解析使用
-window.optionAlgorithmEmojiMap = optionAlgorithmEmojiMap;
-window.optionIterationsEmojiMap = optionIterationsEmojiMap;
-window.optionBaseEmojiMap = optionBaseEmojiMap;
-window.optionDummyEmojiEmojiMap = optionDummyEmojiEmojiMap;
-window.optionEmojiVersionEmojiMap = optionEmojiVersionEmojiMap;
-
-// 添加一个测试函数来验证emoji提取
-function testEmojiExtraction(input) {
-  console.group('Emoji提取测试');
-  console.log('输入字符串:', input);
-  
-  // 只保留Intl.Segmenter方法
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter !== 'undefined') {
+// ---- showToast：轻量浮动提示 ----
+// 注意：本函数原先在多处被调用（参数提取失败提示等）但从未定义，
+// 导致错误处理路径自身抛出 ReferenceError 并中断整个操作（按钮卡在禁用态）。
+// 此实现为自包含的临时提示，3 秒后自动消失。
+function showToast(message, type = 'info') {
     try {
-      console.group('Intl.Segmenter方法');
-      const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-      const segments = Array.from(segmenter.segment(input));
-      
-      // 只保留emoji
-      const emojis = segments
-        .map(segment => segment.segment)
-        .filter(char => {
-          const cp = char.codePointAt(0);
-          return (cp >= 0x1F000 && cp <= 0x1FFFF) || 
-                 (cp >= 0x2600 && cp <= 0x27BF) || 
-                 /\p{Emoji}/u.test(char);
-        });
-      
-      console.log('提取的完整Emoji列表:', emojis);
-      console.log('最后7个Emoji:', emojis.slice(-7));
-      console.groupEnd();
+        let container = document.getElementById('darkEmojiToastContainer');
+        if (!container) {
+            container = document.createElement('div');
+            container.id = 'darkEmojiToastContainer';
+            container.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:99999;display:flex;flex-direction:column;gap:8px;pointer-events:none;';
+            document.body.appendChild(container);
+        }
+        const toast = document.createElement('div');
+        const colors = { error: '#e74c3c', warning: '#e67e22', info: '#4a7dbd' };
+        toast.textContent = message;
+        toast.style.cssText = 'padding:10px 18px;border-radius:8px;color:#fff;font-size:14px;line-height:1.4;max-width:80vw;box-shadow:0 4px 12px rgba(0,0,0,0.3);background:' + (colors[type] || colors.info) + ';opacity:0;transition:opacity 0.2s;';
+        container.appendChild(toast);
+        requestAnimationFrame(() => { toast.style.opacity = '1'; });
+        setTimeout(() => {
+            toast.style.opacity = '0';
+            setTimeout(() => toast.remove(), 250);
+        }, 3000);
     } catch (e) {
-      console.warn('Intl.Segmenter测试失败:', e);
-      console.groupEnd();
-    }
-  } else {
-    console.log('该浏览器不支持Intl.Segmenter');
-  }
-  
-  console.groupEnd(); // 结束主测试组
-}
-
-// 添加一个函数来获取特定选项组的当前选中值
-function getSelectedOptionValue(optionType) {
-    switch (optionType) {
-        case 'algorithm':
-            return currentEncrypt || 'AES-256-GCM';
-        case 'iterations':
-            return currentIterations || 'Iterations-100k';
-        case 'base':
-            return currentEncode || 'Base64';
-        case 'dummyEmoji':
-            return currentDummyEmoji || 'DummyEmoji-0%';
-        case 'emojiVersion':
-            return currentEmoji || 'Emoji-v13.1';
-        default:
-            console.warn(`Unsupported option type: ${optionType}`);
-            return null;
+        console.error('showToast failed:', e);
     }
 }
+window.showToast = showToast;
