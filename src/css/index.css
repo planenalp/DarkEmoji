@@ -7,6 +7,8 @@
     --bg-color: #face64;
     --title-color: #000000;
     --button-hover: #face64; /* Used for active states and default hovers */
+    --button-success: #5cb85c; /* 成功状态的绿色 */
+    --progress-bar-fill: #face64; /* 进度条填充色 */
 
     /* GitHub Light Theme Colors */
     --text-color: #24292f;
@@ -40,6 +42,8 @@
     --bg-color: #000000;
     --title-color: #face64;
     --button-hover: #face64; /* Used for active states and default hovers */
+    --button-success: #5cb85c; /* 成功状态的绿色 */
+    --progress-bar-fill: #face64; /* 进度条填充色 */
 
     /* GitHub Dark Theme Colors */
     --text-color: #c9d1d9;
@@ -69,6 +73,7 @@
 }
 
 html {
+    height: 100vh;  /* 旧浏览器回退 */
     height: 100dvh; /* Use dynamic viewport height */
 }
 
@@ -81,6 +86,7 @@ html {
 body {
     background-color: var(--bg-color);
     /* font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; */
+    min-height: 100vh;  /* 旧浏览器回退 */
     min-height: 100dvh; /* Use dynamic viewport height as minimum */
     /* Remove fixed height to allow body to expand naturally */
     /* height: 100dvh; */ 
@@ -184,13 +190,19 @@ body {
     /* Restore opacity/pointer-events for transition */
     opacity: 0;
     pointer-events: none;
+    /* 关闭时不可见、也不进入 Tab 顺序（延迟 0.3s 生效，配合过渡，打开时立即恢复） */
+    visibility: hidden;
     /* Remove display: none */
     /* display: none; */ 
     min-width: 300px;
     max-width: calc(100vw - 40px);
+    /* 菜单过长时（小屏/横屏）内部纵向滚动，避免选项跑到视口外不可达 */
+    max-height: calc(100vh - 170px);
+    max-height: calc(100dvh - 170px);
+    overflow-y: auto;
     /* Remove margin-top */
     /* margin-top: 5px; */
-    transition: transform 0.3s ease, opacity 0.3s ease, background-color 0.3s ease, box-shadow 0.3s ease;
+    transition: transform 0.3s ease, opacity 0.3s ease, background-color 0.3s ease, box-shadow 0.3s ease, visibility 0s linear 0.3s;
     /* Center inline-block/inline-flex children */
     text-align: center;
 }
@@ -201,6 +213,8 @@ body {
     opacity: 1;
     transform: translateX(-50%) scale(1);
     pointer-events: auto;
+    visibility: visible; /* 打开时立即进入可见/Tab 顺序 */
+    transition-delay: 0s; /* 抵消 base 里 visibility 的 0.3s 延迟 */
 }
 
 /* NEW: Apply no background/padding to the first switch via ID */
@@ -548,10 +562,14 @@ body {
     flex-basis: 0; /* Distribute space evenly */
     min-height: 80px; /* Ensure min height (40px button + 40px input) */
     /* Add max-height to transition for slide effect */
-    transition: opacity 0.3s ease, flex-grow 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease;
+    transition: opacity 0.3s ease, flex-grow 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease, visibility 0s linear 0.3s;
     overflow: hidden;
     opacity: 1;
-    max-height: 600px; /* Initial max-height large enough for content */
+    /* 这里的 max-height 只用于折叠/展开动画的过渡起点，不能是固定像素值：
+       两栏各自 flex-grow:1 平分容器剩余高度，一旦用 600px 封顶，在 4K 等大屏上
+       两栏停在 600px 不再长高，容器底部就会剩下一大片空白。
+       改为 100vh 后，上限恒大于容器可用高度，两栏可以一直填满，空白消失。 */
+    max-height: 100vh;
 }
 
 .password-section {
@@ -559,7 +577,7 @@ body {
     position: relative;
     padding-bottom: 40px;
     /* Add max-height to transition for slide effect */
-    transition: opacity 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease;
+    transition: opacity 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease, visibility 0s linear 0.3s;
     overflow: hidden;
     opacity: 1;
     max-height: 100px; /* Initial max-height for password section */
@@ -583,6 +601,7 @@ body {
     border-bottom-width: 0;
     flex-grow: 0; /* Don't allow hidden sections to grow */
     pointer-events: none; /* Prevent interaction with hidden sections */
+    visibility: hidden; /* 折叠后不可见也不可被 Tab 聚焦（延迟 0.3s 生效，配合过渡） */
 }
 
 /* When input is expanded, let it grow and restore styles */
@@ -624,7 +643,7 @@ textarea {
     flex-grow: 1; /* Allow textarea to grow vertically */
     background: var(--input-bg);
     color: var(--text-color);
-    transition: height 0.3s ease, border-color 0.3s ease, background-color 0.3s ease, color 0.3s ease;
+    transition: height 0.3s ease, border-color 0.3s ease;
     overflow: auto; /* Keep scroll enabled */
     display: block;
     -webkit-tap-highlight-color: transparent;
@@ -670,7 +689,7 @@ textarea.expanded {
     height: auto; /* Let flexbox determine height */
     flex-grow: 1; /* Allow expanded textarea to fill its section */
     overflow-y: auto;
-    transition: height 0.3s ease, border-color 0.3s ease, background-color 0.3s ease, color 0.3s ease;
+    transition: height 0.3s ease, border-color 0.3s ease;
 }
 
 /* Style for displaying filename in input textarea */
@@ -843,6 +862,17 @@ input[type="text"]:focus {
     color: var(--button-active-hover-color); /* Use var */
 }
 
+/* 输入/输出文本域提升为独立合成图层。
+   原因：加密结果的预览里会有上百个彩色 emoji，包含它们的图块光栅化要 130~160ms。
+   这两个文本域默认与模式按钮共用图层/图块，按钮按下态（:active 的 transform 与
+   背景色变化）会连带该图块一起重新光栅化，表现为「首次按下按钮时缩放动画没能
+   立刻响应，按住一会儿才跟上」。独立图层后按钮重绘不再牵连文本域，
+   实测按下帧间隔 133ms → 17ms。 */
+#inputText,
+#outputText {
+    will-change: transform;
+}
+
 .main-btn span {
     font-size: 20px;
     line-height: 1;
@@ -852,6 +882,20 @@ input[type="text"]:focus {
     width: 100%;
     height: 100%;
     filter: brightness(0);
+}
+
+/* 底部主按钮的图标随模式切换：加密 🔒 / 解密 🔓。
+   两个 span 都常驻 DOM，只切换显示，避免 innerHTML 替换节点造成的重光栅卡顿。 */
+.main-btn .icon-decrypt {
+    display: none;
+}
+
+.main-btn.decrypt-mode .icon-encrypt {
+    display: none;
+}
+
+.main-btn.decrypt-mode .icon-decrypt {
+    display: flex;
 }
 
 .file-drop-area {
@@ -879,6 +923,17 @@ input[type="text"]:focus {
 .file-drop-area.highlight {
     border-color: var(--button-hover);
     background-color: var(--button-hover);
+}
+
+/* 高亮时黄底 + 浅色文字对比度太低，文字改用深色（与按钮按下态一致） */
+.file-drop-area.highlight .file-msg {
+    color: var(--button-active-hover-color);
+}
+
+/* 拖拽文件悬停在整个输入区上方时的整块高亮（不再只有小按钮变色） */
+.input-section.drag-over textarea,
+.input-section.drag-over .button-group {
+    border-color: var(--button-hover);
 }
 
 .file-msg {
@@ -1127,10 +1182,11 @@ input[type="text"]:focus {
     z-index: 1000; /* Match dropdown-menu z-index */
     opacity: 0;
     pointer-events: none;
+    visibility: hidden; /* 关闭时不进入 Tab 顺序 */
     white-space: nowrap; /* Prevent text wrapping */
     width: fit-content; /* Make width fit content */
     min-width: auto; /* Remove fixed min-width */
-    transition: transform 0.3s ease, opacity 0.3s ease, background-color 0.3s ease, box-shadow 0.3s ease;
+    transition: transform 0.3s ease, opacity 0.3s ease, background-color 0.3s ease, box-shadow 0.3s ease, visibility 0s linear 0.3s;
     text-align: center;
     margin-bottom: 5px; /* Space between link and dropdown */
 }
@@ -1140,6 +1196,8 @@ input[type="text"]:focus {
     opacity: 1;
     transform: translateX(-50%) scale(1);
     pointer-events: auto;
+    visibility: visible;
+    transition-delay: 0s;
 }
 
 .language-option {
@@ -1258,6 +1316,27 @@ input[type="text"]:focus {
     }
 }
 
+/* 键盘（TAB）到达的组件：黄色“边框”高亮——与输入框 focus 同款（黄色描边 + 0.3s 渐变），
+   而非鼠标悬停的整块背景填充。用 :focus-visible 只在键盘聚焦时触发（鼠标点击聚焦不触发）。 */
+.title:focus-visible,
+.subtitle:focus-visible,
+.footer a:focus-visible,
+.mode-btn:focus-visible,
+.action-btn:focus-visible,
+.main-btn:focus-visible,
+.language-option:focus-visible,
+#downloadFileArea:focus-visible,
+.file-drop-area:has(.file-input:focus-visible) {
+    box-shadow: inset 0 0 0 2px var(--button-hover);
+}
+
+/* 已是黄底的组件（主按钮、选中态按钮/语言项）：黄环不可见，改用深色环保持可见 */
+.main-btn:focus-visible,
+.mode-btn.active:focus-visible,
+.language-option.active:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--button-active-hover-color);
+}
+
 /* 移动设备适配 */
 @media (max-width: 768px) {
     body {
@@ -1295,6 +1374,7 @@ input[type="text"]:focus {
         margin-bottom: 0; /* Prevent extra space at bottom on mobile */
         /* min-height: 360px; */
         /* body padding 10px + Title 60px + Subtitle 30px+ Subtitle bottom 10px + container bottom 10px = 120px */
+        min-height: calc(100vh - 120px);
         min-height: calc(100dvh - 120px);
     }
 
@@ -1325,6 +1405,7 @@ input[type="text"]:focus {
         border-bottom-width: 0;
         flex-grow: 0;
         pointer-events: none;
+        visibility: hidden; /* 折叠后不可见也不可被 Tab 聚焦 */
     }
 
     /* 调整 textarea 在移动端的样式 */
@@ -1345,6 +1426,9 @@ input[type="text"]:focus {
         /* Override min-width to allow shrinking */
         min-width: auto;
         padding: 10px;
+        /* 移动端菜单更贴顶，纵向滚动上限相应收紧 */
+        max-height: calc(100vh - 130px);
+        max-height: calc(100dvh - 130px);
     }
 
     /* Ensure horizontal scroll for option groups on mobile */
@@ -1392,12 +1476,18 @@ input[type="text"]:focus {
     }
 
     .mode-btn-menu {
-        height: 28px;
-        font-size: 12px;
+        height: 36px; /* 触屏目标加大（原 28px 偏小、易误触） */
+        font-size: 13px;
     }
 
     .mode-btn-menu span {
-        font-size: 12px;
+        font-size: 13px;
+    }
+
+    /* 表情版本 / Dummy 网格按钮在桌面用 ID 选择器写了 height:30px，需一并覆盖到触屏高度 */
+    #optionEmojiVersion .mode-btn-menu,
+    #optionDummyEmoji .mode-btn-menu {
+        height: 36px;
     }
 
     .mode-switch {
@@ -1451,27 +1541,80 @@ input[type="text"]:focus {
 
 .progress-bar-fill {
     height: 100%;
-    background-color: var(--button-hover);
-    width: 0;
-    transition: width 0.3s ease;
-    border-radius: 5px;
+    background-color: var(--progress-bar-fill);
+    width: 0%;
+    /* 移除width的过渡效果，确保进度条能立即到达正确位置 */
+    transition: background-color 0.3s ease;
+    border-radius: 10px;
+}
+
+.progress-bar-fill.completed {
+    background-color: var(--button-success);
 }
 
 .progress-text {
+    margin-top: 5px;
     font-size: 14px;
     color: var(--text-color);
-    margin-bottom: 5px;
+    transition: color 0.3s ease;
 }
 
-.subtask-text {
-    font-size: 12px;
-    color: var(--text-color);
-    opacity: 0.8;
-    max-width: 90%;
-    white-space: nowrap;
+.progress-text.completed {
+    color: var(--button-success);
+    font-weight: bold;
+}
+
+.progress-controls {
+    display: flex;
+    width: 100%;
+    margin-top: 12px;
+    border: 1px solid var(--input-border);
+    border-radius: 6px;
     overflow: hidden;
-    text-overflow: ellipsis;
-    min-height: 16px;
+    box-sizing: border-box;
+}
+
+.progress-ctrl-btn {
+    flex: 1;
+    height: 34px;
+    border: none;
+    border-radius: 0;
+    background: var(--button-bg);
+    color: #000000;
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    transition: background-color 0.2s ease;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    outline: none !important;
+}
+
+.progress-ctrl-btn:not(:last-child) {
+    border-right: 1px solid var(--input-border);
+}
+
+.progress-ctrl-btn:hover {
+    background: var(--button-hover-bg);
+    color: var(--button-hover-color);
+}
+
+/* 当前状态：直接用与鼠标悬停一致的高亮来指示（默认高亮“继续/播放”） */
+.progress-ctrl-btn.active,
+.progress-ctrl-btn.active:hover {
+    background: var(--button-hover-bg);
+    color: var(--button-hover-color);
+}
+
+/* 按下反馈优先级最高，高亮中的按钮按下也要有变化 */
+.progress-ctrl-btn:active,
+.progress-ctrl-btn.active:active {
+    background: var(--button-active-hover-bg);
+    color: var(--button-active-hover-color);
 }
 
 /* When displaying on mobile, make sure progress bar fits */
@@ -1485,3 +1628,81 @@ input[type="text"]:focus {
 
 
 
+
+/* === Output Base 2048 ↔ Emoji Version v4.0 互斥：不可用的那个选项文字用“反色”提示 ===
+   （选项仍可点击，点击后由 JS 自动改选另一侧）
+   颜色取 --bg-color：亮色主题 = #face64（与标题同色），暗色主题 = #000000（保持原样）。
+   用 ID + class 组合提高优先级，避免被各行的 #optionXxx .mode-btn-menu 规则覆盖。 */
+#optionBase .mode-btn-menu.option-unavailable,
+#optionBase .mode-btn-menu.option-unavailable span,
+#optionEmojiVersion .mode-btn-menu.option-unavailable,
+#optionEmojiVersion .mode-btn-menu.option-unavailable span {
+    color: var(--bg-color);
+}
+
+/* === 更小屏幕（<=480px）精修：标题、间距收紧，按钮仍保持可点 === */
+@media (max-width: 480px) {
+    body {
+        padding: 8px;
+    }
+
+    .title {
+        font-size: 34px;
+    }
+
+    .container {
+        padding: 8px;
+    }
+
+    .mode-switch {
+        gap: 8px;
+    }
+
+    .mode-btn {
+        height: 38px;
+    }
+
+    .dropdown-menu {
+        max-height: calc(100vh - 120px);
+        max-height: calc(100dvh - 120px);
+    }
+}
+
+/* === 横屏且高度较小（手机横放）：压缩头部，避免内容被挤得几乎看不到 === */
+@media (max-height: 500px) and (orientation: landscape) {
+    body {
+        padding: 8px;
+    }
+
+    .title-container {
+        height: 44px;
+    }
+
+    .title {
+        font-size: 32px;
+    }
+
+    .subtitle-container {
+        height: 26px;
+        margin: 0 0 6px 0;
+    }
+
+    .container {
+        padding: 12px;
+        min-height: 0;
+    }
+
+    .footer {
+        margin-top: 6px;
+    }
+}
+
+/* === 减少动态效果：尊重系统“减弱动态”偏好 === */
+@media (prefers-reduced-motion: reduce) {
+    * {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}
