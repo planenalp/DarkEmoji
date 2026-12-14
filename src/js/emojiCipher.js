@@ -70,25 +70,34 @@ const optionBaseValueMap = {
 
   
 
-// ======== 加密信封 v2 ========
+// ======== 加密信封 v3 ========
 // 密文 = [公开头 24 个字形][正文 BaseN 字形（密钥派生字母表）]
-// 公开头固定 29 字节，用「Emoji v4.0 词表前 1024 个」这套固定字母表按 Base1024 编码：
-//   [0..1] 0xDE 0x02 魔数/版本   [2] flags（bit0 = 使用了密码）
+// 公开头固定 30 字节（240 bit，正好 24 个 Base1024 字形），用「Emoji v4.0 词表前 1024 个」编码：
+//   [0..1] 0xDE 0x03 魔数/版本   [2] flags（bit0 = 使用了密码，其余位必须为 0）
 //   [3..18] 16 字节随机盐        [19] 算法档 [20] 迭代档 [21] 基数档 [22] 词表版本档
-//   [23..28] 正文字节数（IV+密文，uint48 LE）
-// 头部本身不保密，但会被并入 PBKDF2 盐：篡改任一字段 → 派生密钥不同 → AEAD 校验失败。
+//   [23] KDF 档（0=PBKDF2，1=Argon2id 64MiB/t3/p1）
+//   [24..29] 正文字节数（IV+密文，uint48 LE）
+// 头部本身不保密，但会被并入 KDF 盐：篡改任一字段 → 派生密钥不同 → AEAD 校验失败。
+// 不做旧格式兼容（用户明确要求）：版本不是 0x03、flags 高位非 0、KDF 档未知，一律拒绝。
 const ENVELOPE_MAGIC_HI = 0xDE;
-const ENVELOPE_VERSION = 0x02;
-const ENVELOPE_HEADER_BYTES = 29;
+const ENVELOPE_VERSION = 0x03;
+const ENVELOPE_HEADER_BYTES = 30;
 const ENVELOPE_HEADER_BASE = 1024;
 const ENVELOPE_HEADER_BITS_PER_CHAR = 10;
 const ENVELOPE_HEADER_CHARS = Math.ceil((ENVELOPE_HEADER_BYTES * 8) / ENVELOPE_HEADER_BITS_PER_CHAR); // 24
 const ENVELOPE_HEADER_ALPHABET_VERSION = 'Emoji-v4.0';
-const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v2|no-password';
+const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v3|no-password';
 
 const ENVELOPE_ALGORITHM_KEYS = Object.keys(optionAlgorithmSelectionMap);
 const ENVELOPE_ITERATION_KEYS = Object.keys(optionIterationsCountMap);
 const ENVELOPE_BASE_KEYS = Object.keys(optionBaseValueMap);
+// KDF 档位：索引写进公开头；Argon2id 参数固定（64 MiB / t=3 / p=1），后续要扩展就追加档位
+const KDF_PRESETS = {
+  'PBKDF2': { index: 0 },
+  'Argon2id': { index: 1, memKiB: 65536, timeCost: 3, parallelism: 1 }
+};
+const ENVELOPE_KDF_KEYS = ['PBKDF2', 'Argon2id'];
+
 const ENVELOPE_VERSION_KEYS = [
   'Emoji-v4.0', 'Emoji-v5.0', 'Emoji-v11.0', 'Emoji-v12.0', 'Emoji-v12.1',
   'Emoji-v13.0', 'Emoji-v13.1', 'Emoji-v14.0', 'Emoji-v15.0', 'Emoji-v15.1',
@@ -232,7 +241,7 @@ function initializePersistentWorker() {
 
 async function doInitializePersistentWorker() {
   try {
-    persistentWorker = await createWorkerCompat('./src/js/emojiWorker.js', 'emojiWorker', ['chacha20poly1305Lib']);
+    persistentWorker = await createWorkerCompat('./src/js/emojiWorker.js', 'emojiWorker', ['chacha20poly1305Lib', 'argon2Lib']);
     
     // Set up message handling
     persistentWorker.onmessage = function(e) {
@@ -424,7 +433,7 @@ function envelopeFieldStreamByte(salt, i) {
   return h & 0xFF;
 }
 
-const ENVELOPE_FIELD_BYTES = 13; // magic2 + flags + algo/iter/base/ver + len6
+const ENVELOPE_FIELD_BYTES = 14; // magic2 + flags + algo/iter/base/ver + kdf + len6
 
 function buildEnvelopeHeaderBytes(header) {
   if (!(header.salt instanceof Uint8Array) || header.salt.length !== 16) {
@@ -436,14 +445,15 @@ function buildEnvelopeHeaderBytes(header) {
   const fields = new Uint8Array(ENVELOPE_FIELD_BYTES);
   fields[0] = ENVELOPE_MAGIC_HI;
   fields[1] = ENVELOPE_VERSION;
-  fields[2] = header.hasPassword ? 1 : 0;   // 高 4 位（旧版 dummy 档）已废弃，固定 0
+  fields[2] = header.hasPassword ? 1 : 0;   // 只有 bit0，其余位必须为 0
   fields[3] = header.algorithmIndex;
   fields[4] = header.iterationIndex;
   fields[5] = header.baseIndex;
   fields[6] = header.versionIndex;
+  fields[7] = header.kdfIndex;
   let len = header.bodyLength;
   for (let i = 0; i < 6; i++) {
-    fields[7 + i] = len % 256;
+    fields[8 + i] = len % 256;
     len = Math.floor(len / 256);
   }
 
@@ -511,19 +521,21 @@ function decodeEnvelopeHeader(cipherText, alphabet) {
   }
   if (fields[0] !== ENVELOPE_MAGIC_HI || fields[1] !== ENVELOPE_VERSION) return null;
 
+  if ((fields[2] & 0xFE) !== 0) return null;   // flags 只允许 bit0
   const hasPassword = (fields[2] & 1) === 1;
-  // fields[2] 高 4 位是旧版的 dummy 档位，现已废弃：读到就忽略（旧密文照样能解）
   const algorithmIndex = fields[3];
   const iterationIndex = fields[4];
   const baseIndex = fields[5];
   const versionIndex = fields[6];
+  const kdfIndex = fields[7];
   if (algorithmIndex >= ENVELOPE_ALGORITHM_KEYS.length) return null;
   if (iterationIndex >= ENVELOPE_ITERATION_KEYS.length) return null;
   if (baseIndex >= ENVELOPE_BASE_KEYS.length) return null;
   if (versionIndex >= ENVELOPE_VERSION_KEYS.length) return null;
+  if (kdfIndex >= ENVELOPE_KDF_KEYS.length) return null;
 
   let bodyLength = 0;
-  for (let i = 5; i >= 0; i--) bodyLength = bodyLength * 256 + fields[7 + i];
+  for (let i = 5; i >= 0; i--) bodyLength = bodyLength * 256 + fields[8 + i];
 
   const algorithmKey = ENVELOPE_ALGORITHM_KEYS[algorithmIndex];
   const iterationKey = ENVELOPE_ITERATION_KEYS[iterationIndex];
@@ -533,7 +545,8 @@ function decodeEnvelopeHeader(cipherText, alphabet) {
   return {
     hasPassword,
     salt,
-    algorithmIndex, iterationIndex, baseIndex, versionIndex,
+    algorithmIndex, iterationIndex, baseIndex, versionIndex, kdfIndex,
+    kdfKey: ENVELOPE_KDF_KEYS[kdfIndex],
     algorithmKey, iterationKey, baseKey, versionKey,
     algorithm: optionAlgorithmSelectionMap[algorithmKey],
     iterations: optionIterationsCountMap[iterationKey],
@@ -653,11 +666,41 @@ async function loadEmojiLibrary(versionKey) {
 
 
 /**
+ * 按 KDF 档位派生主密钥材料。
+ * - PBKDF2：iterations 来自 UI/头部
+ * - Argon2id：固定 64 MiB / t=3 / p=1（档位参数写在 KDF_PRESETS 里）
+ * @param {string} password
+ * @param {Uint8Array} kdfSalt 21 字节：16 盐 + 4 档位 + KDF 档
+ * @param {object} params 含 kdfIndex；PBKDF2 时还需 iterations
+ * @param {function} onProgress
+ * @returns {Promise<ArrayBuffer>} 32 字节密钥材料
+ */
+async function deriveKeyMaterial(password, kdfSalt, params, onProgress) {
+  const kdfKey = ENVELOPE_KDF_KEYS[params.kdfIndex] || 'PBKDF2';
+  if (kdfKey === 'Argon2id') {
+    const preset = KDF_PRESETS.Argon2id;
+    return callWorker('argon2id', {
+      password,
+      saltBytes: kdfSalt.buffer,
+      memKiB: preset.memKiB,
+      timeCost: preset.timeCost,
+      parallelism: preset.parallelism
+    }, onProgress);
+  }
+  return callWorker('pbkdf2', {
+    password,
+    saltBytes: kdfSalt.buffer,
+    iterations: params.iterations
+  }, onProgress);
+}
+
+/**
  * Sets up the initial parameters required for encryption based on user selections.
  * @param {object} options - User selected options.
  * @param {string} options.selectedAlgorithm - e.g., 'AES-256-GCM'
  * @param {string} options.selectedIterations - e.g., 'Iterations-100k'
  * @param {string} options.selectedBase - e.g., 'Base64'
+ * @param {string} options.selectedKdf - 'PBKDF2' | 'Argon2id'（默认 PBKDF2）
  * @param {string} options.selectedEmojiVersion - e.g., 'Emoji-v13.1'
  * @returns {Promise<object>} A promise that resolves with an object containing the parameters.
  */
@@ -666,7 +709,8 @@ async function setupEncryption(options) {
     selectedAlgorithm,
     selectedIterations,
     selectedBase,
-    selectedEmojiVersion 
+    selectedEmojiVersion,
+    selectedKdf = 'PBKDF2'
   } = options;
 
   // 1. 选项 → 参数
@@ -723,7 +767,8 @@ async function setupEncryption(options) {
     algorithmIndex: ENVELOPE_ALGORITHM_KEYS.indexOf(algorithm),
     iterationIndex: ENVELOPE_ITERATION_KEYS.indexOf(selectedIterations),
     baseIndex: ENVELOPE_BASE_KEYS.indexOf(effectiveBaseKey),
-    versionIndex
+    versionIndex,
+    kdfIndex: ENVELOPE_KDF_KEYS.indexOf(selectedKdf)
   };
 }
 
@@ -750,7 +795,7 @@ async function callWorker(taskName, taskData, onProgress = () => {}, extraProgre
     throw new Error('Web Workers are not supported in this browser.');
   }
 
-  const worker = await createWorkerCompat('./src/js/emojiWorker.js', 'emojiWorker', ['chacha20poly1305Lib']);
+  const worker = await createWorkerCompat('./src/js/emojiWorker.js', 'emojiWorker', ['chacha20poly1305Lib', 'argon2Lib']);
 
   return new Promise((resolve, reject) => {
 
@@ -884,12 +929,13 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         // 每条密文唯一的随机盐（128 bit，CSPRNG）
         const salt = secureRandomBytes(16);
         // 头部里的档位并入 KDF 盐：任何头部字段被篡改 → 派生密钥不同 → AEAD 校验失败
-        const kdfSalt = new Uint8Array(20);
+        const kdfSalt = new Uint8Array(21);
         kdfSalt.set(salt, 0);
         kdfSalt[16] = params.algorithmIndex;
         kdfSalt[17] = params.iterationIndex;
         kdfSalt[18] = params.baseIndex;
         kdfSalt[19] = params.versionIndex;
+        kdfSalt[20] = params.kdfIndex;
         updateProgress('setup', 100);
 
         if (!persistentWorker) {
@@ -897,11 +943,12 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         }
 
         // 未填密码时不保密：用一个公开常量当口令（About 页已写明“不设密码≠保密”）
-        const keyMaterial = await callWorker('pbkdf2', {
-            password: hasPassword ? password : NO_PASSWORD_SECRET,
-            saltBytes: kdfSalt.buffer,
-            iterations: params.iterations
-        }, updateProgress);
+        const keyMaterial = await deriveKeyMaterial(
+            hasPassword ? password : NO_PASSWORD_SECRET,
+            kdfSalt,
+            params,
+            updateProgress
+        );
 
         const allIndices = params.emojiLibrary.map((_, index) => index);
         const derivedKeysAndSeeds = await callWorker('deriveKeysAndSeeds', {
@@ -938,6 +985,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
             iterationIndex: params.iterationIndex,
             baseIndex: params.baseIndex,
             versionIndex: params.versionIndex,
+            kdfIndex: params.kdfIndex,
             bodyLength: body.length
         });
         const headerAlphabet = await getEnvelopeHeaderAlphabet();
@@ -1030,19 +1078,21 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
             throw new Error(`Failed to load emoji library for ${header.versionKey}`);
         }
 
-        // 4. 派生密钥（盐 = 16 字节随机盐 + 4 个头部档位）
-        const kdfSalt = new Uint8Array(20);
+        // 4. 派生密钥（盐 = 16 字节随机盐 + 5 个头部档位，含 KDF 档）
+        const kdfSalt = new Uint8Array(21);
         kdfSalt.set(header.salt, 0);
         kdfSalt[16] = header.algorithmIndex;
         kdfSalt[17] = header.iterationIndex;
         kdfSalt[18] = header.baseIndex;
         kdfSalt[19] = header.versionIndex;
+        kdfSalt[20] = header.kdfIndex;
 
-        const keyMaterial = await callWorker('pbkdf2', {
-            password: header.hasPassword ? password : NO_PASSWORD_SECRET,
-            saltBytes: kdfSalt.buffer,
-            iterations: header.iterations
-        }, (task, progress) => report('pbkdf2', progress));
+        const keyMaterial = await deriveKeyMaterial(
+            header.hasPassword ? password : NO_PASSWORD_SECRET,
+            kdfSalt,
+            header,
+            (task, progress) => report('pbkdf2', progress)
+        );
 
         const allIndices = emojiLibrary.map((_, index) => index);
         const derivedKeysAndSeeds = await callWorker('deriveKeysAndSeeds', {

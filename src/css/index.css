@@ -1724,3 +1724,12 @@ input[type="text"]:focus {
 #cipherMenu > :last-child {
     margin-bottom: 0;
 }
+
+/* === Argon2id 选中时：迭代次数行不可用（Argon2 参数固定为 64 MiB / t=3 / p=1） ===
+   仍可点击（点了会自动切回 PBKDF2 的档位），视觉上灰掉以示“当前不参与派生”。 */
+#optionIterations.option-disabled {
+    opacity: 0.35;
+}
+#optionIterations.option-disabled .mode-btn-menu {
+    cursor: not-allowed;
+}

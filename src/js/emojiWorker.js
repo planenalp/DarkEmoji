@@ -1,6 +1,19 @@
 // Worker script for handling intensive cryptographic operations
 // This includes BaseN encoding, PBKDF2 key derivation, and other CPU-intensive tasks
 
+// Argon2id 实现（argon2-browser 打包版，WASM 已内联为 base64，因此 blob worker 也能用）。
+// - http/https：importScripts 加载 src/js/argon2-bundled.min.js
+// - file://：createWorkerCompat 把同一份源码作为前缀注入，此时全局已存在
+if (typeof self.argon2 === 'undefined') {
+  try {
+    if (typeof importScripts === 'function') {
+      importScripts('./argon2-bundled.min.js');
+    }
+  } catch (error) {
+    // 静默降级：只有真正选择 Argon2id 时才会报出明确错误
+  }
+}
+
 // 用于存储预加载的表情符号库的全局变量
 let cachedEmojiLibraries = {};
 let currentEmojiLibrary = null;
@@ -1451,6 +1464,34 @@ self.onmessage = async function(e) {
         self.postMessage({ success: false, type: 'result', task: 'decryptStreamFinal', error: e.message });
       }
       return;
+    }
+
+    // Argon2id 密钥派生（参数来自公开头：64 MiB / t=3 / p=1）
+    else if (data.task === 'argon2id') {
+      const { password, saltBytes, memKiB, timeCost, parallelism } = data;
+      self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 0, subtask: 'argon2id' });
+      if (typeof self.argon2 === 'undefined' || !self.argon2 || typeof self.argon2.hash !== 'function') {
+        throw new Error('Argon2id 未加载（argon2-bundled.min.js 缺失）');
+      }
+      const enc = new TextEncoder().encode(password || '');
+      const salt = new Uint8Array(saltBytes);
+      const res = await self.argon2.hash({
+        pass: enc,
+        salt,
+        time: timeCost,
+        mem: memKiB,
+        parallelism,
+        hashLen: 32,
+        type: self.argon2.Argon2id
+      });
+      const hash = new Uint8Array(res.hash);
+      self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 100, subtask: 'argon2id' });
+      self.postMessage({
+        success: true,
+        type: 'result',
+        task: 'argon2id',
+        result: hash.buffer
+      }, [hash.buffer]);
     }
 
     // Handle key derivation and seeds task

@@ -34,6 +34,7 @@ const container = document.querySelector('.container'); // Get container element
 
 // New Option Groups
 const optionAlgorithmContainer = document.getElementById('optionAlgorithm');
+const optionKdfContainer = document.getElementById('optionKdf');
 const optionIterationsContainer = document.getElementById('optionIterations');
 const optionBaseContainer = document.getElementById('optionBase');
 const optionEmojiContainer = document.getElementById('optionEmojiVersion');
@@ -66,6 +67,7 @@ let isCopying = false; // Flag to prevent expansion during copy
 // Cipher state
 let currentEncrypt = 'AES-256-GCM';
 let currentIterations = 'Iterations-100k'; // ADDED Iterations state
+let currentKdf = 'PBKDF2'; // KDF：PBKDF2（默认）| Argon2id
 let currentEncode = 'Base64';
 let currentEmoji = 'Emoji-v13.1'; // CHANGED DEFAULT
 
@@ -306,7 +308,10 @@ function updateSubtitle() {
     } else if (shortEncrypt.startsWith('ChaCha')) {
         shortEncrypt = 'ChaCha';
     }
-    cipherSubtitle.textContent = `| ${shortEncrypt} | ${String(currentIterations || '').replace('Iterations-', '')} | ${String(currentEncode || '').replace('Base', '')} | ${String(currentEmoji || '').replace('Emoji-', '')} |`;
+    const kdfLabel = currentKdf === 'Argon2id'
+        ? 'Argon2id'
+        : `PBKDF2 ${String(currentIterations || '').replace('Iterations-', '')}`;
+    cipherSubtitle.textContent = `| ${shortEncrypt} | ${kdfLabel} | ${String(currentEncode || '').replace('Base', '')} | ${String(currentEmoji || '').replace('Emoji-', '')} |`;
 
 }
 
@@ -340,6 +345,7 @@ defaultBtn.addEventListener("click", () => {
     currentIterations = "Iterations-100k"; // ADDED
     currentEncode = "Base64";
     currentEmoji = "Emoji-v13.1"; // CHANGED DEFAULT
+    currentKdf = 'PBKDF2';
     switchCipherMode("default");
     onEncryptionOptionsChanged();
 });
@@ -350,6 +356,7 @@ customBtn.addEventListener("click", () => {
     currentIterations = 'Iterations-1M'; // Custom default Iterations
     currentEncode = 'Base2048';
     currentEmoji = 'Emoji-v15.1'; // Keep this custom default or change if needed
+    currentKdf = 'Argon2id';
     
     // Now switch the mode; it will use the values set above
     switchCipherMode("custom");
@@ -373,18 +380,21 @@ function switchCipherMode(mode) {
         currentIterations = 'Iterations-100k'; // ADDED
         currentEncode = 'Base64';
         currentEmoji = 'Emoji-v13.1'; // CHANGED DEFAULT
+        currentKdf = 'PBKDF2';
             
         // Select the default options visually in the custom sections
         setActiveOption(optionAlgorithmContainer, 'AES-256-GCM');
         setActiveOption(optionIterationsContainer, 'Iterations-100k'); // ADDED
         setActiveOption(optionBaseContainer, 'Base64');
         setActiveOption(optionEmojiContainer, 'Emoji-v13.1'); // CHANGED DEFAULT
+        setActiveOption(optionKdfContainer, 'PBKDF2');
     } else {
         // When switching to custom, ensure the current selections are visually active
         setActiveOption(optionAlgorithmContainer, currentEncrypt);
         setActiveOption(optionIterationsContainer, currentIterations); // ADDED
         setActiveOption(optionBaseContainer, currentEncode);
         setActiveOption(optionEmojiContainer, currentEmoji); // ADDED
+        setActiveOption(optionKdfContainer, currentKdf);
     }
         
     syncOptionExclusionState();
@@ -412,6 +422,10 @@ const EMOJI_V4 = 'Emoji-v4.0';
 const EMOJI_V5 = 'Emoji-v5.0';
 
 function syncOptionExclusionState() {
+    // Argon2id 的参数是固定的（64 MiB / t=3 / p=1），迭代次数只对 PBKDF2 有意义
+    if (optionIterationsContainer) {
+        optionIterationsContainer.classList.toggle('option-disabled', currentKdf === 'Argon2id');
+    }
     if (optionBaseContainer) {
         const b2048 = optionBaseContainer.querySelector(`[data-value="${BASE_2048}"]`);
         if (b2048) b2048.classList.toggle('option-unavailable', currentEmoji === EMOJI_V4);
@@ -444,7 +458,8 @@ function setupOptionGroup(container, callback) {
         if (currentEncrypt === 'AES-256-GCM' && 
             currentIterations === 'Iterations-100k' && // ADDED check
             currentEncode === 'Base64' && 
-            currentEmoji === 'Emoji-v13.1') {
+            currentEmoji === 'Emoji-v13.1' &&
+            currentKdf === 'PBKDF2') {
             // If the current combination *is* the default, switch to Default mode.
             // switchCipherMode will update buttons and subtitle.
             switchCipherMode('default');
@@ -466,6 +481,12 @@ function setupOptionGroup(container, callback) {
 }
 
 // Event listeners for new option groups
+setupOptionGroup(optionKdfContainer, (value) => {
+    currentKdf = value;
+    syncOptionExclusionState();
+    updateSubtitle();
+});
+
 setupOptionGroup(optionAlgorithmContainer, (value) => {
     currentEncrypt = value;
     updateSubtitle();
@@ -815,6 +836,7 @@ async function runLiveEmojiPreview(token) {
         selectedAlgorithm: getSelectedOptionValue('algorithm'),
         selectedIterations: getSelectedOptionValue('iterations'),
         selectedBase: getSelectedOptionValue('base'),
+        selectedKdf: getSelectedOptionValue('kdf'),
         selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
     };
 
@@ -2544,6 +2566,8 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     selectedAlgorithm: getSelectedOptionValue('algorithm'),
                     selectedIterations: getSelectedOptionValue('iterations'),
                     selectedBase: getSelectedOptionValue('base'),
+                    selectedKdf: getSelectedOptionValue('kdf'),
+        selectedKdf: getSelectedOptionValue('kdf'),
                     selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
                 };
                 // console.log("Using encryption options:", encryptionOptions);
@@ -2729,6 +2753,8 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     selectedAlgorithm: getSelectedOptionValue('algorithm'),
                     selectedIterations: getSelectedOptionValue('iterations'),
                     selectedBase: getSelectedOptionValue('base'),
+                    selectedKdf: getSelectedOptionValue('kdf'),
+        selectedKdf: getSelectedOptionValue('kdf'),
                     selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
                 };
             
@@ -3219,8 +3245,8 @@ passwordButtons.generate.addEventListener('click', () => {
         generatedPassword = "It's a secret of my heart.";
         __passwordGeneratedOnce[modeKey] = true;
     } else {
-        // 生成16位强随机密码，包含大小写字母、数字和特殊字符
-        const length = 16;
+        // 生成 20 位强随机密码（大小写字母 + 数字 + 24 个符号，含 24 个符号以维持高熵）
+        const length = 20;
         const charset = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+[]{}|;:,.<>?';
         generatedPassword = '';
         const randomValues = new Uint32Array(length);
@@ -3230,8 +3256,9 @@ passwordButtons.generate.addEventListener('click', () => {
         }
     }
     applyPasswordValue(generatedPassword);
-    // 强制设置为密码类型（隐藏）
-    password.type = 'password'; 
+    // 不自动复制：剪贴板可能被输入法/剪贴板管理器读取。
+    // 改为直接把密码明文显示出来，让用户手抄或用自己信任的方式保存。
+    password.type = 'text';
     
     if (isEncryptMode) {
         encryptState.password = password.value;
@@ -3244,6 +3271,8 @@ passwordButtons.generate.addEventListener('click', () => {
     updatePasswordButtonState(); 
     // 更新可见性按钮状态
     updatePasswordVisibilityState(); 
+    // 明确告知：明文显示、不自动复制
+    try { showToast(getTranslation('toastPasswordShown'), 'info'); } catch (e) { /* 忽略 */ }
     
     // 0.5秒后恢复到Generate状态
     setTimeout(() => {
@@ -3852,6 +3881,8 @@ function getSelectedOptionValue(optionType) {
     switch (optionType) {
         case 'algorithm':
             return currentEncrypt || 'AES-256-GCM';
+        case 'kdf':
+            return currentKdf || 'PBKDF2';
         case 'iterations':
             return currentIterations || 'Iterations-100k';
         case 'base':
@@ -4232,7 +4263,8 @@ function setDecryptionOptions(options) {
     selectedAlgorithm,
     selectedIterations,
     selectedBase,
-    selectedEmojiVersion
+    selectedEmojiVersion,
+    selectedKdf = 'PBKDF2'
   } = options;
   
   // 更新当前选项值
@@ -4240,18 +4272,21 @@ function setDecryptionOptions(options) {
   currentIterations = selectedIterations;
   currentEncode = selectedBase;
   currentEmoji = selectedEmojiVersion;
+  currentKdf = selectedKdf;
   
   // 更新UI选项
   setActiveOption(optionAlgorithmContainer, selectedAlgorithm);
   setActiveOption(optionIterationsContainer, selectedIterations);
   setActiveOption(optionBaseContainer, selectedBase);
   setActiveOption(optionEmojiContainer, selectedEmojiVersion);
+  setActiveOption(optionKdfContainer, selectedKdf);
   
   // 检查是否切换到Custom模式
   if (selectedAlgorithm === 'AES-256-GCM' && 
       selectedIterations === 'Iterations-100k' && 
       selectedBase === 'Base64' && 
-      selectedEmojiVersion === 'Emoji-v13.1') {
+      selectedEmojiVersion === 'Emoji-v13.1' &&
+      selectedKdf === 'PBKDF2') {
     switchCipherMode('default');
   } else {
     switchCipherMode('custom');
