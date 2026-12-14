@@ -1,0 +1,21 @@
+# === 不随仓库分发的本地目录 ===
+# 工作区记忆与历史记录（仅本机）
+.workbuddy/
+.specstory/
+.cursorindexingignore
+
+# Emoji 词表生成工具（本地工具链，不需要上线）
+emoji-generate-tool/
+
+# 旧版本代码备份（dead code 清理前快照）
+.bak-deadcode/
+
+# 测试样本数据（体积大，页面不引用）
+test/
+
+# === 系统/编辑器杂项 ===
+Thumbs.db
+.DS_Store
+desktop.ini
+*.tmp
+*.log
