@@ -67,6 +67,20 @@ const passwordButtons = {
 let isEncryptMode = true;
 let isCopying = false; // Flag to prevent expansion during copy
 
+// 每个基数下体积最小的 Emoji 版本（按当前 13 个版本词表实测：最便宜 baseN 个字形的平均字节最小者）。
+// - Base64~512：所有版本的最便宜字形相同，并列最优 → null 表示“不切换，保留当前版本”
+// - Base1024：v12.0 起并列最优（59×3B + 965×4B）；更早的 v4.0/v5.0/v11.0 会混入 5~7 字节字形
+// - Base2048：v18.0 唯一最优（平均 5.48B；v4.0 高达 8.09B）
+// 增删 Emoji 版本时按实测更新此表。
+const OPTIMAL_EMOJI_FOR_BASE = {
+    Base64: null,
+    Base128: null,
+    Base256: null,
+    Base512: null,
+    Base1024: ['Emoji-v12.0', 'Emoji-v12.1', 'Emoji-v13.0', 'Emoji-v13.1', 'Emoji-v14.0', 'Emoji-v15.0', 'Emoji-v15.1', 'Emoji-v16.0', 'Emoji-v17.0', 'Emoji-v18.0'],
+    Base2048: ['Emoji-v18.0']
+};
+
 // ======== 预设：顶部三按钮 Standard / Max / Custom ========
 const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base1024', emoji: 'Emoji-v4.0' };
 const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-1024', encode: 'Base1024', emoji: 'Emoji-v4.0' };
@@ -508,7 +522,15 @@ setupOptionGroup(optionIterationsContainer, (value) => {
 });
 
 setupOptionGroup(optionBaseContainer, (value) => {
+    if (value === currentEncode) return; // 点当前已选的基数不触发任何切换
     currentEncode = value;
+    // 选 base 时自动切到该基数下体积最小的 Emoji 版本：
+    // 若当前版本已在并列最优集合内则保留（不无谓改外观），否则切到集合中最新版本。
+    const optimalVersions = OPTIMAL_EMOJI_FOR_BASE[value];
+    if (Array.isArray(optimalVersions) && optimalVersions.indexOf(currentEmoji) === -1) {
+        currentEmoji = optimalVersions[optimalVersions.length - 1];
+        setActiveOption(optionEmojiContainer, currentEmoji);
+    }
     updateSubtitle();
 });
 
