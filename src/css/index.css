@@ -1326,7 +1326,7 @@ input[type="text"]:focus {
 .main-btn:focus-visible,
 .language-option:focus-visible,
 #downloadFileArea:focus-visible,
-.file-drop-area:focus-visible {
+.file-drop-area:has(.file-input:focus-visible) {
     box-shadow: inset 0 0 0 2px var(--button-hover);
 }
 
@@ -1596,6 +1596,16 @@ input[type="text"]:focus {
 
 .progress-ctrl-btn:not(:last-child) {
     border-right: 1px solid var(--input-border);
+}
+
+/* 纯黑矢量图标：与文字同色（默认 #000），高亮/按下时跟随按钮文字色 */
+.progress-ctrl-btn svg {
+    width: 16px;
+    height: 16px;
+    display: block;
+    fill: currentColor;
+    stroke: none;
+    pointer-events: none;
 }
 
 .progress-ctrl-btn:hover {

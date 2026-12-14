@@ -10,6 +10,34 @@ const inputText = document.getElementById('inputText');
 const outputText = document.getElementById('outputText');
 const actionBtn = document.getElementById('actionBtn');
 const fileDropArea = document.getElementById('fileDropArea');
+let fileInput = document.getElementById('fileInput');
+
+// iOS Safari 的一个老毛病：用 Blob + <a download> 触发过保存（系统弹出“存储到文件”面板）之后，
+// 页面里的 <input type="file"> 有时会彻底失去反应，点它不再弹选择器，直到刷新。
+// 处理方式很保守：下载结束后把 input 整个换成一份全新的克隆节点（事件监听挂在容器上用委托，
+// 所以换节点不需要重新绑定），并在页面重新可见时再检查一次。
+function refreshFileInput() {
+    try {
+        const host = document.getElementById('fileDropArea');
+        const current = document.getElementById('fileInput');
+        if (!host || !current || !current.parentNode) return;
+        const fresh = current.cloneNode(false);
+        fresh.value = '';
+        current.parentNode.replaceChild(fresh, current);
+        fileInput = fresh;
+    } catch (e) {
+        console.warn('refreshFileInput failed:', e);
+    }
+}
+
+// 下载会打断 iOS 的页面手势状态：等系统面板关闭、页面重新可见时再换节点最稳
+function scheduleFileInputRefresh() {
+    setTimeout(refreshFileInput, 400);
+    setTimeout(refreshFileInput, 1500);
+}
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) scheduleFileInputRefresh();
+});
 const downloadFileArea = document.getElementById('downloadFileArea');
 const password = document.getElementById('password');
 const cipherSubtitle = document.getElementById('cipherSubtitle');
@@ -78,28 +106,6 @@ const encryptState = { input: '', output: '', password: '', cachedInputData: nul
 const decryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null, outputBytes: null };
 
 // 为加密和解密状态分别创建进度元素变量
-// 进度条控制按钮：三个都用内联 SVG（纯黑由父级 color 控制）。
-// 不能用 ▶ ⏸ ⏹ 这些 Unicode 字符：iOS 会把 ⏸/⏹ 当 emoji 渲染成彩色图标，
-// 只有 ▶ 恰好还是文本字形，于是出现“一黑两彩”的割裂感。
-function progressControlsHTML() {
-    const L = (k, fallback) => (window.getTranslation ? window.getTranslation(k) : fallback);
-    const resume = L('progressResume', 'Resume');
-    const pause = L('progressPause', 'Pause');
-    const stop = L('progressStop', 'Stop');
-    return `
-                <div class="progress-controls">
-                    <button class="progress-ctrl-btn active" data-action="resume" title="${resume}" aria-label="${resume}">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
-                    </button>
-                    <button class="progress-ctrl-btn" data-action="pause" title="${pause}" aria-label="${pause}">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
-                    </button>
-                    <button class="progress-ctrl-btn" data-action="stop" title="${stop}" aria-label="${stop}">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-                    </button>
-                </div>`;
-}
-
 let encryptProgressElement = null; 
 let decryptProgressElement = null;
 
@@ -319,6 +325,22 @@ function updatePasswordVisibilityState() {
         showTextSpan.style.opacity = '1';
         showTextSpan.style.pointerEvents = 'auto';
     }
+}
+
+// 进度条控制按钮图标：内联 SVG（currentColor 上色）。
+// 用 Unicode 的 ▶/⏸/⏹ 在 iOS 上会被渲染成彩色 emoji，只有播放键碰巧是黑的，必须换成矢量。
+const PROGRESS_ICONS = {
+    resume: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6l11-6.8z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.6" y="5" width="3.8" height="14" rx="1.1"></rect><rect x="13.6" y="5" width="3.8" height="14" rx="1.1"></rect></svg>',
+    stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.6"></rect></svg>'
+};
+function progressControlsHTML(lblResume, lblPause, lblStop) {
+    return `
+                <div class="progress-controls">
+                    <button class="progress-ctrl-btn active" data-action="resume" title="${lblResume}" aria-label="${lblResume}">${PROGRESS_ICONS.resume}</button>
+                    <button class="progress-ctrl-btn" data-action="pause" title="${lblPause}" aria-label="${lblPause}">${PROGRESS_ICONS.pause}</button>
+                    <button class="progress-ctrl-btn" data-action="stop" title="${lblStop}" aria-label="${lblStop}">${PROGRESS_ICONS.stop}</button>
+                </div>`;
 }
 
 // Update subtitle text
@@ -1505,34 +1527,7 @@ password.addEventListener('blur', () => {
     password.closest('.password-section').classList.remove('focused');
 });
 
-// 从“无密码”变为“有密码”时，如果当前正好用着 Default 预设，就自动切到 Custom
-// 并把迭代次数提到 1M（约 10 倍，实测小文本整条加密 ~217ms）。
-// 迭代次数是唯一真正提高抗暴力破解强度的选项；Base / Dummy / 词表版本只影响体积与观感。
-// 只在“Default → 有密码”这一次触发；之后用户改任何选项都不会被覆盖。
-let __passwordWasSet = false;
-function maybeUpgradeStrengthForPassword() {
-    if (!isEncryptMode) return; // 解密模式的选项以密文头部为准，不能乱改
-    const has = password.value.trim().length > 0;
-    const was = __passwordWasSet;
-    __passwordWasSet = has;
-    if (!has || was) return;
-    if (!isDefaultMode) return;
-
-    switchCipherMode('custom');
-    currentIterations = 'Iterations-1M';
-    setActiveOption(optionIterationsContainer, 'Iterations-1M');
-    syncOptionExclusionState();
-    updateSubtitle();
-    // 迭代次数变了 → 之前的密文/预览作废，按新参数重算
-    if (typeof onEncryptionOptionsChanged === 'function') onEncryptionOptionsChanged();
-    if (typeof showToast === 'function') {
-        showToast(window.getTranslation('toastPasswordSaferDefaults'), 'info');
-    }
-}
-
 password.addEventListener('input', () => {
-    // 首次设置密码时自动提升强度（仅在 Default 预设下）
-    maybeUpgradeStrengthForPassword();
     // 当密码框内容改变时，重置相关按钮状态并保存密码
     passwordButtons.copy.classList.remove('is-success');
     passwordButtons.paste.classList.remove('is-success');
@@ -1575,89 +1570,176 @@ function setFileDragState(active) {
     if (fileDropArea) fileDropArea.classList.toggle('highlight', active);
 }
 
-// 统一处理“拿到文件之后”的流程（拖拽 / 系统选择器共用）
-async function processIncomingFile(file) {
-    if (!file) return;
-    fileDropArea.classList.add('is-processing');
-
-    const fileExtension = file.name.split('.').pop().toLowerCase();
-    const currentState = isEncryptMode ? encryptState : decryptState;
-    currentState.cachedInputData = null;
-
-    const resetInputView = (message) => {
-        if (message) alert(message);
-        inputText.value = '';
-        inputText.readOnly = false;
-        inputText.classList.remove('filename-display');
-        currentState.cachedInputData = null;
-    };
-
-    try {
-        if (!isEncryptMode && fileExtension !== 'txt') {
-            resetInputView(window.getTranslation('alertFileTypeNotTxt'));
-            return;
-        }
-
-        const processedData = await readFileInChunks(file);
-        currentState.cachedInputData = processedData;
-        if (isEncryptMode) {
-            invalidateEncryptResult();
-            __livePreviewActive = false;
-            scheduleEncryptedSizePrediction();
-        }
-        inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
-        inputText.readOnly = true;
-        inputText.classList.add('filename-display');
-        if (isEncryptMode) scheduleEncryptedSizePrediction();
-    } catch (error) {
-        // 用户自己点了“停止”：静默收尾，不弹错误
-        if (String(error && error.message || '').includes('__STOPPED__')) {
-            resetInputView(null);
-            return;
-        }
-        console.error('Error processing file:', error);
-        resetInputView(window.getTranslation('alertReadFileError', error.message || String(error)));
-    } finally {
-        fileDropArea.classList.remove('is-processing');
-    }
-}
-
 async function handleFileDrop(e) {
     e.preventDefault();
     fileDragDepth = 0;
     setFileDragState(false);
 
     const file = e.dataTransfer.files[0];
-    if (file) await processIncomingFile(file);
+    if (file) {
+        // Add processing state for visual feedback
+        fileDropArea.classList.add('is-processing');
+        
+        const fileName = file.name;
+        const fileExtension = fileName.split('.').pop().toLowerCase();
+        const currentState = isEncryptMode ? encryptState : decryptState;
+        currentState.cachedInputData = null; // Clear cache initially
+
+        if (isEncryptMode) {
+            try {
+                // 使用分段读取处理文件
+                const processedData = await readFileInChunks(file);
+                currentState.cachedInputData = processedData;
+                // 新文件进来：上一次生成的密文已失效（否则输出框会一直显示旧密文、预测也被跳过）
+                if (isEncryptMode) {
+                    invalidateEncryptResult();
+                    __livePreviewActive = false;
+                    scheduleEncryptedSizePrediction();
+                }
+                inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
+                inputText.readOnly = true;
+                inputText.classList.add('filename-display');
+                if (isEncryptMode) scheduleEncryptedSizePrediction();
+                    } catch (error) {
+                console.error('Error processing file:', error);
+                         if (!String((error && error.message) || '').includes('__STOPPED__')) {
+                            alert(window.getTranslation('alertReadFileError', error.message || String(error)));
+                        }
+                         inputText.value = '';
+                         inputText.readOnly = false;
+                         inputText.classList.remove('filename-display');
+                         currentState.cachedInputData = null;
+                    } finally {
+                        // Remove processing state when complete
+                        fileDropArea.classList.remove('is-processing');
+            }
+        } else {
+            // Decrypt Mode: Only allow .txt files
+            if (fileExtension === 'txt') {
+                    try {
+                    const processedData = await readFileInChunks(file);
+                    currentState.cachedInputData = processedData;
+                    if (isEncryptMode) {
+                        invalidateEncryptResult();
+                        __livePreviewActive = false;
+                        scheduleEncryptedSizePrediction();
+                    }
+                    inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
+                    inputText.readOnly = true;
+                    inputText.classList.add('filename-display');
+                    } catch (error) {
+                    console.error('Error processing file:', error);
+                    if (!String((error && error.message) || '').includes('__STOPPED__')) {
+                            alert(window.getTranslation('alertReadFileError', error.message || String(error)));
+                        }
+                    inputText.value = '';
+                        inputText.readOnly = false;
+                        inputText.classList.remove('filename-display');
+                        currentState.cachedInputData = null;
+                    } finally {
+                        // Remove processing state when complete
+                        fileDropArea.classList.remove('is-processing');
+                    }
+            } else {
+                // Show error for non-.txt files in decrypt mode
+                alert(window.getTranslation('alertFileTypeNotTxt'));
+                inputText.value = '';
+                inputText.readOnly = false;
+                inputText.classList.remove('filename-display');
+                currentState.cachedInputData = null;
+                // Remove processing state immediately for invalid files
+                fileDropArea.classList.remove('is-processing');
+            }
+        }
+        // Clear file input value AFTER processing/error to allow re-selection
+        fileInput.value = '';
+    }
 }
 
-// 打开系统文件选择器。
-// iOS Safari 的已知问题：同一个 <input type="file"> 在触发过下载/分享面板之后会“失活”——
-// 再点它不再弹选择器，必须刷新页面才能恢复。每次都现场创建全新的 input 即可绕过。
-let __pickerInput = null;
-function openFilePicker() {
-    try {
-        if (__pickerInput && __pickerInput.parentNode) __pickerInput.parentNode.removeChild(__pickerInput);
-    } catch (e) { /* 忽略 */ }
+async function handleFileInputChange(e) {
+    const file = e.target.files[0];
+    if (file) {
+        // Add processing state for visual feedback
+        fileDropArea.classList.add('is-processing');
+        
+        const fileName = file.name;
+        const fileExtension = fileName.split('.').pop().toLowerCase();
+        const currentState = isEncryptMode ? encryptState : decryptState;
+        currentState.cachedInputData = null; // Clear cache initially
 
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.className = 'file-input file-input-ephemeral';
-    input.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
-    const cleanup = () => {
-        try { input.remove(); } catch (e) { /* 忽略 */ }
-        if (__pickerInput === input) __pickerInput = null;
-    };
-    input.addEventListener('change', async () => {
-        const file = input.files && input.files[0];
-        cleanup();
-        if (file) await processIncomingFile(file);
-    });
-    input.addEventListener('cancel', cleanup);
-    document.body.appendChild(input);
-    __pickerInput = input;
-    input.click();
+        if (isEncryptMode) {
+            try {
+                // 使用分段读取处理文件
+                const processedData = await readFileInChunks(file);
+                currentState.cachedInputData = processedData;
+                // 新文件进来：上一次生成的密文已失效（否则输出框会一直显示旧密文、预测也被跳过）
+                if (isEncryptMode) {
+                    invalidateEncryptResult();
+                    __livePreviewActive = false;
+                    scheduleEncryptedSizePrediction();
+                }
+                inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
+                inputText.readOnly = true;
+                inputText.classList.add('filename-display');
+                if (isEncryptMode) scheduleEncryptedSizePrediction();
+                    } catch (error) {
+                console.error('Error processing file:', error);
+                         if (!String((error && error.message) || '').includes('__STOPPED__')) {
+                            alert(window.getTranslation('alertReadFileError', error.message || String(error)));
+                        }
+                        inputText.value = '';
+                        inputText.readOnly = false;
+                        inputText.classList.remove('filename-display');
+                        currentState.cachedInputData = null;
+                    } finally {
+                        // Remove processing state when complete
+                        fileDropArea.classList.remove('is-processing');
+                    }
+            } else {
+            // Decrypt Mode: Only allow .txt files
+            if (fileExtension === 'txt') {
+                    try {
+                    const processedData = await readFileInChunks(file);
+                    currentState.cachedInputData = processedData;
+                    if (isEncryptMode) {
+                        invalidateEncryptResult();
+                        __livePreviewActive = false;
+                        scheduleEncryptedSizePrediction();
+                    }
+                    inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
+                    inputText.readOnly = true;
+                    inputText.classList.add('filename-display');
+                    } catch (error) {
+                    console.error('Error processing file:', error);
+                         if (!String((error && error.message) || '').includes('__STOPPED__')) {
+                            alert(window.getTranslation('alertReadFileError', error.message || String(error)));
+                        }
+                         inputText.value = '';
+                         inputText.readOnly = false;
+                         inputText.classList.remove('filename-display');
+                         currentState.cachedInputData = null;
+                    } finally {
+                        // Remove processing state when complete
+                        fileDropArea.classList.remove('is-processing');
+            }
+        } else {
+                // Show error for non-.txt files in decrypt mode
+                alert(window.getTranslation('alertFileTypeNotTxt'));
+                inputText.value = '';
+                        inputText.readOnly = false;
+                        inputText.classList.remove('filename-display');
+                        currentState.cachedInputData = null;
+                // Remove processing state immediately for invalid files
+                fileDropArea.classList.remove('is-processing');
+            }
+        }
+        // Clear file input value AFTER processing/error to allow re-selection
+        if (e.target) e.target.value = '';
+    }
 }
+
+// 事件委托挂在容器上：iOS 上替换 <input> 节点后无需重新绑定
+fileDropArea.addEventListener('change', handleFileInputChange);
 
 if (inputSection) {
     inputSection.addEventListener('dragenter', (e) => {
@@ -1707,9 +1789,12 @@ window.addEventListener('dragend', () => {
     setFileDragState(false);
 });
 
-// 点击“Select or Drop”即打开系统文件选择器（每次新建 input，绕开 iOS 的失活问题）
-fileDropArea.addEventListener('click', () => openFilePicker());
-// 键盘（Enter / 空格）由 document 级 role="button" 委托统一处理，避免重复打开选择器
+// 添加点击事件给文件选择区域，设置焦点到输入框
+fileDropArea.addEventListener('click', () => {
+    // 这里故意不再动 fileInput.value：
+    // iOS 在这次点击里清空 value 有概率让系统选择器直接不弹出。
+    // “选同一个文件也要能触发 change” 由处理完 change 之后的清空保证。
+});
 
 // Save file functionality
 // ---------------------------------------------------------------------------
@@ -1783,6 +1868,7 @@ function debugLogDownloadChunks(chunks) {
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 60000);
         setTimeout(() => downloadFileArea.classList.remove('is-processing'), 600);
+        scheduleFileInputRefresh();
     } catch (e) {
         console.error('分片下载失败:', e);
         alert(window.getTranslation('alertDownloadFailed'));
@@ -2039,6 +2125,8 @@ downloadFileArea.addEventListener('click', () => {
     a.click();
             
             // 延迟移除，确保下载已开始
+            // iOS：保存面板之后要把 file input 换成新节点，否则上传按钮可能点不动
+            scheduleFileInputRefresh();
             setTimeout(() => {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
@@ -2191,11 +2279,17 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
             // 创建并插入进度条元素 - 移除subtask-text元素
             progressElement = document.createElement('div');
             progressElement.className = 'progress-bar-container';
+            // 控制按钮的可访问名称 / 悬停提示随当前语言（按钮每次任务重建，创建时取一次即可）
+            const __lblResume = (window.getTranslation ? window.getTranslation('progressResume') : 'Resume');
+            const __lblPause = (window.getTranslation ? window.getTranslation('progressPause') : 'Pause');
+            const __lblStop = (window.getTranslation ? window.getTranslation('progressStop') : 'Stop');
             progressElement.innerHTML = `
                 <div class="progress-bar">
                     <div class="progress-bar-fill" style="width: 0%"></div>
                 </div>
-                <div class="progress-text">0%</div>` + progressControlsHTML();
+                <div class="progress-text">0%</div>
+                ${progressControlsHTML(__lblResume, __lblPause, __lblStop)}
+            `;
             // 当前状态只靠按钮高亮表达：默认“继续/播放”，点哪个就高亮哪个
             const setControlActive = (action) => {
                 progressElement.querySelectorAll('.progress-ctrl-btn').forEach(b => {
@@ -3243,166 +3337,160 @@ let scrollTimeoutId = null;
 let currentViewportResizeHandler = null;
 let elementWithActiveResizeListener = null;
 
-// 新增函数，用于确保光标在文本框内可见居中
+// 让光标/尾部内容保持在文本框可视区内。
+// 关键优化：
+//  1) 光标在末尾（绝大多数打字场景）直接滚到底，不做任何测量；
+//  2) 非末尾时先用“行数 × 行高”粗估，已在可视区就直接返回，避免为长文本反复做全量镜像测量；
+//  3) 一律瞬时滚动（不经 smooth）：键盘弹起期间 smooth 会反复重启动画，横屏长距离滚动尤其卡。
 function ensureCursorVisibleInTextarea(textarea) {
     if (!textarea || typeof textarea.selectionStart === 'undefined') return;
-    
-    // 没有文本或光标不在末尾时才需要调整
-    if (!textarea.value || textarea.selectionStart === 0) return;
-    
-    // 检查textarea是否使用了overflow:auto或scroll
+    if (!textarea.value) return;
+
     const style = window.getComputedStyle(textarea);
     if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') return;
-    
-    // 创建一个临时的隐藏span来测量光标前文本的高度
-    const tempSpan = document.createElement('span');
-    tempSpan.style.position = 'absolute';
-    tempSpan.style.visibility = 'hidden';
-    tempSpan.style.whiteSpace = 'pre-wrap';
-    tempSpan.style.wordWrap = 'break-word';
-    tempSpan.style.overflow = 'hidden';
-    tempSpan.style.width = `${textarea.clientWidth}px`; // 新方法：使用clientWidth获取内部宽度
-    tempSpan.style.font = style.font;
-    tempSpan.style.paddingLeft = style.paddingLeft;
-    tempSpan.style.paddingRight = style.paddingRight;
-    
-    // 获取光标位置之前的文本
-    const textBeforeCursor = textarea.value.substring(0, textarea.selectionStart);
-    tempSpan.textContent = textBeforeCursor;
-    
-    // 添加到DOM以获取尺寸
-    document.body.appendChild(tempSpan);
-    
-    // 获取光标位置的高度
-    const cursorHeight = tempSpan.offsetHeight;
-    
-    // 移除临时元素
-    document.body.removeChild(tempSpan);
-    
-    // 计算理想的滚动位置：使光标显示在textarea的中间位置
-    const textareaHeight = textarea.clientHeight;
-    const idealScrollTop = cursorHeight - (textareaHeight / 2);
-    
-    // 设置滚动位置：横屏（键盘动画幅度最大）和“减弱动态”偏好下用即时滚动，
-    // 否则用平滑滚动。横屏时用 smooth 会和键盘动画叠在一起，表现为又慢又卡。
-    const landscape = window.innerWidth > window.innerHeight;
-    const behavior = (prefersReducedMotion() || landscape) ? 'auto' : 'smooth';
-    textarea.scrollTo({ top: idealScrollTop, behavior });
+
+    const viewportHeight = textarea.clientHeight;
+    if (viewportHeight <= 0) return;
+
+    // 末尾：精确且零成本
+    if (textarea.selectionStart >= textarea.value.length - 1) {
+        const target = textarea.scrollHeight - viewportHeight;
+        if (Math.abs(textarea.scrollTop - target) > 2) textarea.scrollTop = target;
+        return;
+    }
+
+    const lineHeight = parseFloat(style.lineHeight) || 20;
+    const before = textarea.value.slice(0, textarea.selectionStart);
+    const roughTop = before.split('\n').length * lineHeight;
+    // 粗估在可视区内（留一行余量）：不再做昂贵的测量
+    if (roughTop > textarea.scrollTop + lineHeight && roughTop < textarea.scrollTop + viewportHeight - lineHeight) {
+        return;
+    }
+
+    // 精确测量：把光标之前的文本镜像成一个不可见 span
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:absolute;visibility:hidden;overflow:hidden;white-space:pre-wrap;word-wrap:break-word;';
+    probe.style.width = `${textarea.clientWidth}px`;
+    probe.style.font = style.font;
+    probe.style.paddingLeft = style.paddingLeft;
+    probe.style.paddingRight = style.paddingRight;
+    probe.textContent = before;
+    document.body.appendChild(probe);
+    const caretTop = probe.offsetHeight;
+    document.body.removeChild(probe);
+
+    const ideal = Math.max(0, caretTop - viewportHeight / 2);
+    if (Math.abs(textarea.scrollTop - ideal) > 2) {
+        textarea.scrollTop = ideal; // 瞬时，不带动画
+    }
 }
 
+// 键盘弹起/收起时的版面与滚动校正。
+// 之前的实现每次 visualViewport resize 都写 maxHeight + scrollIntoView(smooth)，
+// 键盘动画期间会连续触发几十次布局和动画重启 —— 横屏滚动慢、卡顿的主因就在这里。
+// 现在：rAF 合并 resize、只在“键盘显示状态变化”时改一次布局、稳定后再做一次瞬时对齐。
 function handleMobileInputFocus(event) {
-    if (!isMobileDevice()) {
-        return; // Non-mobile devices skip
-    }
+    if (!isMobileDevice()) return;
 
     const focusedElement = event.target;
     const visualViewport = window.visualViewport;
-
     if (!visualViewport) return;
 
-    // --- Clean up previous listener if focus shifts rapidly ---
+    // 清理上一个焦点留下的监听与样式
     if (elementWithActiveResizeListener && currentViewportResizeHandler) {
-        visualViewport.removeEventListener('resize', currentViewportResizeHandler);
-        const previousSection = elementWithActiveResizeListener.closest('.input-section') || elementWithActiveResizeListener.closest('.output-section');
-        if (previousSection) {
-            previousSection.style.maxHeight = '';
-            previousSection.style.overflowY = '';
-        }
-        currentViewportResizeHandler = null;
-        elementWithActiveResizeListener = null;
+        const prev = elementWithActiveResizeListener;
+        if (prev.__vvCleanup) prev.__vvCleanup();
     }
-    // --- End cleanup ---
 
     const sectionElement = focusedElement.closest('.input-section') || focusedElement.closest('.output-section');
-    if (!sectionElement) return; // Should not happen, but good practice
+    if (!sectionElement) return;
 
-    // 键盘弹出/旋转时，visualViewport 的 resize 会连续触发几十次。
-    // 旧实现在每一次里都做 scrollIntoView({smooth}) + 100ms 后再测量一次光标位置，
-    // 横屏时动画幅度更大，这些调用互相叠加 → 又慢又卡。
-    // 现在：廉价的高度调整用 rAF 合并；昂贵的滚动/光标定位只在“尺寸停稳 180ms”后做一次。
-    let resizeRaf = 0;
-    let settleTimer = null;
-    let lastAppliedHeight = 0;
+    let rafId = 0;
+    let settleTimer = 0;
+    let keyboardVisible = false;
 
-    const applySectionHeight = () => {
-        resizeRaf = 0;
+    const viewportBottom = () => (visualViewport.offsetTop || 0) + visualViewport.height;
+
+    const syncIntoScreen = () => {
         if (document.activeElement !== focusedElement) return;
-        const vv = window.visualViewport || visualViewport;
-        const keyboardVisible = window.innerHeight > vv.height + 50;
-        if (!keyboardVisible) {
-            sectionElement.style.maxHeight = '';
-            sectionElement.style.overflowY = '';
-            lastAppliedHeight = 0;
-            return;
+        const rect = focusedElement.getBoundingClientRect();
+        const topLimit = (visualViewport.offsetTop || 0) + 8;
+        const bottomLimit = viewportBottom() - 8;
+
+        // 只在“真的越界”时才滚页面，避免每次 resize 都位移
+        if (rect.top < topLimit) {
+            window.scrollBy(0, rect.top - topLimit);
+        } else if (rect.bottom > bottomLimit) {
+            // 需要上移的距离，但不要把它顶到可视区上沿之外
+            const delta = Math.min(rect.bottom - bottomLimit, Math.max(0, rect.top - topLimit));
+            if (delta > 0) window.scrollBy(0, delta);
         }
-        const target = vv.height - 10;
-        // 键盘动画期间尺寸每帧都在变，微小差异不重复写样式
-        if (Math.abs(target - lastAppliedHeight) < 8) return;
-        lastAppliedHeight = target;
-        sectionElement.style.maxHeight = `${target}px`;
-        sectionElement.style.overflowY = 'auto';
+        ensureCursorVisibleInTextarea(focusedElement);
     };
 
-    const settleLayout = () => {
-        settleTimer = null;
-        if (document.activeElement !== focusedElement) return;
-        const vv = window.visualViewport || visualViewport;
-        if (!(window.innerHeight > vv.height + 50)) return;
+    const scheduleSettle = () => {
+        if (settleTimer) clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => {
+            settleTimer = 0;
+            if (!keyboardVisible) return;
+            syncIntoScreen();
+        }, 140); // 键盘动画基本结束再来一次，不跟动画抢
+    };
 
-        const rect = focusedElement.getBoundingClientRect();
-        const top = vv.offsetTop;
-        const bottom = vv.offsetTop + vv.height;
-        // 只在文本框真的被键盘挡住时滚动一次：不必每次都滚，减少无谓的位移
-        const needsScroll = rect.top < top - 2 || rect.top > bottom - 120;
-        if (needsScroll) {
-            focusedElement.scrollIntoView({
-                behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-                block: 'start'
-            });
+    const applyLayout = () => {
+        rafId = 0;
+        if (document.activeElement !== focusedElement) return;
+
+        // 键盘占据的高度：视口高度差 + 页面被上推的偏移
+        const overlap = Math.max(0, window.innerHeight - visualViewport.height - (visualViewport.offsetTop || 0));
+        const visible = overlap > 80;
+
+        if (visible !== keyboardVisible) {
+            keyboardVisible = visible;
+            if (visible) {
+                // 只在状态切换时写一次布局（连续 resize 不再反复改 maxHeight）
+                sectionElement.style.maxHeight = `${Math.max(140, visualViewport.height - 8)}px`;
+                sectionElement.style.overflowY = 'auto';
+            } else {
+                sectionElement.style.maxHeight = '';
+                sectionElement.style.overflowY = '';
+            }
         }
-        // 光标居中：等滚动结束后再算一次
-        requestAnimationFrame(() => ensureCursorVisibleInTextarea(focusedElement));
+        if (visible) scheduleSettle();
     };
 
     const viewportResizeHandler = () => {
-        if (document.activeElement !== focusedElement || !focusedElement.classList.contains('expanded')) {
-            sectionElement.style.maxHeight = '';
-            sectionElement.style.overflowY = '';
-            return;
-        }
-        if (!resizeRaf) resizeRaf = requestAnimationFrame(applySectionHeight);
-        if (settleTimer) clearTimeout(settleTimer);
-        settleTimer = setTimeout(settleLayout, 180);
+        if (rafId) return;
+        rafId = requestAnimationFrame(applyLayout);
     };
 
-    // Store handler and element for potential cleanup
+    const cleanup = () => {
+        visualViewport.removeEventListener('resize', viewportResizeHandler);
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+        if (settleTimer) { clearTimeout(settleTimer); settleTimer = 0; }
+        sectionElement.style.maxHeight = '';
+        sectionElement.style.overflowY = '';
+        if (elementWithActiveResizeListener === focusedElement) {
+            currentViewportResizeHandler = null;
+            elementWithActiveResizeListener = null;
+        }
+    };
+
+    focusedElement.__vvCleanup = cleanup;
     currentViewportResizeHandler = viewportResizeHandler;
     elementWithActiveResizeListener = focusedElement;
 
-    // Add the resize listener
     visualViewport.addEventListener('resize', viewportResizeHandler);
 
-    // --- Add blur listener for cleanup ---
     const blurHandler = () => {
-        visualViewport.removeEventListener('resize', viewportResizeHandler);
-        if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
-        if (resizeRaf) { cancelAnimationFrame(resizeRaf); resizeRaf = 0; }
-        // Reset styles when focus is lost
-        sectionElement.style.maxHeight = '';
-        sectionElement.style.overflowY = '';
-        // Clear stored references
-        if (elementWithActiveResizeListener === focusedElement) {
-             currentViewportResizeHandler = null;
-             elementWithActiveResizeListener = null;
-        }
-        // Remove this blur listener itself
         focusedElement.removeEventListener('blur', blurHandler);
+        cleanup();
+        focusedElement.__vvCleanup = null;
     };
     focusedElement.addEventListener('blur', blurHandler);
 
-    // --- Initial check in case keyboard is already open ---
-    // Use a small timeout to allow layout to settle after focus
-    setTimeout(viewportResizeHandler, 100);
+    // 聚焦后让布局先稳定一帧再判断（此时键盘可能还没弹起）
+    setTimeout(applyLayout, 80);
 }
 
 // 为需要处理的文本输入框添加 focus 事件监听器
@@ -3834,6 +3922,23 @@ function isTextFileName(name) {
 
 // 在适当位置添加大文件处理的函数
 // 定义分段读取文件的函数
+// ---- 上传（读取大文件）的暂停/继续/停止 ----
+// 和加解密进度条共用同一套按钮外观；这里只控制“分块读取”这一阶段。
+const uploadControl = { paused: false, stopped: false };
+
+function uploadGate() {
+    if (uploadControl.stopped) return Promise.reject(new Error('__STOPPED__'));
+    if (!uploadControl.paused) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const tick = () => {
+            if (uploadControl.stopped) return reject(new Error('__STOPPED__'));
+            if (!uploadControl.paused) return resolve();
+            setTimeout(tick, 80);
+        };
+        tick();
+    });
+}
+
 function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
     return new Promise((resolve, reject) => {
         // 大文件处理开始
@@ -3905,33 +4010,32 @@ function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
             // 创建临时显示用的进度元素，移除底部文字描述
             let progressElement = document.createElement('div');
             progressElement.className = 'progress-bar-container file-upload-progress';
+            const __upsLblResume = (window.getTranslation ? window.getTranslation('progressResume') : 'Resume');
+            const __upsLblPause = (window.getTranslation ? window.getTranslation('progressPause') : 'Pause');
+            const __upsLblStop = (window.getTranslation ? window.getTranslation('progressStop') : 'Stop');
             progressElement.innerHTML = `
                 <div class="progress-bar">
                     <div class="progress-bar-fill" style="width: 0%"></div>
                 </div>
-                <div class="progress-text">0%</div>` + progressControlsHTML();
+                <div class="progress-text">0%</div>
+                ${progressControlsHTML(__upsLblResume, __upsLblPause, __upsLblStop)}
+            `;
 
-            // 上传读取也支持 暂停 / 继续 / 停止：在每块之间检查标志
-            const uploadCtl = { paused: false, stopped: false };
-            const waitUploadGate = async () => {
-                while (uploadCtl.paused && !uploadCtl.stopped) {
-                    await new Promise(r => setTimeout(r, 80));
-                }
-                if (uploadCtl.stopped) throw new Error('__STOPPED__');
+            // 本次读取的控制状态归零，并绑定按钮（与加解密进度条同样的高亮/按下效果）
+            uploadControl.paused = false;
+            uploadControl.stopped = false;
+            const __uploadSetActive = (action) => {
+                progressElement.querySelectorAll('.progress-ctrl-btn').forEach(b => {
+                    b.classList.toggle('active', b.dataset.action === action);
+                });
             };
             progressElement.querySelectorAll('.progress-ctrl-btn').forEach(btn => {
                 btn.addEventListener('click', () => {
                     const action = btn.dataset.action;
-                    progressElement.querySelectorAll('.progress-ctrl-btn').forEach(b => {
-                        b.classList.toggle('active', b.dataset.action === action);
-                    });
-                    if (action === 'pause') uploadCtl.paused = true;
-                    else if (action === 'resume') uploadCtl.paused = false;
-                    else if (action === 'stop') {
-                        uploadCtl.stopped = true;
-                        uploadCtl.paused = false;
-                        rollbackUploadProgress();
-                    }
+                    __uploadSetActive(action);
+                    if (action === 'pause') uploadControl.paused = true;
+                    else if (action === 'resume') uploadControl.paused = false;
+                    else if (action === 'stop') { uploadControl.stopped = true; uploadControl.paused = false; }
                 });
             });
 
@@ -3995,15 +4099,20 @@ function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
             // let progressFill = progressElement.querySelector('.progress-bar-fill');
             // let progressText = progressElement.querySelector('.progress-text');
             
-            async function readNextChunk() {
-                // 每块之前过一道暂停/停止闸门
-                try { await waitUploadGate(); } catch (err) { reject(err); return; }
+            function readNextChunk() {
                 let slice = file.slice(offset, offset + effectiveChunkSize);
                 reader.readAsArrayBuffer(slice);
             }
             
             reader.onload = async function(e) {
-                try { await waitUploadGate(); } catch (err) { reject(err); return; }
+                // 暂停/停止：在每一块之间生效（停止会直接中止本次读取）
+                try {
+                    await uploadGate();
+                } catch (gateErr) {
+                    rollbackUploadProgress();
+                    reject(gateErr);
+                    return;
+                }
                 // 转换为Uint8Array并存储在chunks数组中
                 let chunk = new Uint8Array(e.target.result);
                 chunks.push(chunk);
