@@ -70,8 +70,8 @@ let isCopying = false; // Flag to prevent expansion during copy
 // ======== 预设：顶部三按钮 Standard / Max / Custom ========
 const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base2048', emoji: 'Emoji-v13.1' };
 const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-1024', encode: 'Base2048', emoji: 'Emoji-v13.1' };
-// Custom 首次点击时的初始值（旧 Custom 预设）；之后自动记住最近一次自定义选择
-const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base2048', emoji: 'Emoji-v15.1' };
+// Custom 首次点击时的初始值：AES + PBKDF2 100k + Base64 + Emoji v4.0；之后自动记住最近一次自定义选择
+const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-100k', argon2Mem: 'Argon2id-64', encode: 'Base64', emoji: 'Emoji-v4.0' };
 let activePreset = 'standard'; // 'standard' | 'max' | 'custom'
 let customSnapshot = null;
 
@@ -400,15 +400,19 @@ function initializeMenuState() {
     applyPresetState(PRESET_STANDARD, 'standard');
 }
 
-// Toggle dropdown menu
-cipherSubtitle.addEventListener("click", (e) => {
-    e.stopPropagation();
-    cipherMenu.classList.toggle("show");
-    // Close language dropdown if open
-    if (window.languageDropdown.classList.contains('show')) {
-        window.languageDropdown.classList.remove('show');
-    }
-});
+// Toggle dropdown menu：整行副标题区域都可点击（文案以外、菜单以外的空白也生效）
+const subtitleContainerEl = cipherSubtitle.closest('.subtitle-container');
+if (subtitleContainerEl) {
+    subtitleContainerEl.addEventListener('click', (e) => {
+        if (e.target.closest('#cipherMenu')) return; // 点击菜单内部不切换
+        e.stopPropagation();
+        cipherMenu.classList.toggle('show');
+        // Close language dropdown if open
+        if (window.languageDropdown && window.languageDropdown.classList.contains('show')) {
+            window.languageDropdown.classList.remove('show');
+        }
+    });
+}
 
 // 顶部三按钮：Standard / Max / Custom
 basicBtn.addEventListener('click', () => {
