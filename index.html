@@ -18,7 +18,22 @@
                 : !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
             document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
         })();
+        // Keep the body hidden until language.js has translated it (see the
+        // html.i18n-boot rule in index.css), so the English placeholder text
+        // is never painted before the real language replaces it.
+        document.documentElement.classList.add('i18n-boot');
+        // Failsafe: even if a script errors before releasing the gate, the
+        // page must become visible (placeholder English is better than blank).
+        setTimeout(function () {
+            document.documentElement.classList.remove('i18n-boot');
+        }, 3000);
     </script>
+    <noscript>
+        <style>
+            /* No JS means no translation step: show the page as-is */
+            html.i18n-boot body { visibility: visible; }
+        </style>
+    </noscript>
     <link rel="stylesheet" href="src/css/index.css">
 </head>
 <body>

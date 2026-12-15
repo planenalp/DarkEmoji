@@ -11,8 +11,8 @@
     --bg-color: #face64;
     --title-color: #000000;
     --button-hover: #face64; /* Used for active states and default hovers */
-    --button-success: #5cb85c; /* 成功状态的绿色 */
-    --progress-bar-fill: #face64; /* 进度条填充色 */
+    --button-success: #5cb85c; /* success-state green */
+    --progress-bar-fill: #face64; /* progress bar fill color */
 
     /* GitHub Light Theme Colors */
     --text-color: #24292f;
@@ -47,8 +47,8 @@
     --bg-color: #000000;
     --title-color: #face64;
     --button-hover: #face64; /* Used for active states and default hovers */
-    --button-success: #5cb85c; /* 成功状态的绿色 */
-    --progress-bar-fill: #face64; /* 进度条填充色 */
+    --button-success: #5cb85c; /* success-state green */
+    --progress-bar-fill: #face64; /* progress bar fill color */
 
     /* GitHub Dark Theme Colors */
     --text-color: #c9d1d9;
@@ -78,8 +78,11 @@
 }
 
 html {
-    height: 100vh;  /* 旧浏览器回退 */
+    height: 100vh;  /* legacy fallback */
     height: 100dvh; /* Use dynamic viewport height */
+    /* Always reserve the scrollbar lane so pages with different content
+       lengths (main vs About) keep the exact same horizontal center. */
+    scrollbar-gutter: stable;
 }
 
 * {
@@ -91,7 +94,7 @@ html {
 body {
     background-color: var(--bg-color);
     /* font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; */
-    min-height: 100vh;  /* 旧浏览器回退 */
+    min-height: 100vh;  /* legacy fallback */
     min-height: 100dvh; /* Use dynamic viewport height as minimum */
     /* Remove fixed height to allow body to expand naturally */
     /* height: 100dvh; */ 
@@ -103,6 +106,38 @@ body {
     transition: background-color 0.3s ease;
     /* Ensure content doesn't overflow at the bottom */
     overflow-y: auto;
+}
+
+/* i18n boot gate: the head bootstrap adds html.i18n-boot and the language
+   scripts remove it right after translating. Until then the body (English
+   placeholder text) is not painted, which kills the partial-load flash where
+   English would briefly show before being replaced by the detected language.
+   visibility (not display) keeps layout intact for the first paint. */
+html.i18n-boot body {
+    visibility: hidden;
+}
+
+/* Theme switch: while the View Transition cross-fades the two rendered
+   states (see applyThemeAttribute in index.js), per-element color
+   transitions are suppressed so the new state paints instantly and purely
+   inside its snapshot - contrast never interpolates through a midtone. */
+html.theme-bypass,
+html.theme-bypass *,
+html.theme-bypass *::before,
+html.theme-bypass *::after {
+    transition: none !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+    animation-duration: 0.3s;
+    animation-timing-function: ease;
+}
+@media (prefers-reduced-motion: reduce) {
+    ::view-transition-old(root),
+    ::view-transition-new(root) {
+        animation-duration: 1ms;
+    }
 }
 
 /* Style for title container */
@@ -131,11 +166,11 @@ body {
     user-select: none;
     -webkit-user-select: none;
     touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent; /* 修复某些安卓设备的点击外框 */
-    -webkit-touch-callout: none; /* 禁用 iOS 长按弹出菜单 */
-    -moz-user-select: none; /* 适用于 Firefox */
-    -ms-user-select: none; /* 适用于 IE10+ 和 Edge */
-    outline: none !important; /* 解决按压边框闪烁 */
+    -webkit-tap-highlight-color: transparent; /* fix tap highlight box on some Android devices */
+    -webkit-touch-callout: none; /* disable iOS long-press menu */
+    -moz-user-select: none; /* for Firefox */
+    -ms-user-select: none; /* for IE10+ and Edge */
+    outline: none !important; /* prevent press-state outline flicker */
 }
 
 .title:active {
@@ -151,13 +186,13 @@ body {
     display: flex;
     justify-content: center;
     height: 40px;
-    width: 100%; /* 全宽锚点：下拉菜单 left:50% 永远以整行中点为基准，不随副标题文字长短移动 */
+    width: 100%; /* full-width anchor: the dropdown stays centered on the row, independent of subtitle text length */
 }
 
 .subtitle {
     display: flex;
     align-items: center;
-    justify-content: center; /* 固定 min-width 后文字仍居中（短文案不会贴左） */
+    justify-content: center; /* keep text centered even with a fixed min-width (short labels stay off the left edge) */
     color: var(--subtitle-color); /* Use the unified variable */
     font-size: 20px;
     font-weight: 500;
@@ -169,11 +204,11 @@ body {
     user-select: none;
     -webkit-user-select: none;
     touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent; /* 修复某些安卓设备的点击外框 */
-    -webkit-touch-callout: none; /* 禁用 iOS 长按弹出菜单 */
-    -moz-user-select: none; /* 适用于 Firefox */
-    -ms-user-select: none; /* 适用于 IE10+ 和 Edge */
-    outline: none !important; /* 解决按压边框闪烁 */
+    -webkit-tap-highlight-color: transparent; /* fix tap highlight box on some Android devices */
+    -webkit-touch-callout: none; /* disable iOS long-press menu */
+    -moz-user-select: none; /* for Firefox */
+    -ms-user-select: none; /* for IE10+ and Edge */
+    outline: none !important; /* prevent press-state outline flicker */
 }
 
 .subtitle:active {
@@ -197,13 +232,13 @@ body {
     /* Restore opacity/pointer-events for transition */
     opacity: 0;
     pointer-events: none;
-    /* 关闭时不可见、也不进入 Tab 顺序（延迟 0.3s 生效，配合过渡，打开时立即恢复） */
+    /* hidden and out of tab order when closed (0.3s delay to match the transition; restored instantly when open) */
     visibility: hidden;
     /* Remove display: none */
     /* display: none; */ 
     min-width: 300px;
     max-width: calc(100vw - 40px);
-    /* 菜单过长时（小屏/横屏）内部纵向滚动，避免选项跑到视口外不可达 */
+    /* scroll the menu internally when it is too tall (small screens / landscape) so options stay reachable */
     max-height: calc(100vh - 170px);
     max-height: calc(100dvh - 170px);
     overflow-y: auto;
@@ -220,8 +255,8 @@ body {
     opacity: 1;
     transform: translateX(-50%) scale(1);
     pointer-events: auto;
-    visibility: visible; /* 打开时立即进入可见/Tab 顺序 */
-    transition-delay: 0s; /* 抵消 base 里 visibility 的 0.3s 延迟 */
+    visibility: visible; /* visible and tabbable immediately when open */
+    transition-delay: 0s; /* cancel the 0.3s visibility delay set in the base rule */
 }
 
 /* NEW: Apply no background/padding to the first switch via ID */
@@ -302,7 +337,7 @@ body {
     margin: 0;
 }
 
-/* 15 轨布局：前两行每按钮跨 3 轨（5 个一行）；第 11 个起每按钮跨 5 轨（末行 3 个均分整行，将来增减版本自动适配末行） */
+/* 15-track grid: rows 1-2 span 3 tracks each (5 per row); from the 11th button each spans 5 tracks (last row splits evenly; adding/removing versions reflows automatically) */
 #optionEmojiVersion .mode-btn-menu {
     grid-column: span 3;
 }
@@ -310,7 +345,7 @@ body {
     grid-column: span 5;
 }
 
-/* 去右边框：每行最后一个按钮（前两行第 5、10 个；末行最后一个 = last-child） */
+/* drop right border: last button of each row (5th and 10th in the first rows; last row ends at last-child) */
 #optionEmojiVersion .mode-btn-menu:nth-child(5n),
 #optionEmojiVersion .mode-btn-menu:last-child,
 #optionDummyEmoji .mode-btn-menu:nth-child(5n),
@@ -318,7 +353,7 @@ body {
     border-right: none;
 }
 
-/* 去下边框：最后一行（第 11 个起） */
+/* drop bottom border: the last row (from the 11th button on) */
 #optionEmojiVersion .mode-btn-menu:nth-child(n+11),
 #optionDummyEmoji .mode-btn-menu:nth-child(n+11) { /* EXTENDED selector */
     border-bottom: none;
@@ -545,11 +580,11 @@ body {
     user-select: none;
     -webkit-user-select: none;
     touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent; /* 修复某些安卓设备的点击外框 */
-    -webkit-touch-callout: none; /* 禁用 iOS 长按弹出菜单 */
-    -moz-user-select: none; /* 适用于 Firefox */
-    -ms-user-select: none; /* 适用于 IE10+ 和 Edge */
-    outline: none !important; /* 解决按压边框闪烁 */
+    -webkit-tap-highlight-color: transparent; /* fix tap highlight box on some Android devices */
+    -webkit-touch-callout: none; /* disable iOS long-press menu */
+    -moz-user-select: none; /* for Firefox */
+    -ms-user-select: none; /* for IE10+ and Edge */
+    outline: none !important; /* prevent press-state outline flicker */
 }
 
 .mode-btn.active {
@@ -596,10 +631,12 @@ body {
     transition: opacity 0.3s ease, flex-grow 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease, visibility 0s linear 0.3s;
     overflow: hidden;
     opacity: 1;
-    /* 这里的 max-height 只用于折叠/展开动画的过渡起点，不能是固定像素值：
-       两栏各自 flex-grow:1 平分容器剩余高度，一旦用 600px 封顶，在 4K 等大屏上
-       两栏停在 600px 不再长高，容器底部就会剩下一大片空白。
-       改为 100vh 后，上限恒大于容器可用高度，两栏可以一直填满，空白消失。 */
+    /* max-height here only serves as the transition start value for the
+       collapse/expand animation, so it must not be a fixed pixel value:
+       both columns use flex-grow:1 to split the remaining height, and a 600px
+       cap would leave dead space at the bottom on large (e.g. 4K) screens.
+       With 100vh the cap always exceeds the available height, so the columns
+       can always fill the container. */
     max-height: 100vh;
 }
 
@@ -632,7 +669,7 @@ body {
     border-bottom-width: 0;
     flex-grow: 0; /* Don't allow hidden sections to grow */
     pointer-events: none; /* Prevent interaction with hidden sections */
-    visibility: hidden; /* 折叠后不可见也不可被 Tab 聚焦（延迟 0.3s 生效，配合过渡） */
+    visibility: hidden; /* collapsed: hidden and out of tab order (0.3s delay to match the transition) */
 }
 
 /* When input is expanded, let it grow and restore styles */
@@ -690,29 +727,29 @@ textarea {
 
 /* Style scrollbars for Webkit browsers */
 textarea::-webkit-scrollbar {
-    width: 12px; /* 增加滚动条宽度 */
-    margin-right: 4px; /* 尝试使滚动条向左移动一些 */
-    cursor: default; /* 使用默认光标 */
+    width: 12px; /* widen the scrollbar */
+    margin-right: 4px; /* nudge the scrollbar slightly to the left */
+    cursor: default; /* use the default cursor */
 }
 
 textarea::-webkit-scrollbar-track {
     background: transparent; /* Make track transparent */
     border-top-right-radius: 6px; /* Match textarea corner radius */
     border-bottom-right-radius: 6px; /* Match potential bottom radius if buttons weren't there */
-    margin-right: 4px; /* 尝试使轨道向左移动 */
-    cursor: default; /* 使用默认光标 */
+    margin-right: 4px; /* nudge the track to the left */
+    cursor: default; /* use the default cursor */
 }
 
 textarea::-webkit-scrollbar-thumb {
     background-color: var(--input-border); /* Scrollbar handle color */
     border-radius: 4px; /* Rounded scrollbar handle */
-    border: 2px solid transparent; /* 边框透明，看起来会更靠左 */
-    background-clip: padding-box; /* 确保背景不会延伸到边框下 */
+    border: 2px solid transparent; /* transparent border makes it sit visually further left */
+    background-clip: padding-box; /* keep the background from bleeding under the border */
     
-    /* 滚动条长度根据内容自动调整 */
+    /* scrollbar thumb length follows the content automatically */
     min-height: calc(20px + (100% - 150px) * 0.1);
     
-    cursor: pointer; /* 滚动条把手使用指针光标 */
+    cursor: pointer; /* pointer cursor on the scrollbar thumb */
 }
 
 /* Restore original expanded textarea style */
@@ -725,7 +762,7 @@ textarea.expanded {
 
 /* Style for displaying filename in input textarea */
 textarea.filename-display {
-    /* text-align: center; */ /* 水平居中 - 已移除 */
+    /* text-align: center; */ /* horizontal centering - removed */
   }
 
 input[type="password"],
@@ -753,7 +790,7 @@ input[type="text"] {
     outline: none !important;
     touch-action: manipulation;
     transform: none;
-    /* 添加以下属性来防止闪烁 */
+    /* these properties prevent flicker */
     -webkit-appearance: none;
     -moz-appearance: none;
     appearance: none;
@@ -809,14 +846,14 @@ input[type="text"]:focus {
     border-top-right-radius: 0;
     overflow: hidden;
     transition: border-color 0.3s ease, background-color 0.3s ease;
-    box-sizing: border-box; /* 确保边框包含在高度内 */
+    box-sizing: border-box; /* make sure the border is included in the height */
 }
 
 .button-group > .action-btn,
 .button-group > .file-drop-area {
     border: none;
     border-radius: 0;
-    height: 100%; /* 改为100%以完全填充父容器 */
+    height: 100%; /* 100% to fully fill the parent container */
     padding: 0;
     display: flex;
     align-items: center;
@@ -851,11 +888,11 @@ input[type="text"]:focus {
     user-select: none;
     -webkit-user-select: none;
     touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent; /* 修复某些安卓设备的点击外框 */
-    -webkit-touch-callout: none; /* 禁用 iOS 长按弹出菜单 */
-    -moz-user-select: none; /* 适用于 Firefox */
-    -ms-user-select: none; /* 适用于 IE10+ 和 Edge */
-    outline: none !important; /* 解决按压边框闪烁 */
+    -webkit-tap-highlight-color: transparent; /* fix tap highlight box on some Android devices */
+    -webkit-touch-callout: none; /* disable iOS long-press menu */
+    -moz-user-select: none; /* for Firefox */
+    -ms-user-select: none; /* for IE10+ and Edge */
+    outline: none !important; /* prevent press-state outline flicker */
 }
 
 .action-btn:active {
@@ -880,11 +917,11 @@ input[type="text"]:focus {
     user-select: none;
     -webkit-user-select: none;
     touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent; /* 修复某些安卓设备的点击外框 */
-    -webkit-touch-callout: none; /* 禁用 iOS 长按弹出菜单 */
-    -moz-user-select: none; /* 适用于 Firefox */
-    -ms-user-select: none; /* 适用于 IE10+ 和 Edge */
-    outline: none !important; /* 解决按压边框闪烁 */
+    -webkit-tap-highlight-color: transparent; /* fix tap highlight box on some Android devices */
+    -webkit-touch-callout: none; /* disable iOS long-press menu */
+    -moz-user-select: none; /* for Firefox */
+    -ms-user-select: none; /* for IE10+ and Edge */
+    outline: none !important; /* prevent press-state outline flicker */
 }
 
 .main-btn:active {
@@ -893,12 +930,14 @@ input[type="text"]:focus {
     color: var(--button-active-hover-color); /* Use var */
 }
 
-/* 输入/输出文本域提升为独立合成图层。
-   原因：加密结果的预览里会有上百个彩色 emoji，包含它们的图块光栅化要 130~160ms。
-   这两个文本域默认与模式按钮共用图层/图块，按钮按下态（:active 的 transform 与
-   背景色变化）会连带该图块一起重新光栅化，表现为「首次按下按钮时缩放动画没能
-   立刻响应，按住一会儿才跟上」。独立图层后按钮重绘不再牵连文本域，
-   实测按下帧间隔 133ms → 17ms。 */
+/* Promote the input/output textareas to their own compositor layers.
+   Reason: an encrypted preview can contain hundreds of colored emoji, and
+   rasterizing the tile that holds them costs 130-160ms. The textareas used
+   to share a layer/tile with the mode buttons, so the :active transform and
+   background change re-rasterized that tile together - the button's scale
+   animation visibly lagged on the first press. With separate layers the
+   button repaint no longer drags the textareas along: measured press-frame
+   interval 133ms -> 17ms. */
 #inputText,
 #outputText {
     will-change: transform;
@@ -915,8 +954,9 @@ input[type="text"]:focus {
     filter: brightness(0);
 }
 
-/* 底部主按钮的图标随模式切换：加密 🔒 / 解密 🔓。
-   两个 span 都常驻 DOM，只切换显示，避免 innerHTML 替换节点造成的重光栅卡顿。 */
+/* Bottom action button icon follows the mode: encrypt lock / decrypt unlock.
+   Both spans stay in the DOM and only toggle visibility, avoiding the
+   re-raster hitch caused by replacing nodes through innerHTML. */
 .main-btn .icon-decrypt {
     display: none;
 }
@@ -944,11 +984,11 @@ input[type="text"]:focus {
     user-select: none;
     -webkit-user-select: none;
     touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent; /* 修复某些安卓设备的点击外框 */
-    -webkit-touch-callout: none; /* 禁用 iOS 长按弹出菜单 */
-    -moz-user-select: none; /* 适用于 Firefox */
-    -ms-user-select: none; /* 适用于 IE10+ 和 Edge */
-    outline: none !important; /* 解决按压边框闪烁 */
+    -webkit-tap-highlight-color: transparent; /* fix tap highlight box on some Android devices */
+    -webkit-touch-callout: none; /* disable iOS long-press menu */
+    -moz-user-select: none; /* for Firefox */
+    -ms-user-select: none; /* for IE10+ and Edge */
+    outline: none !important; /* prevent press-state outline flicker */
 }
 
 .file-drop-area.highlight {
@@ -956,12 +996,12 @@ input[type="text"]:focus {
     background-color: var(--button-hover);
 }
 
-/* 高亮时黄底 + 浅色文字对比度太低，文字改用深色（与按钮按下态一致） */
+/* yellow highlight + light text has poor contrast; use the dark press-state text color */
 .file-drop-area.highlight .file-msg {
     color: var(--button-active-hover-color);
 }
 
-/* 拖拽文件悬停在整个输入区上方时的整块高亮（不再只有小按钮变色） */
+/* highlight the whole input area while a dragged file hovers over it (not just the small button) */
 .input-section.drag-over textarea,
 .input-section.drag-over .button-group {
     border-color: var(--button-hover);
@@ -973,21 +1013,21 @@ input[type="text"]:focus {
     text-align: center;
     pointer-events: none;
     transition: color 0.3s ease;
-    font-family: inherit; /* 确保字体与按钮一致 */
-    font-weight: normal; /* 确保字重与按钮一致 */
-    line-height: 1.2; /* 确保行高与按钮一致 */
+    font-family: inherit; /* match the button font */
+    font-weight: normal; /* match the button font weight */
+    line-height: 1.2; /* match the button line height */
 }
 
 #downloadFileArea {
     cursor: pointer;
     touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent; /* 修复某些安卓设备的点击外框 */
-    -webkit-touch-callout: none; /* 禁用 iOS 长按弹出菜单 */
-    -webkit-user-select: none; /* 禁用 iOS Safari 和其他 WebKit 内核浏览器的文本选择 */
-    -moz-user-select: none; /* 适用于 Firefox */
-    -ms-user-select: none; /* 适用于 IE10+ 和 Edge */
-    user-select: none; /* 标准语法 */
-    outline: none !important; /* 解决按压边框闪烁 */
+    -webkit-tap-highlight-color: transparent; /* fix tap highlight box on some Android devices */
+    -webkit-touch-callout: none; /* disable iOS long-press menu */
+    -webkit-user-select: none; /* disable text selection in iOS Safari and other WebKit browsers */
+    -moz-user-select: none; /* for Firefox */
+    -ms-user-select: none; /* for IE10+ and Edge */
+    user-select: none; /* standard syntax */
+    outline: none !important; /* prevent press-state outline flicker */
 }
 
 .file-input {
@@ -1225,7 +1265,7 @@ input[type="text"]:focus {
     z-index: 1000; /* Match dropdown-menu z-index */
     opacity: 0;
     pointer-events: none;
-    visibility: hidden; /* 关闭时不进入 Tab 顺序 */
+    visibility: hidden; /* out of tab order when closed */
     white-space: nowrap; /* Prevent text wrapping */
     width: fit-content; /* Make width fit content */
     min-width: auto; /* Remove fixed min-width */
@@ -1287,7 +1327,7 @@ input[type="text"]:focus {
     color: var(--button-active-hover-color);
 }
 
-/* 处理所有悬停效果，仅在支持悬停的设备上应用 */
+/* all hover effects, applied only on devices that support hovering */
 @media (any-hover: hover) {
     .title:hover,
     .subtitle:hover,
@@ -1359,8 +1399,9 @@ input[type="text"]:focus {
     }
 }
 
-/* 键盘（TAB）到达的组件：黄色“边框”高亮——与输入框 focus 同款（黄色描边 + 0.3s 渐变），
-   而非鼠标悬停的整块背景填充。用 :focus-visible 只在键盘聚焦时触发（鼠标点击聚焦不触发）。 */
+/* Keyboard (TAB) focus: a yellow outline highlight matching the input focus
+   (yellow ring + 0.3s fade), not the solid background fill used on hover.
+   :focus-visible fires for keyboard focus only (not for mouse clicks). */
 .title:focus-visible,
 .subtitle:focus-visible,
 .footer a:focus-visible,
@@ -1373,14 +1414,14 @@ input[type="text"]:focus {
     box-shadow: inset 0 0 0 2px var(--button-hover);
 }
 
-/* 已是黄底的组件（主按钮、选中态按钮/语言项）：黄环不可见，改用深色环保持可见 */
+/* components already on yellow (primary button, selected options): a yellow ring is invisible, use a dark ring instead */
 .main-btn:focus-visible,
 .mode-btn.active:focus-visible,
 .language-option.active:focus-visible {
     box-shadow: inset 0 0 0 2px var(--button-active-hover-color);
 }
 
-/* 移动设备适配 */
+/* mobile adaptations */
 @media (max-width: 768px) {
     body {
         padding: 10px;
@@ -1421,19 +1462,19 @@ input[type="text"]:focus {
         min-height: calc(100dvh - 120px);
     }
 
-    /* 调整 Expand 状态下的样式以利用额外空间 */
+    /* expand-state styles that make use of the extra space */
     .container.input-expanded .input-section,
     .container.output-expanded .output-section {
         flex-grow: 1;
         opacity: 1;
-        max-height: none; /* 移除 max-height 限制 */
-        min-height: 80px; /* 保持最小高度 */
+        max-height: none; /* remove the max-height cap */
+        min-height: 80px; /* keep the minimum height */
         padding-bottom: 40px;
-        margin-bottom: 10px; /* 使用移动端的 margin */
+        margin-bottom: 10px; /* use the mobile margins */
         pointer-events: auto;
     }
 
-    /* 调整折叠状态下的样式 */
+    /* collapsed-state styles */
     .container.input-expanded .output-section,
     .container.output-expanded .input-section,
     .container.input-expanded .password-section,
@@ -1448,17 +1489,17 @@ input[type="text"]:focus {
         border-bottom-width: 0;
         flex-grow: 0;
         pointer-events: none;
-        visibility: hidden; /* 折叠后不可见也不可被 Tab 聚焦 */
+        visibility: hidden; /* collapsed: hidden and out of tab order */
     }
 
-    /* 调整 textarea 在移动端的样式 */
+    /* textarea styles on mobile */
     textarea {
         min-height: 40px;
-        height: auto; /* 允许高度自适应 */
-        flex-grow: 1; /* 允许填充可用空间 */
+        height: auto; /* allow the height to fit content */
+        flex-grow: 1; /* allow filling the available space */
     }
 
-    /* 调整 expanded textarea 的样式 */
+    /* expanded textarea styles */
     textarea.expanded {
         height: auto;
         flex-grow: 1;
@@ -1469,7 +1510,7 @@ input[type="text"]:focus {
         /* Override min-width to allow shrinking */
         min-width: auto;
         padding: 10px;
-        /* 移动端菜单更贴顶，纵向滚动上限相应收紧 */
+        /* mobile menu sits closer to the top; shrink its scroll height accordingly */
         max-height: calc(100vh - 130px);
         max-height: calc(100dvh - 130px);
     }
@@ -1521,7 +1562,7 @@ input[type="text"]:focus {
     }
 
     .mode-btn-menu {
-        height: 36px; /* 触屏目标加大（原 28px 偏小、易误触） */
+        height: 36px; /* larger touch targets (28px was too small and easy to mis-tap) */
         font-size: 13px;
     }
 
@@ -1529,7 +1570,7 @@ input[type="text"]:focus {
         font-size: 13px;
     }
 
-    /* 表情版本 / Dummy 网格按钮在桌面用 ID 选择器写了 height:30px，需一并覆盖到触屏高度 */
+    /* emoji-version / dummy grid buttons have height:30px via ID selectors on desktop; override them to the touch height as well */
     #optionEmojiVersion .mode-btn-menu,
     #optionDummyEmoji .mode-btn-menu {
         height: 36px;
@@ -1588,7 +1629,7 @@ input[type="text"]:focus {
     height: 100%;
     background-color: var(--progress-bar-fill);
     width: 0%;
-    /* 移除width的过渡效果，确保进度条能立即到达正确位置 */
+    /* no width transition so the progress bar snaps to the correct position immediately */
     transition: background-color 0.3s ease;
     border-radius: 10px;
 }
@@ -1643,8 +1684,8 @@ input[type="text"]:focus {
     border-right: 1px solid var(--input-border);
 }
 
-/* 图标统一用内联 SVG：固定尺寸、跟随 currentColor（纯黑/悬停反色），
-   避免 iOS 把 ⏸/⏹ 当彩色 Emoji 渲染 */
+/* icons are inline SVG: fixed size, following currentColor (solid / inverted
+   on hover), so iOS does not render pause/stop as colored emoji */
 .progress-ctrl-btn svg {
     width: 14px;
     height: 14px;
@@ -1659,14 +1700,14 @@ input[type="text"]:focus {
     color: var(--button-hover-color);
 }
 
-/* 当前状态：直接用与鼠标悬停一致的高亮来指示（默认高亮“继续/播放”） */
+/* current state: indicated with the same highlight as hover (defaults to resuming/playing) */
 .progress-ctrl-btn.active,
 .progress-ctrl-btn.active:hover {
     background: var(--button-hover-bg);
     color: var(--button-hover-color);
 }
 
-/* 按下反馈优先级最高，高亮中的按钮按下也要有变化 */
+/* press feedback wins: a highlighted button must still react to being pressed */
 .progress-ctrl-btn:active,
 .progress-ctrl-btn.active:active {
     background: var(--button-active-hover-bg);
@@ -1685,10 +1726,13 @@ input[type="text"]:focus {
 
 
 
-/* === Output Base 2048 ↔ Emoji Version v4.0 互斥：不可用的那个选项文字用“反色”提示 ===
-   （选项仍可点击，点击后由 JS 自动改选另一侧）
-   颜色取 --bg-color：亮色主题 = #face64（与标题同色），暗色主题 = #000000（保持原样）。
-   用 ID + class 组合提高优先级，避免被各行的 #optionXxx .mode-btn-menu 规则覆盖。 */
+/* === Output Base 2048 and Emoji Version v4.0 are mutually exclusive: the
+   unavailable option is shown inverted (still clickable; JS auto-switches
+   the other side when it is clicked).
+   The color uses --bg-color: light theme = #face64 (same as the title),
+   dark theme = #000000 (unchanged).
+   ID + class selectors raise specificity above the per-row
+   #optionXxx .mode-btn-menu rules. */
 #optionBase .mode-btn-menu.option-unavailable,
 #optionBase .mode-btn-menu.option-unavailable span,
 #optionEmojiVersion .mode-btn-menu.option-unavailable,
@@ -1696,7 +1740,7 @@ input[type="text"]:focus {
     color: var(--bg-color);
 }
 
-/* === 更小屏幕（<=480px）精修：标题、间距收紧，按钮仍保持可点 === */
+/* === small screens (<=480px): tighten title and spacing while keeping buttons tappable === */
 @media (max-width: 480px) {
     body {
         padding: 8px;
@@ -1724,7 +1768,7 @@ input[type="text"]:focus {
     }
 }
 
-/* === 横屏且高度较小（手机横放）：压缩头部，避免内容被挤得几乎看不到 === */
+/* === short landscape viewports (phone sideways): compress the header so content stays visible === */
 @media (max-height: 500px) and (orientation: landscape) {
     body {
         padding: 8px;
@@ -1753,7 +1797,7 @@ input[type="text"]:focus {
     }
 }
 
-/* === 减少动态效果：尊重系统“减弱动态”偏好 === */
+/* === respect the system reduced-motion preference === */
 @media (prefers-reduced-motion: reduce) {
     * {
         animation-duration: 0.01ms !important;
@@ -1763,15 +1807,16 @@ input[type="text"]:focus {
     }
 }
 
-/* === 下拉菜单四边等宽：最后一行不再带 margin-bottom ===
-   #optionEmojiVersion 自带 margin-bottom:10px，叠在 15px 的 padding 上会让底部变成 25px，
-   比顶部多出一截。用 ID 选择器（1,1,0）压过 #optionEmojiVersion（1,0,0）。 */
+/* === even padding on all menu sides: the last row drops its margin-bottom.
+   #optionEmojiVersion carries margin-bottom:10px, which stacks onto the
+   15px padding into a 25px bottom gap - visibly larger than the top.
+   The ID+class selector (1,1,0) outranks #optionEmojiVersion (1,0,0). */
 #cipherMenu > :last-child {
     margin-bottom: 0;
 }
 
 
-/* === KDF 行与自适应参数行：拉满整行（左右对齐两侧），按钮等分、文字居中 === */
+/* === KDF row and adaptive-parameter row: span the full width, buttons share it evenly, text centered === */
 #optionKdf,
 #optionArgon2Mem,
 #optionIterations {
@@ -1782,10 +1827,14 @@ input[type="text"]:focus {
     min-width: 0;
 }
 
-/* === 菜单统一宽度（03:25）===
-   此前每行按内容收缩：切换 KDF 或选最短/最长选项时菜单宽高会跳动（变形）。
-   现在菜单固定宽（border-box），所有选项行统一 100% 宽、按钮 flex 等分，不再按文字宽度设 min-width。
-   317 = 内容 285（Iterations 行所需最大值）+ 左右 padding 30 + 边框 2；小屏仍由既有 max-width 兜底。 */
+/* === uniform menu width ===
+   Rows used to shrink-wrap their content, so the menu jumped in size when the
+   KDF changed or the shortest/longest label was selected.
+   The menu now has a fixed border-box width; every option row is 100% wide
+   with flex-distributed buttons and no content-based min-width.
+   317 = 285 content (max required by the Iterations row) + 30 horizontal
+   padding + 2 borders; small screens still fall back to the existing
+   max-width. */
 .dropdown-menu {
     width: 317px;
 }

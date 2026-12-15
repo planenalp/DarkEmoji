@@ -2932,10 +2932,40 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // Theme switching: a manual toggle becomes the user's stored choice and
 // overrides system following from then on.
+//
+// The switch is a cross-fade between the two fully rendered states (View
+// Transitions API) instead of a 0.3s CSS color interpolation. Interpolation
+// is what used to "flicker": background animates dark->yellow while text
+// animates yellow->dark, so mid-transition both pass through the same
+// midtone and the text vanishes for a moment (measured: title contrast
+// drops to ~51% mid-switch). A cross-fade composites two full-contrast
+// snapshots, so contrast never collapses. Browsers without the API get an
+// instant switch, which also has no flicker.
+function applyThemeAttribute(dark) {
+    const set = () => document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    if (document.startViewTransition) {
+        const vt = document.startViewTransition(() => {
+            document.documentElement.classList.add('theme-bypass');
+            set();
+        });
+        vt.finished.finally(() => {
+            document.documentElement.classList.remove('theme-bypass');
+        });
+    } else {
+        document.documentElement.classList.add('theme-bypass');
+        set();
+        // Keep the bypass until the new colors have painted, then restore
+        // normal hover/press transitions.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            document.documentElement.classList.remove('theme-bypass');
+        }));
+    }
+}
+
 title.addEventListener('click', () => {
     isDarkTheme = !isDarkTheme;
     localStorage.setItem('theme', isDarkTheme ? 'dark' : 'light');
-    document.documentElement.setAttribute('data-theme', isDarkTheme ? 'dark' : 'light');
+    applyThemeAttribute(isDarkTheme);
 });
 
 // Follow live system preference changes while the user has no stored choice
@@ -2945,7 +2975,7 @@ if (window.matchMedia) {
     const onSystemThemeChange = (e) => {
         if (localStorage.getItem('theme')) return; // user chose manually: don't follow
         isDarkTheme = e.matches;
-        document.documentElement.setAttribute('data-theme', isDarkTheme ? 'dark' : 'light');
+        applyThemeAttribute(isDarkTheme);
     };
     if (darkQuery.addEventListener) darkQuery.addEventListener('change', onSystemThemeChange);
     else if (darkQuery.addListener) darkQuery.addListener(onSystemThemeChange); // older Safari

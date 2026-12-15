@@ -598,6 +598,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // detected value, so the choice keeps following the system language.
     setLanguage(currentLanguage, !!localStorage.getItem('language'));
 
+    // Translation is in place: release the i18n-boot gate so the page paints
+    // directly in the final language (no English-then-translated flash).
+    document.documentElement.classList.remove('i18n-boot');
+
     // Live-follow system language while in auto mode: browsers fire no event
     // when the language list changes, so re-check whenever the tab regains
     // visibility (there is no cost — the detection is a cheap loop).
