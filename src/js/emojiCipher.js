@@ -70,24 +70,24 @@ const optionBaseValueMap = {
 
   
 
-// ======== Envelope v4 header ========
+// ======== Envelope v5 header ========
 // Ciphertext = [public header: 24 glyphs][body: BaseN glyphs from the public cost alphabet]
 // The header is a fixed 30 bytes (240 bits = exactly 24 Base1024 glyphs), encoded with the frozen
 // header alphabet (assets/emoji/header-alphabet.json). Byte layout:
 //   [0..15] 16-byte random salt (kept plaintext)   [16..29] 14 field bytes XOR-masked by a salt-derived stream
-// Fields (after unmasking): magic 0xDE, version 0x04, flags (bit0 = has password), algorithm,
+// Fields (after unmasking): magic 0xDE, version 0x05, flags (bit0 = has password), algorithm,
 //   iteration, base, emoji-version, KDF tiers, bodyLength (uint48 little-endian).
 // The header is not secret, but its tier bytes are folded into the KDF salt: tampering any field
-// derives a different key and fails AEAD. No backward compatibility (by design): any version != 0x04,
+// derives a different key and fails AEAD. No backward compatibility (by design): any version != 0x05,
 const ENVELOPE_MAGIC_HI = 0xDE;
-const ENVELOPE_VERSION = 0x04;
+const ENVELOPE_VERSION = 0x05;
 const ENVELOPE_HEADER_BYTES = 30;
 const ENVELOPE_HEADER_BASE = 1024;
 const ENVELOPE_HEADER_BITS_PER_CHAR = 10;
 const ENVELOPE_HEADER_CHARS = Math.ceil((ENVELOPE_HEADER_BYTES * 8) / ENVELOPE_HEADER_BITS_PER_CHAR); // 24
 // non-zero flags high bits, or unknown KDF tier is rejected. Full spec: notes/格式冻结与测试向量.md
 const ENVELOPE_HEADER_ALPHABET_KEY = 'header-alphabet';
-const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v4|no-password';
+const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v5|no-password';
 
 const ENVELOPE_ALGORITHM_KEYS = Object.keys(optionAlgorithmSelectionMap);
 const ENVELOPE_ITERATION_KEYS = Object.keys(optionIterationsCountMap);
@@ -411,8 +411,9 @@ function secureRandomBytes(length) {
 
 // ---- Public header encode/decode ----
 // The header must be readable before the key/library version is known, so it uses a fixed public alphabet:
-// assets/emoji/header-alphabet.json (1024 frozen glyphs, generated once by build_emoji.py from the first
-// 1024 of v4.0; later library changes never affect it), Base1024 (10 bits/glyph) -> 30 bytes into 24 glyphs.
+// assets/emoji/header-alphabet.json (1024 frozen glyphs, generated deterministically by build_emoji.py:
+// cheapest UTF-8 band of v4.0 (~=4.3 bytes/glyph), sha256-shuffled; later library changes never affect it),
+// Base1024 (10 bits/glyph) -> 30 bytes into 24 glyphs.
 let __envelopeHeaderAlphabetPromise = null;
 function getEnvelopeHeaderAlphabet() {
   if (!__envelopeHeaderAlphabetPromise) {

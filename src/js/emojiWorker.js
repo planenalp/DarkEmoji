@@ -89,44 +89,6 @@ function stringToUint8Array(str) {
 }
 
 /**
- * Compress data with GZIP
- * @param {Uint8Array} data Data to compress
- * @returns {Promise<Uint8Array>} The compressed data
- */
-async function compressWithGzip(data) {
-  try {
-    const cs = new CompressionStream('gzip');
-    const writer = cs.writable.getWriter();
-    writer.write(data);
-    writer.close();
-    
-    const output = [];
-    const reader = cs.readable.getReader();
-    
-    let totalLength = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      output.push(value);
-      totalLength += value.length;
-    }
-    
-    // Merge all chunks
-    const result = new Uint8Array(totalLength);
-    let offset = 0;
-    for (const chunk of output) {
-      result.set(chunk, offset);
-      offset += chunk.length;
-    }
-    
-    return result;
-  } catch (error) {
-    console.error('GZIP compression failed:', error);
-    throw error;
-  }
-}
-
-/**
  * Compress data with Deflate
  * @param {Uint8Array} data Data to compress
  * @returns {Promise<Uint8Array>} The compressed data
@@ -351,8 +313,7 @@ async function decryptDecodedBytes(combinedData, key, algorithm) {
   let payload = bytes.subarray(3);
 
   self.postMessage({ type: 'progress', task: 'decrypt', progress: 90, subtask: 'decompressing_start' });
-  if (method === 1) payload = await decompressData(payload, 'gzip');
-  else if (method === 2) payload = await decompressData(payload, 'deflate');
+  if (method === 2) payload = await decompressData(payload, 'deflate');
   else if (method !== 0) throw new Error(`Unknown compression method marker: ${method}`);
   self.postMessage({ type: 'progress', task: 'decrypt', progress: 95, subtask: 'decompressing_complete' });
 
@@ -389,62 +350,23 @@ async function compressData(data) {
       }
     });
     
-    // Run both compression methods
-    self.postMessage({ type: 'progress', task: 'compress', progress: 10, subtask: 'comparing' });
-    // Serial, not Promise.all: holding both results at once doubles the buffer for large files,
-    // which easily triggers OOM. Serial costs a bit more time but sharply lowers peak memory.
+    // Single deflate pass, then keep whichever is smaller: deflate vs as-is.
+    // Rationale: gzip and deflate wrap the same DEFLATE stream in different containers and
+    // differ by only a few header/trailer bytes, so running both only wasted time and memory
+    // (running both serially was itself an OOM workaround for large files).
     await __coopYield(); // pause/stop support: check once before compressing
-    const gzipData = await compressWithGzip(data);
-    await __coopYield(); // yield between gzip and deflate (native compression cannot be interrupted)
+    self.postMessage({ type: 'progress', task: 'compress', progress: 20, subtask: 'compressing' });
     const deflateData = await compressWithDeflate(data);
     await __coopYield();
     
-    self.postMessage({ type: 'progress', task: 'compress', progress: 70, subtask: 'selecting' });
-    
-    // Compute the compression ratio
-    const gzipSize = gzipData.length;
+    // Report sizes and pick the smaller one (incompressible data such as already-compressed
+    // files, random bytes or base64 can grow when compressed, so "none" must stay a candidate)
     const deflateSize = deflateData.length;
-    
-    const gzipRatio = (1 - gzipSize / originalSize) * 100;
     const deflateRatio = (1 - deflateSize / originalSize) * 100;
-    
-    // Report the comparison of the two algorithms
-    self.postMessage({ 
-      type: 'progress', 
-      task: 'compress', 
-      progress: 80, 
-      subtask: 'comparing_results',
-      compressionInfo: {
-        gzip: {
-          size: gzipSize,
-          ratio: gzipRatio.toFixed(2)
-        },
-        deflate: {
-          size: deflateSize,
-          ratio: deflateRatio.toFixed(2)
-        }
-      }
-    });
-    
-    let result;
-    let algorithm;
-    let compressionRatio;
-
-    // Pick the smallest of none / gzip / deflate.
-    // Incompressible data (already-compressed files, random bytes, base64'd binary) can grow when compressed;
-    // the old logic only chose between gzip/deflate and could pick a larger result; now none is allowed.
-    const candidates = [
-      { data, algorithm: 'none', size: originalSize, ratio: 0 },
-      { data: gzipData, algorithm: 'gzip', size: gzipSize, ratio: gzipRatio },
-      { data: deflateData, algorithm: 'deflate', size: deflateSize, ratio: deflateRatio }
-    ];
-    let best = candidates[0];
-    for (const c of candidates) {
-      if (c.size < best.size) best = c;
-    }
-    result = best.data;
-    algorithm = best.algorithm;
-    compressionRatio = best.ratio;
+    const useDeflate = deflateSize < originalSize;
+    const result = useDeflate ? deflateData : data;
+    const algorithm = useDeflate ? 'deflate' : 'none';
+    const compressionRatio = useDeflate ? deflateRatio : 0;
     
     // Finally report the chosen algorithm and ratio
     self.postMessage({ 
@@ -457,7 +379,7 @@ async function compressData(data) {
         originalSize: originalSize,
         compressedSize: result.length,
         compressionRatio: compressionRatio.toFixed(2),
-        message: `Compression complete: ${algorithm} reduced data by ${compressionRatio.toFixed(2)}% (${originalSize} → ${result.length} bytes)`
+        message: `Compression complete: ${algorithm} (${originalSize} → ${result.length} bytes, ${compressionRatio.toFixed(2)}% saved)`
       }
     });
     
@@ -998,7 +920,7 @@ async function combineBaseN(bytes, baseN, emojiLibrary, realIndices, headerStrin
 /**
  * Decompress data
  * @param {Uint8Array} compressedData Data to decompress
- * @param {string} algorithm Compression algorithm: 'gzip' or 'deflate'
+ * @param {string} algorithm Compression algorithm: 'deflate' only (gzip retired with envelope v5)
  * @returns {Promise<Uint8Array>} The decompressed data
  */
 async function decompressData(compressedData, algorithm) {
@@ -1018,7 +940,7 @@ async function decompressData(compressedData, algorithm) {
       }
     });
     
-    if (algorithm !== 'gzip' && algorithm !== 'deflate') {
+    if (algorithm !== 'deflate') {
       throw new Error(`Unsupported compression algorithm: ${algorithm}`);
     }
     
@@ -1316,8 +1238,8 @@ self.onmessage = async function(e) {
       };
 
       // 3. Plaintext = [0xDE,0x02][method] + compressed data (method inside AEAD, authenticated)
-      const methodByte = compressionResult.algorithm === 'gzip' ? 1
-        : compressionResult.algorithm === 'deflate' ? 2 : 0;
+      // method: 0 = none, 2 = deflate. 1 (gzip) is retired with envelope v5 and never produced.
+      const methodByte = compressionResult.algorithm === 'deflate' ? 2 : 0;
       const framed = new Uint8Array(3 + compressionResult.compressedData.length);
       framed[0] = 0xDE; framed[1] = 0x02; framed[2] = methodByte;
       framed.set(compressionResult.compressedData, 3);

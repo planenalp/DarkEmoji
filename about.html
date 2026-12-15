@@ -51,7 +51,8 @@
         }
         .about-container h2:first-of-type { margin-top: 4px; }
         .about-container p { margin: 8px 0; }
-        .about-container ul { margin: 8px 0 8px 22px; }
+        .about-container ul, .about-container ol { margin: 8px 0 8px 22px; }
+        .about-container ol { list-style-type: decimal; }
         .about-container li { margin: 5px 0; }
         .callout {
             background: var(--input-bg);
@@ -143,11 +144,26 @@
         <p data-k="pwdB"></p>
 
         <h2 data-k="s3"></h2>
-        <ul>
-            <li data-k="aes"></li>
-            <li data-k="cha"></li>
-        </ul>
-        <p data-k="aead"></p>
+        <p data-k="procIntro"></p>
+        <p><strong data-k="encFlowT"></strong></p>
+        <ol>
+            <li data-k="e1"></li>
+            <li data-k="e2"></li>
+            <li data-k="e3"></li>
+            <li data-k="e4"></li>
+            <li data-k="e5"></li>
+            <li data-k="e6"></li>
+            <li data-k="e7"></li>
+            <li data-k="e8"></li>
+        </ol>
+        <p><strong data-k="decFlowT"></strong></p>
+        <ol>
+            <li data-k="d1"></li>
+            <li data-k="d2"></li>
+            <li data-k="d3"></li>
+            <li data-k="d4"></li>
+        </ol>
+        <p data-k="procTrust"></p>
 
         <h2 data-k="s4"></h2>
         <ul>

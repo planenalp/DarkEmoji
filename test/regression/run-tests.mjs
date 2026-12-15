@@ -440,7 +440,7 @@ async function main() {
     assertEq(res.content, 'not secret', 'no-password content');
   });
 
-  test('头字段拒绝：版本不是 0x04 → null', async () => {
+  test('头字段拒绝：版本不是 0x05 → null', async () => {
     const salt = fromHex(headerParams.salt);
     const good = env.buildEnvelopeHeaderBytes({ ...headerParams, salt });
     const goodGlyphs = env.encodeEnvelopeHeader(good, headerAlphabet);
