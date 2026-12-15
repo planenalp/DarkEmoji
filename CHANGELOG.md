@@ -3,6 +3,15 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 加密格式自信封 v4 起不向后兼容：v3 及更早的密文一律作废（项目铁律：不做旧格式兼容）。
 
+## 2026-12-15 · 待推送（UI 恢复 bug 修复，本地已提交）
+
+**修复：解密后 Maximum 等 Argon2id 密文的选项显示为 Standard**
+
+- 根因：`extractEncryptionParametersInWorker()` 从密文头解析参数后，返回对象里漏了 `selectedKdf`；`setDecryptionOptions()` 因此把 KDF 回落到默认 PBKDF2，而 Maximum 其余档位（AES + Base1024 + v12.0）恰好等于 Standard，预设判定命中 Standard。解密本身不受影响（真实参数始终从密文头读取）。
+- 修复：提取函数补回 `selectedKdf: header.kdfKey`，Argon2id 档位现在能正确恢复→亮起 Maximum。
+- 回归：新增一条测试断言 Argon2id 头能还原 kdfKey 且提取函数回传 selectedKdf；全套 18/18 passed。
+- 注：加密格式未变，测试向量无需重生成。
+
 ## 2026-12-15 · 第八次推送（09:14）
 
 **About 第四节选项小标题与菜单标签统一**

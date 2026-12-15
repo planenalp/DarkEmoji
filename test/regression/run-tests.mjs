@@ -361,6 +361,33 @@ async function main() {
     assertEq(hex(res.contentBytes), hex(binBytes), 'binary roundtrip bytes');
   });
 
+  test('参数提取：Argon2id 头能还原 kdfKey，且提取函数回传 selectedKdf（防 Maximum 显示为 Standard）', async () => {
+    // 1) decodeEnvelopeHeader 必须从 Argon2id-1024 档位还原出正确的 kdfKey
+    const salt = fromHex('0f0e0d0c0b0a09080706050403020100');
+    const fields = new Uint8Array(14);
+    fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = env.ENVELOPE_VERSION;
+    fields[2] = 1;
+    fields[3] = env.ENVELOPE_ALGORITHM_KEYS.indexOf('AES-256-GCM');
+    fields[4] = env.ENVELOPE_ITERATION_KEYS.indexOf('Iterations-1M');
+    fields[5] = env.ENVELOPE_BASE_KEYS.indexOf('Base1024');
+    fields[6] = env.ENVELOPE_VERSION_KEYS.indexOf('Emoji-v12.0');
+    fields[7] = env.ENVELOPE_KDF_KEYS.indexOf('Argon2id-1024');
+    let len = 128;
+    for (let i = 0; i < 6; i++) { fields[8 + i] = len % 256; len = Math.floor(len / 256); }
+    const headerBytes = new Uint8Array(30);
+    headerBytes.set(salt, 0);
+    for (let i = 0; i < 14; i++) headerBytes[16 + i] = fields[i] ^ env.envelopeFieldStreamByte(salt, i);
+    const glyphs = env.encodeEnvelopeHeader(headerBytes, headerAlphabet);
+    const hb = env.decodeEnvelopeHeader(glyphs, headerAlphabet);
+    assertEq(hb.kdfKey, 'Argon2id-1024', 'kdfKey decoded from header');
+
+    // 2) 提取函数必须把 header.kdfKey 作为 selectedKdf 回传（否则 setDecryptionOptions 回落到 PBKDF2）
+    const src = readFileSync(path.join(ROOT, 'src/js/emojiCipher.js'), 'utf8');
+    if (!/selectedKdf:\s*header\.kdfKey/.test(src)) {
+      throw new Error('extractEncryptionParametersInWorker must pass selectedKdf: header.kdfKey');
+    }
+  });
+
   test('篡改检测：改一个正文字形 → 解密必须失败（AEAD）', async () => {
     const { cipherText } = await pipelineEncrypt({
       password: 'pw-3', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',

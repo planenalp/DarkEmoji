@@ -1291,6 +1291,9 @@ async function extractEncryptionParametersInWorker(inputContent, onProgress = ()
       selectedIterations: header.iterationKey,
       selectedBase: header.baseKey,
       selectedEmojiVersion: header.versionKey,
+      // Pass the KDF tier from the header so setDecryptionOptions can restore
+      // Argon2id (e.g. Maximum) instead of falling back to PBKDF2.
+      selectedKdf: header.kdfKey,
       hasPassword: header.hasPassword,
       header
     };
