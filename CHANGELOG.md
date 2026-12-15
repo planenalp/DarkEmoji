@@ -9,7 +9,8 @@
 
 - 根因：`extractEncryptionParametersInWorker()` 从密文头解析参数后，返回对象里漏了 `selectedKdf`；`setDecryptionOptions()` 因此把 KDF 回落到默认 PBKDF2，而 Maximum 其余档位（AES + Base1024 + v12.0）恰好等于 Standard，预设判定命中 Standard。解密本身不受影响（真实参数始终从密文头读取）。
 - 修复：提取函数补回 `selectedKdf: header.kdfKey`，Argon2id 档位现在能正确恢复→亮起 Maximum。
-- 回归：新增一条测试断言 Argon2id 头能还原 kdfKey 且提取函数回传 selectedKdf；全套 18/18 passed。
+- 影响范围（真实提取函数 + 真实头部字节诊断确认）：只要是 KDF 档位丢失、且其余 4 项（算法/迭代/基数/版本）恰好凑成 Standard，UI 就会塌缩为 Standard。因此不止 Maximum——「自定义 Argon2 内存档但其它保持 Standard 值」同样会中招。纯 PBKDF2 的自定义组合（如 5M/Base512、ChaCha）恢复本来就正确，不受影响。
+- 回归：升级为参数化测试，直接调真实提取函数覆盖 Standard / Custom 默认 / Maximum / Argon2 其余同 Standard / Argon2 自定义 / ChaCha 自定义 6 种组合，断言 5 个档位全部从头部正确还原；全套 18/18 passed。
 - 注：加密格式未变，测试向量无需重生成。
 
 ## 2026-12-15 · 第八次推送（09:14）

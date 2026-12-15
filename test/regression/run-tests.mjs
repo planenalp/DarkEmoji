@@ -21,6 +21,7 @@ import { CompressionStream, DecompressionStream } from 'node:stream/web';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -61,8 +62,10 @@ function loadEnvelope() {
   ENVELOPE_HEADER_BITS_PER_CHAR, ENVELOPE_HEADER_CHARS, NO_PASSWORD_SECRET,
   optionAlgorithmSelectionMap, optionIterationsCountMap, optionBaseValueMap,
   ENVELOPE_ALGORITHM_KEYS, ENVELOPE_ITERATION_KEYS, ENVELOPE_BASE_KEYS,
-  ENVELOPE_KDF_KEYS, ENVELOPE_VERSION_KEYS
+  ENVELOPE_KDF_KEYS, ENVELOPE_VERSION_KEYS, extractEncryptionParametersInWorker
 };`;
+  // loadEmojiLibrary's Node branch calls require('fs'); expose it to the Function scope.
+  globalThis.require = globalThis.require || createRequire(import.meta.url);
   new Function(src + tail)();
   return globalThis.__env;
 }
@@ -361,30 +364,39 @@ async function main() {
     assertEq(hex(res.contentBytes), hex(binBytes), 'binary roundtrip bytes');
   });
 
-  test('参数提取：Argon2id 头能还原 kdfKey，且提取函数回传 selectedKdf（防 Maximum 显示为 Standard）', async () => {
-    // 1) decodeEnvelopeHeader 必须从 Argon2id-1024 档位还原出正确的 kdfKey
-    const salt = fromHex('0f0e0d0c0b0a09080706050403020100');
-    const fields = new Uint8Array(14);
-    fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = env.ENVELOPE_VERSION;
-    fields[2] = 1;
-    fields[3] = env.ENVELOPE_ALGORITHM_KEYS.indexOf('AES-256-GCM');
-    fields[4] = env.ENVELOPE_ITERATION_KEYS.indexOf('Iterations-1M');
-    fields[5] = env.ENVELOPE_BASE_KEYS.indexOf('Base1024');
-    fields[6] = env.ENVELOPE_VERSION_KEYS.indexOf('Emoji-v12.0');
-    fields[7] = env.ENVELOPE_KDF_KEYS.indexOf('Argon2id-1024');
-    let len = 128;
-    for (let i = 0; i < 6; i++) { fields[8 + i] = len % 256; len = Math.floor(len / 256); }
-    const headerBytes = new Uint8Array(30);
-    headerBytes.set(salt, 0);
-    for (let i = 0; i < 14; i++) headerBytes[16 + i] = fields[i] ^ env.envelopeFieldStreamByte(salt, i);
-    const glyphs = env.encodeEnvelopeHeader(headerBytes, headerAlphabet);
-    const hb = env.decodeEnvelopeHeader(glyphs, headerAlphabet);
-    assertEq(hb.kdfKey, 'Argon2id-1024', 'kdfKey decoded from header');
-
-    // 2) 提取函数必须把 header.kdfKey 作为 selectedKdf 回传（否则 setDecryptionOptions 回落到 PBKDF2）
-    const src = readFileSync(path.join(ROOT, 'src/js/emojiCipher.js'), 'utf8');
-    if (!/selectedKdf:\s*header\.kdfKey/.test(src)) {
-      throw new Error('extractEncryptionParametersInWorker must pass selectedKdf: header.kdfKey');
+  test('参数提取：所有档位（含 Argon2 自定义）从头部完整还原，防 UI 塌缩为 Standard', async () => {
+    // The UI preset is recomputed from these restored values; any missing tier makes a
+    // custom combo collapse onto Standard. Drive the REAL extractor across representative tiers.
+    const cases = [
+      { id: 'Standard',       algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'PBKDF2' },
+      { id: 'Custom-default', algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-100k', baseKey: 'Base64',   versionKey: 'Emoji-v4.0',  kdfKey: 'PBKDF2' },
+      { id: 'Maximum',        algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'Argon2id-1024' },
+      { id: 'Argon-std-like', algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'Argon2id-256' },
+      { id: 'Argon-custom',   algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base512',  versionKey: 'Emoji-v11.0', kdfKey: 'Argon2id-256' },
+      { id: 'ChaCha-custom',  algorithmKey: 'ChaCha20-Poly1305',iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'PBKDF2' },
+    ];
+    for (const c of cases) {
+      const salt = fromHex('0f0e0d0c0b0a09080706050403020100');
+      const fields = new Uint8Array(14);
+      fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = env.ENVELOPE_VERSION; fields[2] = 1;
+      fields[3] = env.ENVELOPE_ALGORITHM_KEYS.indexOf(c.algorithmKey);
+      fields[4] = env.ENVELOPE_ITERATION_KEYS.indexOf(c.iterationKey);
+      fields[5] = env.ENVELOPE_BASE_KEYS.indexOf(c.baseKey);
+      fields[6] = env.ENVELOPE_VERSION_KEYS.indexOf(c.versionKey);
+      fields[7] = env.ENVELOPE_KDF_KEYS.indexOf(c.kdfKey);
+      let len = 128;
+      for (let i = 0; i < 6; i++) { fields[8 + i] = len % 256; len = Math.floor(len / 256); }
+      const headerBytes = new Uint8Array(30);
+      headerBytes.set(salt, 0);
+      for (let i = 0; i < 14; i++) headerBytes[16 + i] = fields[i] ^ env.envelopeFieldStreamByte(salt, i);
+      const glyphs = env.encodeEnvelopeHeader(headerBytes, headerAlphabet);
+      const p = await env.extractEncryptionParametersInWorker(glyphs);
+      if (!p) throw new Error(c.id + ': extractor returned null');
+      assertEq(p.selectedAlgorithm, c.algorithmKey, c.id + ' algorithm');
+      assertEq(p.selectedIterations, c.iterationKey, c.id + ' iterations');
+      assertEq(p.selectedBase, c.baseKey, c.id + ' base');
+      assertEq(p.selectedEmojiVersion, c.versionKey, c.id + ' version');
+      assertEq(p.selectedKdf, c.kdfKey, c.id + ' kdf');
     }
   });
 
