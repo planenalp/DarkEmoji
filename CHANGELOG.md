@@ -3,6 +3,17 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 加密格式自信封 v4 起不向后兼容：v3 及更早的密文一律作废（项目铁律：不做旧格式兼容）。
 
+## 2026-12-15 · 第十四次推送（17:55）
+
+**iPhone「下载后上传按钮永久失灵」根治：iOS 下载改走 navigator.share 分享面板**
+
+- 现象：iPhone 上只要发生过一次 blob 下载（点过 Download 即触发，无需下载完成），之后所有点击上传按钮都打不开文件选择器（日志实锤：点击同毫秒收到 cancel），刷新页面才能恢复；Chrome iOS 必现，Safari 不出现。
+- 根因：`<a download>` blob 下载在 iOS 浏览器外壳（Safari 下载 UI / Chrome iOS 自家下载管理器）关闭面板后残留脏的模态呈现状态，毒化同文档内后续文件选择器；属浏览器外壳 bug（WebKit Bug 321847 家族；Chrome iOS 下载模块 crbug 1027058 家族），页面 JS 无法清除。
+- 修复：`iosShareViaSheet()` —— 仅 iOS（含 iPadOS 伪装 Mac 特判）且 `navigator.canShare({files})` 支持时，用 `navigator.share({files:[file]})` 交付文件（走另一个呈现控制器，坏状态机根本不被触发）；分享失败/不支持自动回退原 `<a download>` 路径。两处下载入口（普通下载、大文件分块下载）接入。安卓/桌面行为零变化。
+- 排查过程（多轮弯路，已全部回滚未入库）：①下载后重建 input → 面板悬置期换元素无效；②cancel/transition 吞点击、程序化重试打开 → 真机 100% 复现证明 iOS 直接无视非手势打开且毒化后续点击；③保留 blob URL 不回收 → 无效；④检测中毒签名自动刷新自愈 → 有效但治标，根治后删除。最终 `git checkout` 丢弃全部未提交实验，在第十三次推送基线上仅重做 share 方案（+51/−3）。
+- 关键认知：iOS Chrome/Safari 的「上传偶需点两次」是 WebKit Bug 321847 通病（弹窗吃掉用户激活，下一次点击必成），与本次「下载后永久失灵」是两个独立问题；后者才是 Chrome iOS 下载管理器 bug。
+- 验证：Playwright 仿真桌面/安卓走原路径不变、iOS 分享面板拿到原文件名、iOS 下载→上传链路弹窗正常；用户 iPhone Chrome + Safari 双浏览器实测正常。
+
 ## 2026-12-15 · 第十三次推送（15:22）
 
 **iPhone 两个暗 bug 修复：Paste 转圈死等 + 键盘弹出时输入框底边高频跳动**
