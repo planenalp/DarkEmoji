@@ -91,9 +91,14 @@ html {
     box-sizing: border-box;
 }
 
+/* Form controls do not inherit the font by default; force the site font stack. */
+button, input, textarea, select {
+    font-family: inherit;
+}
+
 body {
     background-color: var(--bg-color);
-    /* font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; */
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     min-height: 100vh;  /* legacy fallback */
     min-height: 100dvh; /* Use dynamic viewport height as minimum */
     /* Remove fixed height to allow body to expand naturally */
@@ -786,7 +791,6 @@ input[type="text"] {
     padding: 10px;
     min-height: auto;
     height: 40px;
-    font-family: inherit;
     font-size: 16px;
     color: var(--text-color);
     background: var(--input-bg);
