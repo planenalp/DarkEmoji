@@ -1019,6 +1019,10 @@ async function copyInputToClipboard() {
     }
 }
 
+// Latest paste attempt per textarea (unique token), so a late-arriving
+// clipboard read from an abandoned attempt never overwrites a newer one.
+const latestPasteAttempt = new WeakMap();
+
 // Paste text from clipboard (Return success indicator)
 async function pasteFromClipboard(textarea) {
     // Find the corresponding paste button element
@@ -1035,34 +1039,71 @@ async function pasteFromClipboard(textarea) {
         pasteButton.classList.add('is-processing');
     }
     
+    const attempt = Symbol('paste-attempt');
+    latestPasteAttempt.set(textarea, attempt);
+    const clearProcessing = () => {
+        if (pasteButton) {
+            pasteButton.classList.remove('is-processing');
+        }
+    };
+    
     try {
         // Process paste asynchronously in a microtask to avoid freezing the UI
         await new Promise(resolve => setTimeout(resolve, 10));
         
-        const text = await navigator.clipboard.readText();
-        // Check if text was actually read (clipboard might be empty or denied)
-        if (typeof text === 'string') { 
-        textarea.value = text;
-            // Manually trigger input event AFTER changing value
-            textarea.dispatchEvent(new Event('input', { bubbles: true })); 
-            
-            // Remove loading state
-            if (pasteButton) {
-                pasteButton.classList.remove('is-processing');
+        const readPromise = navigator.clipboard.readText();
+        
+        // iOS Safari quirk: if the user ignores or dismisses the system
+        // "Paste" confirmation bubble, the readText() promise never settles
+        // (neither resolves nor rejects), which used to leave the button
+        // spinning until a page reload. Race it against a 5s deadline that
+        // only stops the spinner -- the pending promise is kept below so a
+        // late tap on the bubble still fills the field.
+        let timedOut = false;
+        let timeoutId;
+        const deadline = new Promise(resolve => {
+            timeoutId = setTimeout(() => { timedOut = true; resolve(undefined); }, 5000);
+        });
+        
+        const text = await Promise.race([readPromise, deadline]);
+        clearTimeout(timeoutId);
+        
+        if (!timedOut) {
+            // A newer paste attempt for this field superseded this one: its
+            // result already owns the field, so drop this stale read.
+            if (latestPasteAttempt.get(textarea) !== attempt) return false;
+            // Check if text was actually read (clipboard might be empty or denied)
+            if (typeof text === 'string') {
+                clearProcessing();
+                textarea.value = text;
+                // Manually trigger input event AFTER changing value
+                textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                return true; // Indicate success
             }
-            return true; // Indicate success
+            
+            clearProcessing();
+            return false; // Indicate failure (no text read)
         }
         
-        // Remove loading state
-        if (pasteButton) {
-            pasteButton.classList.remove('is-processing');
-        }
-        return false; // Indicate failure (no text read)
+        // Timed out: stop the spinner, but keep listening. If the still
+        // pending read resolves later (user tapped the iOS "Paste" bubble
+        // late), fill the field then -- unless a newer paste attempt for the
+        // same field has superseded this one.
+        clearProcessing();
+        readPromise.then(lateText => {
+            if (latestPasteAttempt.get(textarea) !== attempt) return;
+            // Only fill while the field is still untouched: if the user typed
+            // something manually after the timeout, a late bubble tap must not
+            // overwrite it.
+            if (textarea.value === '' && typeof lateText === 'string' && lateText !== '') {
+                textarea.value = lateText;
+                textarea.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        }).catch(() => { /* late permission denial: nothing to do */ });
+        
+        return false; // Indicate the paste has not completed within the deadline
     } catch (err) {
-        // Remove loading state
-        if (pasteButton) {
-            pasteButton.classList.remove('is-processing');
-        }
+        clearProcessing();
         
         if (textarea === password) {
             console.error('Failed to paste password: ', err);
@@ -3422,19 +3463,42 @@ function handleMobileInputFocus(event) {
     let debounceId = 0;
     let caretId = 0;
 
+    // Keyboard-show/hide feedback-loop guard (seen on iPhone with the iOS
+    // "Paste" bubble open): shrinking the section can make Safari dismiss
+    // the keyboard, restoring it makes Safari re-show the keyboard, whose
+    // viewport resize re-runs the layout -> the box bottom oscillates at
+    // high frequency. If the keyboard state keeps flipping, freeze the
+    // layout as-is until the field is blurred.
+    let lastKeyboardVisible = null;
+    let layoutFrozen = false;
+    const kbFlips = [];
+
     const resetSection = () => {
         sectionElement.style.maxHeight = '';
         sectionElement.style.overflowY = '';
     };
 
     const applyLayout = (instantScroll) => {
-        if (document.activeElement !== focusedElement) return;
+        if (document.activeElement !== focusedElement || layoutFrozen) return;
         if (!focusedElement.classList.contains('expanded')) {
             resetSection();
             return;
         }
 
         const keyboardVisible = window.innerHeight > vv.height + 50;
+        if (lastKeyboardVisible !== null && keyboardVisible !== lastKeyboardVisible) {
+            const now = Date.now();
+            kbFlips.push(now);
+            while (kbFlips.length && now - kbFlips[0] > 1500) kbFlips.shift();
+            if (kbFlips.length >= 3) {
+                // Rapid oscillation: stop reacting; keep the last layout so the
+                // page neither shrinks nor scrolls until the next focus.
+                layoutFrozen = true;
+                return;
+            }
+        }
+        lastKeyboardVisible = keyboardVisible;
+
         if (!keyboardVisible) {
             resetSection();
             return;
