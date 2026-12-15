@@ -3,6 +3,17 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 加密格式自信封 v4 起不向后兼容：v3 及更早的密文一律作废（项目铁律：不做旧格式兼容）。
 
+## 2026-12-15 · 第十九次推送（23:08）
+
+**全站字体统一**
+
+- `body` 的系统字体栈（原被注释掉）正式启用，作为全站唯一字体来源：`-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`。
+- 新增全局规则 `button, input, textarea, select { font-family: inherit }`，修复表单控件不继承字体、各自用浏览器默认字体的问题（原本三个输入框的灰字因此不一致）。
+- 主站 index / about 共用此 CSS：标题、副标题、菜单按钮、页脚 About/语言/GitHub、input/output/password 三个框及其占位灰字全部统一。
+- `404.html` 独立的 h1/p 中文字体栈改为同一套系统字体栈（页面内容是英文，原字体栈本就回退 sans-serif）。
+- 清理 `input[type=text]` 上冗余的局部 `font-family: inherit`（已被全局规则覆盖）。
+- 真机验证：三个框灰字一致、按钮数字无换行/错位，index/about/404 三页字形协调。
+
 ## 2026-12-15 · 第十八次推送（21:52）
 
 **开源协议：MIT**
