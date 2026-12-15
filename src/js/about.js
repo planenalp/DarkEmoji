@@ -42,7 +42,7 @@
             aboutLink: 'About'
         },
         'zh-Hans': {
-            mainTitle: '暗表情',
+            mainTitle: 'DarkEmoji',
             sub: '把文字与文件变成 Emoji · 工作原理与安全说明',
             intro: 'DarkEmoji 在你的浏览器本地把文本或文件转换成一长串 Emoji，解密时再还原。内容不会上传到任何服务器。',
             s1: '一、两种模式',
@@ -80,7 +80,7 @@
             aboutLink: '关于'
         },
         'zh-Hant': {
-            mainTitle: '暗表情',
+            mainTitle: 'DarkEmoji',
             sub: '把文字與檔案變成 Emoji · 工作原理與安全說明',
             intro: 'DarkEmoji 在你的瀏覽器本地把文字或檔案轉換成一長串 Emoji，解密時再還原。內容不會上傳到任何伺服器。',
             s1: '一、兩種模式',
@@ -118,7 +118,7 @@
             aboutLink: '關於'
         },
         ja: {
-            mainTitle: 'ダーク絵文字',
+            mainTitle: 'DarkEmoji',
             sub: 'テキストとファイルを Emoji に · 仕組みとセキュリティ',
             intro: 'DarkEmoji はブラウザ内でテキストやファイルを長い Emoji 文字列に変換し、復号時に元に戻します。内容がサーバーへ送信されることはありません。',
             s1: '1. 2 つのモード',
@@ -156,7 +156,7 @@
             aboutLink: '概要'
         },
         ko: {
-            mainTitle: '다크이모지',
+            mainTitle: 'DarkEmoji',
             sub: '텍스트와 파일을 Emoji로 · 작동 원리와 보안',
             intro: 'DarkEmoji는 브라우저에서 텍스트나 파일을 긴 Emoji 문자열로 변환하고, 복호화 시 원래대로 되돌립니다. 내용은 어떤 서버로도 업로드되지 않습니다.',
             s1: '1. 두 가지 모드',
@@ -194,7 +194,7 @@
             aboutLink: '정보'
         },
         ru: {
-            mainTitle: 'Тёмные эмодзи',
+            mainTitle: 'DarkEmoji',
             sub: 'Текст и файлы в Emoji · как это работает и безопасность',
             intro: 'DarkEmoji прямо в браузере превращает текст или файл в длинную строку Emoji и восстанавливает его при расшифровке. Содержимое не загружается ни на какой сервер.',
             s1: '1. Два режима',
