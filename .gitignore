@@ -11,7 +11,9 @@ emoji-generate-tool/
 .bak-deadcode/
 
 # 测试样本数据（体积大，页面不引用）
-test/
+test/*
+# 但回归测试契约（冻结向量 + 运行器）要随仓库分发，是可复现的格式锚
+!test/regression/
 
 # 本地 HTTPS 测试服务与证书（含私钥，绝不上传）
 dev/

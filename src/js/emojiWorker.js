@@ -795,7 +795,7 @@ async function decryptChaCha20Poly1305(ciphertext, key, nonce) {
  * @param {string} algorithmName Algorithm to use
  * @returns {Promise<{iv: Uint8Array, ciphertext: ArrayBuffer}>} Encrypted data
  */
-async function encryptData(plaintext, key, algorithmName) {
+async function encryptData(plaintext, key, algorithmName, ivOverride) {
   let ivLength;
   let cryptoAlgorithm;
 
@@ -809,7 +809,10 @@ async function encryptData(plaintext, key, algorithmName) {
     throw new Error(`Unsupported encryption algorithm: ${algorithmName}`);
   }
 
-  const iv = crypto.getRandomValues(new Uint8Array(ivLength));
+  // 测试可注入固定 iv（生产走随机）；长度不符时退回随机，绝不产出弱密文
+  const iv = (ivOverride instanceof Uint8Array && ivOverride.length === ivLength)
+    ? ivOverride.slice()
+    : crypto.getRandomValues(new Uint8Array(ivLength));
 
   // ChaCha20-Poly1305：原生优先 + JS 回退（Chromium 不支持 raw 方式导入该算法密钥）
   if (algorithmName === CHACHA_ALGORITHM_NAME) {
@@ -1271,7 +1274,7 @@ self.onmessage = async function(e) {
 
     // Handle encrypt task
     else if (data.task === 'encrypt') {
-      const { payload, payloadBytesBuffer, key, algorithmName } = data;
+      const { payload, payloadBytesBuffer, key, algorithmName, iv: ivOverride } = data;
 
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 0 });
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 10, subtask: 'converting' });
@@ -1326,7 +1329,7 @@ self.onmessage = async function(e) {
         subtask: 'encrypting',
         compressionInfo: compressionInfo
       });
-      const { iv, ciphertext } = await encryptData(framed, key, algorithmName);
+      const { iv, ciphertext } = await encryptData(framed, key, algorithmName, ivOverride);
       await __coopYield();
 
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 100 });
