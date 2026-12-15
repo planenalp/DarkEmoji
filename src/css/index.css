@@ -1854,3 +1854,38 @@ input[type="text"]:focus {
 #optionEmojiVersion .mode-btn-menu {
     min-width: 0;
 }
+
+/* === toast: top-center floating hint ===
+   Follows the theme's active-state inversion pair instead of fixed colors:
+   dark theme = #face64 yellow bg + black text,
+   light theme = black bg + #face64 yellow text.
+   (Reuses --title-active-bg / --title-active-color, which already encode
+   exactly that per-theme inversion.) */
+#darkEmojiToastContainer {
+    position: fixed;
+    top: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 99999;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+}
+
+.dark-emoji-toast {
+    padding: 10px 18px;
+    border-radius: 8px;
+    font-size: 14px;
+    line-height: 1.4;
+    max-width: 80vw;
+    background: var(--title-active-bg);
+    color: var(--title-active-color);
+    box-shadow: 0 4px 12px var(--shadow-color);
+    opacity: 0;
+    transition: opacity 0.2s;
+}
+
+.dark-emoji-toast.visible {
+    opacity: 1;
+}

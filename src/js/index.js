@@ -4256,23 +4256,28 @@ function setDecryptionOptions(options) {
 // Note: this was originally called in several places but never defined,
 // so error handling threw a ReferenceError and aborted the whole operation (button stuck disabled).
 // This is a self-contained toast that auto-dismisses after 3s.
+// Styling (including the theme-aware yellow/black inversion) lives in
+// .dark-emoji-toast / #darkEmojiToastContainer in index.css, so the toast
+// repaints with the theme instead of using hardcoded colors.
 function showToast(message, type = 'info') {
     try {
         let container = document.getElementById('darkEmojiToastContainer');
         if (!container) {
             container = document.createElement('div');
             container.id = 'darkEmojiToastContainer';
-            container.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:99999;display:flex;flex-direction:column;gap:8px;pointer-events:none;';
             document.body.appendChild(container);
         }
         const toast = document.createElement('div');
-        const colors = { error: '#e74c3c', warning: '#e67e22', info: '#4a7dbd' };
+        toast.className = 'dark-emoji-toast';
+        // 'type' is kept for call-site compatibility (info / error / warning);
+        // all variants share the same theme-inverted look, so it only lands as
+        // a data attribute for debugging.
+        toast.dataset.toastType = type;
         toast.textContent = message;
-        toast.style.cssText = 'padding:10px 18px;border-radius:8px;color:#fff;font-size:14px;line-height:1.4;max-width:80vw;box-shadow:0 4px 12px rgba(0,0,0,0.3);background:' + (colors[type] || colors.info) + ';opacity:0;transition:opacity 0.2s;';
         container.appendChild(toast);
-        requestAnimationFrame(() => { toast.style.opacity = '1'; });
+        requestAnimationFrame(() => { toast.classList.add('visible'); });
         setTimeout(() => {
-            toast.style.opacity = '0';
+            toast.classList.remove('visible');
             setTimeout(() => toast.remove(), 250);
         }, 3000);
     } catch (e) {
