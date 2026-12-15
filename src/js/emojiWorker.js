@@ -1,35 +1,35 @@
 // Worker script for handling intensive cryptographic operations
 // This includes BaseN encoding, PBKDF2 key derivation, and other CPU-intensive tasks
 
-// Argon2id 实现（argon2-browser 打包版，WASM 已内联为 base64，因此 blob worker 也能用）。
-// - http/https：importScripts 加载 src/js/argon2-bundled.min.js
-// - file://：createWorkerCompat 把同一份源码作为前缀注入，此时全局已存在
+// Argon2id implementation (argon2-browser bundle; the WASM is inlined as base64, so blob workers work too).
+// - http/https: importScripts loads src/js/argon2-bundled.min.js
+// - file://: createWorkerCompat injects the same source as a prefix, so the global already exists
 if (typeof self.argon2 === 'undefined') {
   try {
     if (typeof importScripts === 'function') {
       importScripts('./argon2-bundled.min.js');
     }
   } catch (error) {
-    // 静默降级：只有真正选择 Argon2id 时才会报出明确错误
+    // Silently degrade: a clear error is only raised if Argon2id is actually chosen
   }
 }
 
-// 词表缓存：主线程每个词表只发送一次（registerEmojiLibrary），后续任务只带 libraryKey；
-// 兼容直接携带 emojiLibrary 的调用（例如回退到一次性 worker 的路径）。
+// Library cache: the main thread sends each library once (registerEmojiLibrary); later tasks only send libraryKey;
+// calls that carry emojiLibrary directly are also supported (e.g. the one-shot worker fallback).
 const __emojiLibraryCache = Object.create(null);
 function resolveEmojiLibrary(data) {
   if (data && Array.isArray(data.emojiLibrary)) return data.emojiLibrary;
   const key = data && data.libraryKey;
   const lib = key ? __emojiLibraryCache[key] : null;
   if (!lib) {
-    throw new Error('词表尚未注册到 worker' + (key ? '（libraryKey=' + key + '）' : '，且未携带 emojiLibrary'));
+    throw new Error('Library not registered in worker' + (key ? ' (libraryKey=' + key + ')' : ', and no emojiLibrary provided'));
   }
   return lib;
 }
 
-// 字母表选取顺序：按字形 UTF-8 字节数升序（同字节数按词表原序，即码位升序）。
-// 加密端与解密端对同一份词表算出完全相同的顺序，取前 baseN 个作为正文字母表。
-// 选最便宜的字形 = 每个字形占的字节最少，因此密文最小；该顺序是公开规则，不依赖密钥。
+// Alphabet order: glyphs sorted by UTF-8 byte length ascending (ties keep library order, i.e. codepoint order).
+// Encrypt and decrypt compute the exact same order over the same library and take the first baseN as the body alphabet.
+// Cheapest glyphs = fewest bytes per glyph, hence smallest ciphertext; the order is a public rule, independent of the key.
 const __alphabetOrderCache = Object.create(null);
 function getCostOrderedIndices(libraryKey, emojiLibrary) {
   const key = libraryKey || '';
@@ -49,26 +49,26 @@ function getCostOrderedIndices(libraryKey, emojiLibrary) {
   return order;
 }
 
-// ChaCha20-Poly1305 的纯 JS 实现（@noble/ciphers 打包版）。
-// - http/https：worker 内用 importScripts 加载 src/js/chacha20-poly1305.js
-// - file://：Blob worker 无法 importScripts 相对路径，由 createWorkerCompat 把同一份
-//   源码作为前缀注入到 worker 源码中，此时全局已存在，无需加载。
+// Pure-JS ChaCha20-Poly1305 (@noble/ciphers bundle).
+// - http/https: the worker uses importScripts to load src/js/chacha20-poly1305.js
+// - file://: a Blob worker cannot importScripts relative paths, so createWorkerCompat
+//   injects the same source as a prefix; the global already exists, no loading needed.
 if (typeof self.__darkEmojiChacha === 'undefined') {
   try {
     if (typeof importScripts === 'function') {
       importScripts('./chacha20-poly1305.js');
     }
   } catch (error) {
-    // 静默降级：只有真正用到 ChaCha20-Poly1305 且原生不可用时才会报出明确错误
+    // Silently degrade: a clear error is only raised when ChaCha is actually used and no native impl is available
   }
 }
 
 
-// base64 → 原始字节（分块 atob，避免一次性产生巨型中间字符串）
+// base64 -> raw bytes (chunked atob, avoids one giant intermediate string)
 function base64ToBytesWorker(base64) {
   const clean = base64.replace(/\s+/g, '');
   const out = new Uint8Array(Math.floor((clean.length * 3) / 4) + 3);
-  const CHUNK = 4 * 1024 * 1024; // 4M 个 base64 字符/块（4 的倍数）
+  const CHUNK = 4 * 1024 * 1024; // 4M base64 chars per chunk (multiple of 4)
   let written = 0;
   for (let i = 0; i < clean.length; i += CHUNK) {
     const part = clean.slice(i, Math.min(i + CHUNK, clean.length));
@@ -89,9 +89,9 @@ function stringToUint8Array(str) {
 }
 
 /**
- * 使用GZIP压缩数据
- * @param {Uint8Array} data 要压缩的数据
- * @returns {Promise<Uint8Array>} 压缩后的数据
+ * Compress data with GZIP
+ * @param {Uint8Array} data Data to compress
+ * @returns {Promise<Uint8Array>} The compressed data
  */
 async function compressWithGzip(data) {
   try {
@@ -111,7 +111,7 @@ async function compressWithGzip(data) {
       totalLength += value.length;
     }
     
-    // 合并所有块
+    // Merge all chunks
     const result = new Uint8Array(totalLength);
     let offset = 0;
     for (const chunk of output) {
@@ -121,15 +121,15 @@ async function compressWithGzip(data) {
     
     return result;
   } catch (error) {
-    console.error('GZIP压缩失败:', error);
+    console.error('GZIP compression failed:', error);
     throw error;
   }
 }
 
 /**
- * 使用Deflate压缩数据
- * @param {Uint8Array} data 要压缩的数据
- * @returns {Promise<Uint8Array>} 压缩后的数据
+ * Compress data with Deflate
+ * @param {Uint8Array} data Data to compress
+ * @returns {Promise<Uint8Array>} The compressed data
  */
 async function compressWithDeflate(data) {
   try {
@@ -149,7 +149,7 @@ async function compressWithDeflate(data) {
       totalLength += value.length;
     }
     
-    // 合并所有块
+    // Merge all chunks
     const result = new Uint8Array(totalLength);
     let offset = 0;
     for (const chunk of output) {
@@ -159,23 +159,23 @@ async function compressWithDeflate(data) {
     
     return result;
   } catch (error) {
-    console.error('Deflate压缩失败:', error);
+    console.error('Deflate compression failed:', error);
     throw error;
   }
 }
 
 /**
- * 自动选择最佳压缩算法并压缩数据
- * @param {Uint8Array} data 要压缩的数据
- * @returns {Promise<{compressedData: Uint8Array, algorithm: string, compressionRatio: number}>} 压缩结果
+ * Pick the best compression algorithm automatically and compress
+ * @param {Uint8Array} data Data to compress
+ * @returns {Promise<{compressedData: Uint8Array, algorithm: string, compressionRatio: number}>} Compression result
  */
 
-// ---------- 流式解密：边读文件边解码，避免把整段（可能上 GB 的）密文当字符串驻留 ----------
-// 设计要点：
-//  * 每次只处理“到当前块末尾之前”的字形簇，尾部保留 KEEP 个 UTF-16 单元不处理，
-//    这样即使切点落在某个 emoji 中间（ZWJ 序列最长约 35 单元），下一块拼回来仍能正确分段。
-//  * 位缓冲/字节缓冲跨块延续，块边界与字节边界无关也没问题。
-//  * 公开头在文件开头：跳过固定 24 个字形后，按头部记录的字节数精确截断。
+// ---------- Streaming decryption: decode while reading, avoid keeping an (possibly GB-sized) ciphertext string ----------
+// Design notes:
+//  * Each pass only processes grapheme clusters up to (but not including) the block tail, keeping KEEP UTF-16 units back,
+//    so even if the cut lands mid-emoji (ZWJ sequences are up to ~35 units), the next block reassembles it correctly.
+//  * The bit/byte buffers carry across blocks; block boundaries need not align with byte boundaries.
+//  * The public header is at the file start: skip the fixed 24 glyphs and truncate by the recorded byte length.
 let streamDecodeSession = null;
 
 function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative = false, options = {}) {
@@ -189,8 +189,8 @@ function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative =
 
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   const mask = (1 << bitsPerChar) - 1;
-  const KEEP = 256; // 保留尾部单元数（远大于任何单个字形簇）
-  const skipChars = Math.max(0, options.skipChars || 0); // 跳过开头的公开头字形
+  const KEEP = 256; // keep this many trailing units (far more than any single grapheme cluster)
+  const skipChars = Math.max(0, options.skipChars || 0); // skip the leading public-header glyphs
   let graphemesSeen = 0;
 
   let pending = '';
@@ -225,7 +225,7 @@ function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative =
 
   const stats = () => ({ bytes: byteIndex, matched, skipped });
 
-  // 同步处理 pending（用于加密自检，不能 await，否则会拖慢编码循环）
+  // Process pending synchronously (used by the encrypt self-check; must not await or it slows the loop)
   const pushSync = (text) => {
     pending += text;
     if (pending.length <= KEEP * 2) return;
@@ -256,7 +256,7 @@ function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative =
     return { push: pushSync, finish: finishSync, stats };
   }
 
-  // 协作式（流式解密用）：处理期间定期让出，支持暂停/继续/停止
+  // Cooperative (streaming decrypt): yield periodically so pause/resume/stop works
   const drainCooperative = async () => {
     const keepFrom = pending.length - KEEP;
     let pos = 0;
@@ -291,9 +291,9 @@ function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative =
   };
 }
 
-// ---- 暂停 / 继续 / 停止控制 ----
-// 思路：重循环里定期 __coopYield()，通过 setTimeout 让出事件循环，
-// 这样 worker 才能收到主线程发来的 control 消息（无需 SharedArrayBuffer）。
+// ---- Pause / resume / stop control ----
+// Idea: call __coopYield() periodically in hot loops, yielding the event loop via setTimeout,
+// so the worker can receive control messages from the main thread (no SharedArrayBuffer needed).
 let __pauseRequested = false;
 let __stopRequested = false;
 
@@ -308,15 +308,15 @@ async function __coopYield() {
     await new Promise(resolve => setTimeout(resolve, 40));
   }
   if (__stopRequested) throw new Error('__STOPPED__');
-  // 关键：即使没有暂停/停止，也要让出到“宏任务队列”。
-  // 否则 await 一个已 resolve 的 promise 只会让出微任务，
-  // worker 的 message 事件（宏任务）永远轮不到，控制消息就无法被处理。
+  // Key: even without pause/stop, yield to the macrotask queue.
+  // Otherwise awaiting an already-resolved promise only yields microtasks, and
+  // the worker's message events (macrotasks) never run, so control messages are never processed.
   await new Promise(resolve => setTimeout(resolve, 0));
 }
 
 
-// 把“已解码的正文”走完剩余解密流程：拆 IV → AEAD 解密 → 解压 → 解析容器（文件名/类型/内容）。
-// 单串解密与流式解密共用，保证两条路径行为完全一致。
+// Finish the remaining decryption for decoded body bytes: split IV -> AEAD decrypt -> decompress -> parse container.
+// Shared by single-string and streaming decryption so both paths behave identically.
 function uint8ArrayToBinaryString(bytes) {
   const CHUNK = 0x8000;
   let out = '';
@@ -331,21 +331,21 @@ async function decryptDecodedBytes(combinedData, key, algorithm) {
 
   const ivLength = 12;
   if (combinedData.length < ivLength + 16) {
-    throw new Error(`解码后数据太短(${combinedData.length}字节)，无法提取 IV 与认证标签`);
+    throw new Error(`Decoded data too short (${combinedData.length} bytes) to extract IV and auth tag`);
   }
   const iv = combinedData.slice(0, ivLength);
   const ciphertext = combinedData.slice(ivLength);
 
   self.postMessage({ type: 'progress', task: 'decrypt', progress: 70, subtask: 'decrypting_start' });
-  // 公开头里记录了正文字节数，解码端按此精确截断，不再需要“去尾 0x00 重试”
+  // The header records the body byte count; decode truncates exactly, no more trailing-0x00 retry
   const decrypted = await decryptData(ciphertext, key, iv, algorithm);
   await __coopYield();
   self.postMessage({ type: 'progress', task: 'decrypt', progress: 85, subtask: 'decrypting_complete' });
 
-  // 明文 = [0xDE,0x02][method] + 压缩数据。method 在 AEAD 内部 → 受认证保护。
+  // Plaintext = [0xDE,0x02][method] + compressed data. method is inside AEAD -> authenticated.
   const bytes = new Uint8Array(decrypted);
   if (!(bytes.length >= 3 && bytes[0] === 0xDE && bytes[1] === 0x02)) {
-    throw new Error('密文格式不受支持：缺少信封标记');
+    throw new Error('Unsupported ciphertext format: missing envelope marker');
   }
   const method = bytes[2];
   let payload = bytes.subarray(3);
@@ -353,19 +353,19 @@ async function decryptDecodedBytes(combinedData, key, algorithm) {
   self.postMessage({ type: 'progress', task: 'decrypt', progress: 90, subtask: 'decompressing_start' });
   if (method === 1) payload = await decompressData(payload, 'gzip');
   else if (method === 2) payload = await decompressData(payload, 'deflate');
-  else if (method !== 0) throw new Error(`未知的压缩方式标记: ${method}`);
+  else if (method !== 0) throw new Error(`Unknown compression method marker: ${method}`);
   self.postMessage({ type: 'progress', task: 'decrypt', progress: 95, subtask: 'decompressing_complete' });
 
-  // 容器：[flags][nameLen u16 LE][name UTF-8][content]
-  if (payload.length < 3) throw new Error('载荷过短，缺少容器头');
+  // Container: [flags][nameLen u16 LE][name UTF-8][content]
+  if (payload.length < 3) throw new Error('Payload too short: missing container header');
   const flags = payload[0];
   const nameLen = payload[1] | (payload[2] << 8);
-  if (payload.length < 3 + nameLen) throw new Error('载荷损坏：文件名长度越界');
+  if (payload.length < 3 + nameLen) throw new Error('Corrupt payload: filename length out of bounds');
   const filename = new TextDecoder().decode(payload.subarray(3, 3 + nameLen)) || 'decrypted.txt';
   const contentBytes = payload.subarray(3 + nameLen);
   const isBinary = (flags & 1) === 1;
 
-  // 二进制直接把原始字节交回主线程（不再转 base64，省一次 1.33x 的巨型字符串）
+  // Binary: hand raw bytes back to the main thread (no base64, saves a 1.33x giant string)
   if (isBinary) {
     return { filename, isBinary: true, content: '', contentBytes: contentBytes.slice() };
   }
@@ -376,7 +376,7 @@ async function compressData(data) {
   try {
     self.postMessage({ type: 'progress', task: 'compress', progress: 0, subtask: 'starting' });
     
-    // 报告原始大小
+    // Report the original size
     const originalSize = data.length;
     self.postMessage({ 
       type: 'progress', 
@@ -389,26 +389,26 @@ async function compressData(data) {
       }
     });
     
-    // 并行执行两种压缩方法
+    // Run both compression methods
     self.postMessage({ type: 'progress', task: 'compress', progress: 10, subtask: 'comparing' });
-    // 串行而不是 Promise.all：对大文件来说两个压缩结果同时驻留会多占一整个文件的缓冲，
-    // 这在大文件加密时很容易触发 OOM。串行只多一点耗时，内存峰值显著下降。
-    await __coopYield(); // 支持暂停/停止：压缩前先检查一次
+    // Serial, not Promise.all: holding both results at once doubles the buffer for large files,
+    // which easily triggers OOM. Serial costs a bit more time but sharply lowers peak memory.
+    await __coopYield(); // pause/stop support: check once before compressing
     const gzipData = await compressWithGzip(data);
-    await __coopYield(); // gzip 与 deflate 之间让出（压缩是原生调用，中途无法打断）
+    await __coopYield(); // yield between gzip and deflate (native compression cannot be interrupted)
     const deflateData = await compressWithDeflate(data);
     await __coopYield();
     
     self.postMessage({ type: 'progress', task: 'compress', progress: 70, subtask: 'selecting' });
     
-    // 计算压缩率
+    // Compute the compression ratio
     const gzipSize = gzipData.length;
     const deflateSize = deflateData.length;
     
     const gzipRatio = (1 - gzipSize / originalSize) * 100;
     const deflateRatio = (1 - deflateSize / originalSize) * 100;
     
-    // 报告两种算法的比较结果
+    // Report the comparison of the two algorithms
     self.postMessage({ 
       type: 'progress', 
       task: 'compress', 
@@ -430,9 +430,9 @@ async function compressData(data) {
     let algorithm;
     let compressionRatio;
 
-    // 在「原样 / gzip / deflate」三者中选最小的。
-    // 不可压缩数据（已压缩文件、随机字节、已经 base64 的二进制）压缩后可能反而更大，
-    // 旧逻辑只在 gzip 和 deflate 之间选，会选中“更大”的结果；现在允许直接不压缩。
+    // Pick the smallest of none / gzip / deflate.
+    // Incompressible data (already-compressed files, random bytes, base64'd binary) can grow when compressed;
+    // the old logic only chose between gzip/deflate and could pick a larger result; now none is allowed.
     const candidates = [
       { data, algorithm: 'none', size: originalSize, ratio: 0 },
       { data: gzipData, algorithm: 'gzip', size: gzipSize, ratio: gzipRatio },
@@ -446,7 +446,7 @@ async function compressData(data) {
     algorithm = best.algorithm;
     compressionRatio = best.ratio;
     
-    // 最终报告选择的算法和压缩率
+    // Finally report the chosen algorithm and ratio
     self.postMessage({ 
       type: 'progress', 
       task: 'compress', 
@@ -467,8 +467,8 @@ async function compressData(data) {
       compressionRatio
     };
   } catch (error) {
-    console.error('压缩失败:', error);
-    // 如果压缩失败，返回原始数据
+    console.error('Compression failed:', error);
+    // On compression failure, return the original data
     return {
       compressedData: data,
       algorithm: 'none',
@@ -498,23 +498,23 @@ async function compressData(data) {
 /**
  * Derives a key using PBKDF2 with progress reporting
  * @param {string} password The password string
- * @param {string} saltString 兼容旧调用的字符串盐（可省略）
+ * @param {string} saltString String salt kept for old callers (optional)
  * @param {number} iterations The number of iterations
- * @param {ArrayBuffer} saltBytes 二进制盐（优先使用；= 16 字节随机盐 + 4 字节头部档位）
+ * @param {ArrayBuffer} saltBytes Binary salt (preferred; = 16-byte random salt + 4 header tier bytes)
  * @returns {Promise<ArrayBuffer>} The derived key material
  */
 async function deriveKeyPBKDF2(password, saltString, iterations, saltBytes) {
   const passwordBuffer = stringToUint8Array(password);
   const saltBuffer = saltBytes ? new Uint8Array(saltBytes) : stringToUint8Array(saltString || '');
   if (saltBuffer.length === 0) {
-    throw new Error('PBKDF2 盐值不能为空');
+    throw new Error('PBKDF2 salt must not be empty');
   }
   
-  // 迭代次数上限（防御性）：正常情况下迭代数来自固定选项（最高 5000 万），
-  // 这里再兜一层，避免任何异常/被篡改的离谱数值让浏览器卡死。
+  // Defensive iteration cap: normally iterations come from fixed options (up to 50M);
+  // this guards against an abnormal/tampered absurd value freezing the browser.
   const PBKDF2_MAX_ITERATIONS = 100000000;
   if (!Number.isFinite(iterations) || iterations <= 0 || iterations > PBKDF2_MAX_ITERATIONS) {
-    throw new Error(`非法的迭代次数: ${iterations}（允许范围 1 - ${PBKDF2_MAX_ITERATIONS}）`);
+    throw new Error(`Invalid iteration count: ${iterations} (allowed 1 - ${PBKDF2_MAX_ITERATIONS})`);
   }
   
   try {
@@ -527,10 +527,10 @@ async function deriveKeyPBKDF2(password, saltString, iterations, saltBytes) {
       ['deriveBits']
     );
     
-    // PBKDF2 无法分块执行，进度只能真实上报“开始 / 完成”，不再用 setTimeout 伪造 25/50/75%。
+    // PBKDF2 cannot be chunked, so progress only reports start/done — no fake 25/50/75% via setTimeout.
     self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 0 });
     
-    // 正确执行单一的PBKDF2操作，一次性完成所有迭代
+    // Run a single PBKDF2 operation covering all iterations at once
     const derivedBits = await crypto.subtle.deriveBits(
       {
         name: 'PBKDF2',
@@ -597,22 +597,22 @@ async function hkdfExpand(ikm, info, length) {
   return okm.buffer.slice(0, length);
 }
 
-/* ==================== ChaCha20-Poly1305 双路径实现 ====================
- * 目标：优先调用浏览器原生 WebCrypto，失败/不可用时回退到 @noble/ciphers 纯 JS 实现。
+/* ==================== ChaCha20-Poly1305 dual-path implementation ====================
+ * Goal: prefer the browser's native WebCrypto; fall back to the @noble/ciphers pure-JS implementation.
  *
- * 背景（Chrome/Chromium 实测）：
- *   - 算法名 "ChaCha20-Poly1305" 是被识别的，但 importKey('raw', ...) 会抛
+ * Background (measured on Chrome/Chromium):
+ *   - The name "ChaCha20-Poly1305" is recognized, but importKey('raw', ...) throws
  *     NotSupportedError: Unsupported import key format for algorithm
- *   - 可用路径是 JWK 导入：{ kty: 'oct', k: base64url(key) }，且不能携带 alg 成员
- *     （带 alg 会报 alg member inconsistent）
- *   - 输出格式与 RFC 8439 一致：ciphertext || 16 字节 tag
+ *   - The working path is JWK import: { kty: 'oct', k: base64url(key) }, without an alg member
+ *     (an alg member raises "alg member inconsistent")
+ *   - Output matches RFC 8439: ciphertext || 16-byte tag
  * ==================================================================== */
 
 const CHACHA_ALGORITHM_NAME = 'ChaCha20-Poly1305';
 const CHACHA_NONCE_LENGTH = 12;
 const CHACHA_KEY_LENGTH = 32;
 
-// undefined = 尚未探测；'raw' / 'jwk' = 可用的原生导入格式；null = 原生不可用
+// undefined = not probed yet; 'raw'/'jwk' = usable native import format; null = native unavailable
 let nativeChaChaKeyFormat;
 
 function toUint8Array(value) {
@@ -649,20 +649,20 @@ function getChaChaJsImpl() {
 }
 
 /**
- * 探测当前浏览器原生 ChaCha20-Poly1305 支持哪种密钥导入格式（结果缓存）
+ * Probe which key import format the browser's native ChaCha20-Poly1305 supports (cached)
  * @returns {Promise<'raw'|'jwk'|null>}
  */
 async function detectNativeChaChaKeyFormat() {
   if (nativeChaChaKeyFormat !== undefined) return nativeChaChaKeyFormat;
 
-  const probeKey = new Uint8Array(CHACHA_KEY_LENGTH); // 全零密钥仅用于探测能力
+  const probeKey = new Uint8Array(CHACHA_KEY_LENGTH); // all-zero key, used only to probe capability
 
   try {
     await crypto.subtle.importKey('raw', probeKey, CHACHA_ALGORITHM_NAME, false, ['encrypt']);
     nativeChaChaKeyFormat = 'raw';
     return nativeChaChaKeyFormat;
   } catch (error) {
-    // 继续尝试 JWK
+    // Try JWK next
   }
 
   try {
@@ -684,12 +684,12 @@ async function detectNativeChaChaKeyFormat() {
 async function importNativeChaChaKey(key, usages) {
   const format = await detectNativeChaChaKeyFormat();
   if (!format) {
-    throw new Error('当前浏览器不支持原生 ChaCha20-Poly1305 密钥导入');
+    throw new Error('Native ChaCha20-Poly1305 key import is unsupported in this browser');
   }
   const rawKey = toUint8Array(key);
   if (rawKey.byteLength !== CHACHA_KEY_LENGTH) {
     throw new Error(
-      `ChaCha20-Poly1305 需要 ${CHACHA_KEY_LENGTH} 字节密钥，实际 ${rawKey.byteLength} 字节`
+      `ChaCha20-Poly1305 needs a ${CHACHA_KEY_LENGTH}-byte key, got ${rawKey.byteLength}`
     );
   }
   const keyData =
@@ -720,9 +720,9 @@ async function nativeChaChaDecrypt(ciphertext, key, nonce) {
 function jsChaChaEncrypt(plaintext, key, nonce) {
   const impl = getChaChaJsImpl();
   if (!impl) {
-    throw new Error('ChaCha20-Poly1305 的 JS 后备实现未加载（缺少 chacha20-poly1305.js）');
+    throw new Error('ChaCha20-Poly1305 JS fallback not loaded (missing chacha20-poly1305.js)');
   }
-  // 传入副本：@noble/ciphers 内部按引用持有 key/nonce
+  // Pass copies: @noble/ciphers holds key/nonce by reference internally
   const cipher = impl(toUint8Array(key).slice(), toUint8Array(nonce).slice());
   return toArrayBuffer(cipher.encrypt(toUint8Array(plaintext)));
 }
@@ -730,14 +730,14 @@ function jsChaChaEncrypt(plaintext, key, nonce) {
 function jsChaChaDecrypt(ciphertext, key, nonce) {
   const impl = getChaChaJsImpl();
   if (!impl) {
-    throw new Error('ChaCha20-Poly1305 的 JS 后备实现未加载（缺少 chacha20-poly1305.js）');
+    throw new Error('ChaCha20-Poly1305 JS fallback not loaded (missing chacha20-poly1305.js)');
   }
   const cipher = impl(toUint8Array(key).slice(), toUint8Array(nonce).slice());
   return toArrayBuffer(cipher.decrypt(toUint8Array(ciphertext)));
 }
 
 /**
- * 加密：原生优先，失败回退 JS
+ * Encrypt: native first, fall back to JS on failure
  * @returns {Promise<ArrayBuffer>} ciphertext || tag
  */
 async function encryptChaCha20Poly1305(plaintext, key, nonce) {
@@ -748,7 +748,7 @@ async function encryptChaCha20Poly1305(plaintext, key, nonce) {
       return ciphertext;
     } catch (error) {
       console.warn(
-        '[ChaCha20-Poly1305] 原生加密失败，回退 JS 实现:',
+        '[ChaCha20-Poly1305] native encrypt failed, falling back to JS:',
         error && error.message
       );
     }
@@ -759,8 +759,8 @@ async function encryptChaCha20Poly1305(plaintext, key, nonce) {
 }
 
 /**
- * 解密：原生优先，任何原生错误都回退 JS（原生失败常意味着密码错误，JS 路径给出更准确的结论）
- * @returns {Promise<ArrayBuffer>} 明文
+ * Decrypt: native first, any native error falls back to JS (native failure usually means wrong password; JS is more precise)
+ * @returns {Promise<ArrayBuffer>} Plaintext
  */
 async function decryptChaCha20Poly1305(ciphertext, key, nonce) {
   const format = await detectNativeChaChaKeyFormat();
@@ -772,7 +772,7 @@ async function decryptChaCha20Poly1305(ciphertext, key, nonce) {
     } catch (error) {
       nativeError = error;
       console.warn(
-        '[ChaCha20-Poly1305] 原生解密失败，尝试 JS 实现:',
+        '[ChaCha20-Poly1305] native decrypt failed, trying JS:',
         error && error.message
       );
     }
@@ -784,7 +784,7 @@ async function decryptChaCha20Poly1305(ciphertext, key, nonce) {
     const reason = nativeError
       ? `${nativeError.message} / ${error.message}`
       : error.message;
-    throw new Error(`ChaCha20-Poly1305 解密失败: ${reason}`);
+    throw new Error(`ChaCha20-Poly1305 decryption failed: ${reason}`);
   }
 }
 
@@ -809,12 +809,12 @@ async function encryptData(plaintext, key, algorithmName, ivOverride) {
     throw new Error(`Unsupported encryption algorithm: ${algorithmName}`);
   }
 
-  // 测试可注入固定 iv（生产走随机）；长度不符时退回随机，绝不产出弱密文
+  // A fixed IV can be injected for tests (production uses random); fall back to random on length mismatch
   const iv = (ivOverride instanceof Uint8Array && ivOverride.length === ivLength)
     ? ivOverride.slice()
     : crypto.getRandomValues(new Uint8Array(ivLength));
 
-  // ChaCha20-Poly1305：原生优先 + JS 回退（Chromium 不支持 raw 方式导入该算法密钥）
+  // ChaCha20-Poly1305: native first + JS fallback (Chromium rejects raw key import for this algorithm)
   if (algorithmName === CHACHA_ALGORITHM_NAME) {
     self.postMessage({ type: 'progress', task: 'encrypt', progress: 50 });
     const ciphertext = await encryptChaCha20Poly1305(plaintext, key, iv);
@@ -848,29 +848,29 @@ async function encryptData(plaintext, key, algorithmName, ivOverride) {
 }
 
 /**
- * 根据输入字符串大小计算最佳块大小
- * @param {number} inputLength 输入字符串的长度
- * @returns {{chunkSize: number, joinChunkSize: number}} 最佳处理块大小和拼接块大小
+ * Compute the best chunk size from the input string length
+ * @param {number} inputLength Input string length
+ * @returns {{chunkSize: number, joinChunkSize: number}} Best processing and join chunk sizes
  */
-// 加密后自检开关：关闭仅用于性能对比，生产环境保持 true
+// Post-encryption self-check switch: disable only for perf comparison; keep true in production
 const SELF_CHECK_AFTER_ENCRYPT = true;
-// 自检只作用于不超过该字节数的输入（大文件跳过，避免多跑一遍解码）
+// Self-check only applies to inputs up to this many bytes (skipped for large files to avoid a second decode)
 const SELF_CHECK_MAX_BYTES = 4 * 1024 * 1024;
 
 
 /**
- * BaseN 编码（流式）：把字节流直接编成表情符号字符串，并分片返回。
- * @param {Uint8Array} bytes 需要编码的字节数据
- * @param {number} baseN 基数
- * @param {string[]} emojiLibrary 完整表情符号库
- * @param {number[]} realIndices BaseN编码使用的表情符号索引
- * @param {string} headerString 公开头字形（固定 24 个，位于密文最前面）
- * @returns {string} 最终的加密表情符号字符串
+ * BaseN encoding (streaming): encode bytes directly into an emoji string, returning it in chunks.
+ * @param {Uint8Array} bytes Byte data to encode
+ * @param {number} baseN The base
+ * @param {string[]} emojiLibrary The full emoji library
+ * @param {number[]} realIndices Emoji indices used for BaseN encoding
+ * @param {string} headerString Public-header glyphs (fixed 24, at the ciphertext front)
+ * @returns {string} The final encrypted emoji string
  */
 async function combineBaseN(bytes, baseN, emojiLibrary, realIndices, headerString) {
-  // 编码全部流式完成，并按片返回。
-  // 这样单个密文字符串不会超过 V8 上限（约 5.37 亿字符）：100MB 输入的密文约 8 亿字符，
-  // 只有分片才能绕开；而分片仍然是一条连续的 BaseN 位流（公开头在最前面），解密端逐块连续解码即可。
+  // Encoding is fully streaming and returned chunk-by-chunk.
+  // This keeps a single ciphertext string under V8's ~537M-char limit: a 100MB input yields ~800M chars,
+  // only chunking avoids it; the chunks are still one continuous BaseN bit stream (header first), decoded sequentially.
   const bitsPerChar = Math.log2(baseN);
   if (!Number.isInteger(bitsPerChar)) {
     throw new Error(`Base ${baseN} is not a power of 2.`);
@@ -880,22 +880,22 @@ async function combineBaseN(bytes, baseN, emojiLibrary, realIndices, headerStrin
     throw new Error(`Worker: Real emoji alphabet (size ${alphabet.length}) too small for Base${baseN}.`);
   }
 
-  const CHUNK_CHARS = 4 * 1024 * 1024;      // 每片约 400 万字符
-  const JOIN_THRESHOLD = 8 * 1024 * 1024;   // 小于该长度仍返回单个字符串（保持旧行为）
-  // 输入字节超过 4MB 时，密文字符串必然超过数千万字符，改为一产出一片就直接发给主线程，
-  // 避免最后一次性 postMessage 一个近 GB 的对象（那会直接卡死/爆内存）。
+  const CHUNK_CHARS = 4 * 1024 * 1024;      // ~4M chars per chunk
+  const JOIN_THRESHOLD = 8 * 1024 * 1024;   // below this, still return a single string (old behavior)
+  // Inputs over 4MB produce tens of millions of chars, so each chunk is posted to the main thread directly,
+  // avoiding one final postMessage of a ~GB object (which would freeze/oom).
   const STREAM_TO_MAIN = bytes.length > 4 * 1024 * 1024;
   const mask = (1 << bitsPerChar) - 1;
 
   const chunks = [];
-  // 公开头（24 个字形）永远在最前面，正文 BaseN 位流紧随其后
+  // The public header (24 glyphs) always comes first; the body BaseN bit stream follows
   let buffer = headerString || '';
   let totalChars = 0;
 
-  // 自检：用解密侧同一个流式解码器把密文再解一遍，与原始字节逐字节比对。
-  // 代价约等于多跑一遍解码：大文件上很明显，而大文件的加密/解密本身走的就是同一条流式路径，
-  // 自检的边际收益低，因此只对中小输入启用（阈值 4MB）。可用 SELF_CHECK_MAX_BYTES 调整。
-  // 自检解码必须跳过公开头（固定 24 个字形），否则头部字形可能被误当成正文符号
+  // Self-check: decode the ciphertext again with the same streaming decoder and compare byte-for-byte.
+  // It costs roughly a second decode, which is heavy on large files (which already use the same streaming path),
+  // so it is only enabled for small/medium inputs (4MB threshold; adjustable via SELF_CHECK_MAX_BYTES).
+  // The self-check decode must skip the public header (24 glyphs) or those glyphs would be misread as body symbols
   const ENVELOPE_HEADER_GLYPHS = 24;
   const selfCheckDecoder = (SELF_CHECK_AFTER_ENCRYPT && bytes.length <= SELF_CHECK_MAX_BYTES)
     ? createEmojiStreamDecoder(realIndices, emojiLibrary, baseN, false, { skipChars: headerString ? ENVELOPE_HEADER_GLYPHS : 0 })
@@ -925,7 +925,7 @@ async function combineBaseN(bytes, baseN, emojiLibrary, realIndices, headerStrin
   const PROGRESS_STEP = Math.max(1, Math.floor(totalBytes / 20));
 
   for (let i = 0; i < totalBytes; i++) {
-    if ((i & 0x3FFFF) === 0) await __coopYield(); // 每约 256KB 让出，支持暂停/停止及时响应
+    if ((i & 0x3FFFF) === 0) await __coopYield(); // yield every ~256KB for responsive pause/stop
     bitBuffer = (bitBuffer << 8) | bytes[i];
     bitCount += 8;
     while (bitCount >= bitsPerChar) {
@@ -944,15 +944,15 @@ async function combineBaseN(bytes, baseN, emojiLibrary, realIndices, headerStrin
 
   self.postMessage({ type: 'progress', task: 'baseN', progress: 95, subtask: 'finalizing' });
 
-  // 自检：用解密侧同样的流式解码还原，与原始字节逐字节比对
+  // Self-check: reconstruct with the same streaming decode and compare byte-for-byte
   if (selfCheckDecoder) {
     const restorePost = self.postMessage;
     try {
-      self.postMessage = () => {}; // 屏蔽自检期间解码产生的进度消息
-      const tailChunk = buffer; // 尚未 flush 的最后一片
+      self.postMessage = () => {}; // suppress progress messages emitted by the self-check decode
+      const tailChunk = buffer; // the last unflushed piece
       if (tailChunk) selfCheckDecoder.push(tailChunk);
       const expected = bytes;
-      // 公开头记录了精确字节数：按 expected.length 截断后必须逐字节完全一致
+      // The header records the exact byte count: after truncating to expected.length it must match byte-for-byte
       const back = selfCheckDecoder.finish(expected.length);
       let same = back.length === expected.length;
       if (same) {
@@ -961,14 +961,14 @@ async function combineBaseN(bytes, baseN, emojiLibrary, realIndices, headerStrin
         }
       }
       if (!same) {
-        throw new Error(`SELF_CHECK_FAILED: 还原 ${back.length} 字节，原始 ${expected.length} 字节（base=${baseN}）`);
+        throw new Error(`SELF_CHECK_FAILED: restored ${back.length} bytes, original ${expected.length} bytes (base=${baseN})`);
       }
     } finally {
       self.postMessage = restorePost;
     }
   }
 
-  flushChunk(); // 把最后一片（含盐值）收进去
+  flushChunk(); // flush the final piece (including the salt)
 
   const finalLength = totalChars;
   self.postMessage({ type: 'progress', task: 'baseN', progress: 100, subtask: 'encoding_complete' });
@@ -976,36 +976,36 @@ async function combineBaseN(bytes, baseN, emojiLibrary, realIndices, headerStrin
   if (!STREAM_TO_MAIN && finalLength <= JOIN_THRESHOLD) {
     return chunks.join('');
   }
-  // 非流式模式下分片还在 worker 手里，必须一并返回；流式模式已经逐片发过，这里不再重复
+  // Non-streaming must return the chunks (still held by the worker); streaming already posted them
   return { chunks: STREAM_TO_MAIN ? [] : chunks, length: finalLength, isChunked: true, streamed: STREAM_TO_MAIN };
 }
 
 /**
- * 合并分段加密结果
- * @param {string[]} segments 多个加密段的结果数组
- * @param {string} separator 分段分隔符
- * @returns {string} 合并后的结果
+ * Merge segmented encryption results
+ * @param {string[]} segments Array of encrypted segment results
+ * @param {string} separator Segment separator
+ * @returns {string} The merged result
  */
 
 
 /**
- * 直接合并分段加密结果，不使用分隔符
- * @param {string[]} segments 多个加密段的结果数组
- * @returns {string} 合并后的结果
+ * Merge segmented encryption results directly, without a separator
+ * @param {string[]} segments Array of encrypted segment results
+ * @returns {string} The merged result
  */
 
 
 /**
- * 解压缩数据
- * @param {Uint8Array} compressedData 要解压缩的数据
- * @param {string} algorithm 压缩算法，'gzip'或'deflate'
- * @returns {Promise<Uint8Array>} 解压缩后的数据
+ * Decompress data
+ * @param {Uint8Array} compressedData Data to decompress
+ * @param {string} algorithm Compression algorithm: 'gzip' or 'deflate'
+ * @returns {Promise<Uint8Array>} The decompressed data
  */
 async function decompressData(compressedData, algorithm) {
   try {
     self.postMessage({ type: 'progress', task: 'decompress', progress: 0, subtask: 'starting' });
     
-    // 报告压缩数据大小
+    // Report the compressed data size
     const compressedSize = compressedData.length;
     self.postMessage({ 
       type: 'progress', 
@@ -1022,7 +1022,7 @@ async function decompressData(compressedData, algorithm) {
       throw new Error(`Unsupported compression algorithm: ${algorithm}`);
     }
     
-    // 创建解压缩流
+    // Create the decompression stream
     const ds = new DecompressionStream(algorithm);
     const writer = ds.writable.getWriter();
     writer.write(compressedData);
@@ -1030,7 +1030,7 @@ async function decompressData(compressedData, algorithm) {
     
     self.postMessage({ type: 'progress', task: 'decompress', progress: 30, subtask: 'processing' });
     
-    // 读取解压缩输出
+    // Read the decompressed output
     const output = [];
     const reader = ds.readable.getReader();
     
@@ -1041,7 +1041,7 @@ async function decompressData(compressedData, algorithm) {
       output.push(value);
       totalLength += value.length;
       
-      // 更新进度（仅作估计，因为我们不知道最终大小）
+      // Update progress (an estimate only, since the final size is unknown)
       self.postMessage({ 
         type: 'progress', 
         task: 'decompress', 
@@ -1050,7 +1050,7 @@ async function decompressData(compressedData, algorithm) {
       });
     }
     
-    // 合并所有块
+    // Merge all chunks
     const result = new Uint8Array(totalLength);
     let offset = 0;
     for (const chunk of output) {
@@ -1058,7 +1058,7 @@ async function decompressData(compressedData, algorithm) {
       offset += chunk.length;
     }
     
-    // 最终报告解压缩结果
+    // Finally report the decompression result
     self.postMessage({ 
       type: 'progress', 
       task: 'decompress', 
@@ -1075,7 +1075,7 @@ async function decompressData(compressedData, algorithm) {
     
     return result;
   } catch (error) {
-    console.error('解压缩失败:', error);
+    console.error('Decompression failed:', error);
     throw error;
   }
 }
@@ -1099,7 +1099,7 @@ async function decryptData(ciphertext, key, iv, algorithmName) {
     throw new Error(`Unsupported decryption algorithm: ${algorithmName}`);
   }
 
-  // ChaCha20-Poly1305：原生优先 + JS 回退
+  // ChaCha20-Poly1305: native first + JS fallback
   if (algorithmName === CHACHA_ALGORITHM_NAME) {
     self.postMessage({ type: 'progress', task: 'decrypt', progress: 50 });
     return decryptChaCha20Poly1305(ciphertext, key, iv);
@@ -1107,9 +1107,9 @@ async function decryptData(ciphertext, key, iv, algorithmName) {
 
   try {
     
-    // 记录IV和密文的前几个字节（对调试有帮助）
+    // Log the IV and the first few ciphertext bytes (helpful for debugging)
     
-    // 导入密钥
+    // Import the key
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
       key,
@@ -1119,50 +1119,50 @@ async function decryptData(ciphertext, key, iv, algorithmName) {
     );
     
     
-    // 开始解密
+    // Start decryption
     self.postMessage({ type: 'progress', task: 'decrypt', progress: 50 });
     
     let plaintext;
     try {
-      // 添加额外的try-catch，以便捕获具体的解密错误
+      // Extra try-catch to capture the specific decryption error
       plaintext = await crypto.subtle.decrypt(
         { name: cryptoAlgorithm.name, iv: iv },
         cryptoKey,
         ciphertext
       );
     } catch (specificError) {
-      console.error("Web Crypto解密操作失败:", specificError);
-      // OperationError 表示 AEAD 校验失败：密钥不对（密码错误）或数据被改动/截断
+      console.error("Web Crypto decryption failed:", specificError);
+      // OperationError means AEAD verification failed: wrong key (wrong password) or altered/truncated data
       const reason =
         specificError && specificError.name === 'OperationError'
-          ? 'AEAD 校验失败（密码错误或数据已损坏）'
-          : `${specificError.name}: ${specificError.message || '未知错误'}`;
-      throw new Error(`Web Crypto 解密失败: ${reason}`);
+          ? 'AEAD verification failed (wrong password or corrupted data)'
+          : `${specificError.name}: ${specificError.message || 'unknown error'}`;
+      throw new Error(`Web Crypto decryption failed: ${reason}`);
     }
     
-    // 记录解密结果
+    // Log the decryption result
     if (plaintext.byteLength > 0) {
       const firstBytes = new Uint8Array(plaintext.slice(0, 8));
     }
     
-    // 移除过早的100%进度报告，每个子任务不应该直接报告100%
+    // Remove premature 100% reports; subtasks should not report 100% on their own
     // self.postMessage({ type: 'progress', task: 'decrypt', progress: 100 });
     
     return plaintext;
   } catch (error) {
-    console.error("解密函数失败:", error.message, error.stack);
-    // 不再层层加 "Decryption failed:" 前缀，避免出现
-    // "Decryption failed: Web Crypto 解密失败: ..." 这种套娃信息
+    console.error("Decrypt function failed:", error.message, error.stack);
+    // No longer wrap with a repeated "Decryption failed:" prefix, to avoid
+    // nested messages like "Decryption failed: Web Crypto decryption failed: ..."
     if (error instanceof Error) throw error;
     throw new Error(String(error));
   }
 }
 
 /**
- * 单次流式完成「BaseN 解码」（不在字母表内的字形自动跳过）。
- * 大密文下如果先拼出整串再解码会多占一整份内存（数亿字符时就是几百 MB），
- * 这里合并成一遍遍历。
- * @returns {Uint8Array} 解码后的字节
+ * One-pass streaming BaseN decode (glyphs not in the alphabet are skipped).
+ * Concatenating the whole string first would cost an extra full copy (hundreds of MB for hundreds of millions of chars),
+ * so this merges into a single pass.
+ * @returns {Uint8Array} The decoded bytes
  */
 async function decodeBaseNFromEmojiString(inputString, realIndices, emojiLibrary, base, options = {}) {
   const bitsPerChar = Math.log2(base);
@@ -1188,7 +1188,7 @@ async function decodeBaseNFromEmojiString(inputString, realIndices, emojiLibrary
   };
 
   let bitBuffer = 0, bitCount = 0, byteIndex = 0, matched = 0, skipped = 0;
-  // skipChars：跳过开头 N 个字形（公开头），无需切出副本来省内存
+  // skipChars: skip the leading N glyphs (public header) without slicing a copy to save memory
   const skipChars = Math.max(0, options.skipChars || 0);
   const byteLimit = (typeof options.byteLimit === 'number' && options.byteLimit >= 0) ? options.byteLimit : Infinity;
   let graphemesSeen = 0;
@@ -1214,8 +1214,8 @@ async function decodeBaseNFromEmojiString(inputString, realIndices, emojiLibrary
       bitCount = shift;
     }
 
-    // 每约 1% 上报一次，避免大密文解码时进度条长时间不动
-    if ((matched & 0x7FFFF) === 0) await __coopYield(); // 暂停/停止
+    // Report roughly every 1% so the bar doesn't stall on large ciphertexts
+    if ((matched & 0x7FFFF) === 0) await __coopYield(); // pause/stop
     if ((matched & 0xFFFF) === 0) {
       const pct = Math.min(100, Math.floor((consumedUnits / totalUnitsForProgress) * 100));
       if (pct !== lastReportedPct) {
@@ -1233,7 +1233,7 @@ async function decodeBaseNFromEmojiString(inputString, realIndices, emojiLibrary
 self.onmessage = async function(e) {
   const data = e.data;
   if (data && data.type === 'control') {
-    // 控制消息（暂停/继续/停止/复位），在任务进行中也会被处理
+    // Control messages (pause/resume/stop/reset) are handled even mid-task
     if (data.action === 'pause') __pauseRequested = true;
     else if (data.action === 'resume') __pauseRequested = false;
     else if (data.action === 'stop') { __stopRequested = true; __pauseRequested = false; }
@@ -1241,16 +1241,16 @@ self.onmessage = async function(e) {
     return;
   }
 
-  // 注意：绝不能在每个任务开始时 reset 控制标志——
-  // 否则“流式解密里 chunk 与 chunk 之间点下的停止/暂停”会在下一个子任务开始时被吞掉。
-  // 改为：主线程在每次加/解密操作开始前显式发 {type:'control', action:'reset'}。
+  // Note: never reset the control flags at the start of every task —
+  // otherwise a stop/pause clicked between streaming chunks would be swallowed by the next subtask.
+  // Instead, the main thread explicitly sends {type:'control', action:'reset'} before each operation.
 
   try {
 
-    // 注册词表（主线程每个版本只发一次完整词表）
+    // Register a library (the main thread sends each version's full library only once)
     if (data.task === 'registerEmojiLibrary') {
       if (!data.libraryKey || !Array.isArray(data.emojiLibrary)) {
-        throw new Error('registerEmojiLibrary 缺少 libraryKey / emojiLibrary');
+        throw new Error('registerEmojiLibrary missing libraryKey / emojiLibrary');
       }
       __emojiLibraryCache[data.libraryKey] = data.emojiLibrary;
       delete __alphabetOrderCache[data.libraryKey];
@@ -1279,24 +1279,24 @@ self.onmessage = async function(e) {
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 0 });
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 10, subtask: 'converting' });
 
-      // 1. 组装容器：[flags][nameLen u16 LE][name UTF-8][content]
-      //    文本以 UTF-8 原始字节存放、二进制以原始字节存放，都不再走 base64。
+      // 1. Assemble the container: [flags][nameLen u16 LE][name UTF-8][content]
+      //    Text and binary are both stored as raw bytes (UTF-8 for text); no base64 anymore.
       const isBinary = !!(payload && payload.isBinary);
       let contentBytes;
       if (payloadBytesBuffer) {
-        // 文件上传：原始字节（文本文件也走这里，只是容器标记为“文本”，解密时按 UTF-8 还原）
+        // File upload: raw bytes (text files go here too, marked "text" and restored as UTF-8 on decrypt)
         contentBytes = new Uint8Array(payloadBytesBuffer);
       } else if (isBinary) {
         if (payload && typeof payload.base64 === 'string') {
           contentBytes = base64ToBytesWorker(payload.base64);
         } else {
-          throw new Error('二进制内容缺失');
+          throw new Error('Binary content missing');
         }
       } else {
         contentBytes = stringToUint8Array((payload && typeof payload.text === 'string') ? payload.text : '');
       }
       const nameBytes = stringToUint8Array((payload && payload.filename) || 'content.txt');
-      if (nameBytes.length > 0xFFFF) throw new Error('文件名过长');
+      if (nameBytes.length > 0xFFFF) throw new Error('Filename too long');
       const container = new Uint8Array(3 + nameBytes.length + contentBytes.length);
       container[0] = isBinary ? 1 : 0;
       container[1] = nameBytes.length & 0xFF;
@@ -1304,7 +1304,7 @@ self.onmessage = async function(e) {
       container.set(nameBytes, 3);
       container.set(contentBytes, 3 + nameBytes.length);
 
-      // 2. 压缩
+      // 2. Compress
       self.postMessage({ type: 'progress', task: 'encrypt', progress: 20, subtask: 'compressing' });
       const compressionResult = await compressData(container);
 
@@ -1315,7 +1315,7 @@ self.onmessage = async function(e) {
         compressionRatio: compressionResult.compressionRatio.toFixed(2)
       };
 
-      // 3. 明文 = [0xDE,0x02][method] + 压缩数据（method 在 AEAD 内部，受认证保护）
+      // 3. Plaintext = [0xDE,0x02][method] + compressed data (method inside AEAD, authenticated)
       const methodByte = compressionResult.algorithm === 'gzip' ? 1
         : compressionResult.algorithm === 'deflate' ? 2 : 0;
       const framed = new Uint8Array(3 + compressionResult.compressedData.length);
@@ -1363,14 +1363,14 @@ self.onmessage = async function(e) {
 
       try {
         if (!encryptedEmojiString || encryptedEmojiString.length < 10) {
-          throw new Error("加密字符串太短或为空");
+          throw new Error("Ciphertext too short or empty");
         }
         if (key.byteLength !== 32) {
-          throw new Error(`密钥长度不正确: ${key.byteLength}字节, 期望32字节`);
+          throw new Error(`Incorrect key length: ${key.byteLength} bytes, expected 32`);
         }
 
         self.postMessage({ type: 'progress', task: 'baseNDecode', progress: 0, subtask: 'decoding_start' });
-        // 跳过开头的公开头，并按头部记录的正文长度精确截断
+        // Skip the leading public header and truncate by the recorded body length
         const combinedData = await decodeBaseNFromEmojiString(encryptedEmojiString, realIndices, emojiLibrary, baseN, {
           skipChars: skipChars || 0,
           byteLimit: bodyLength
@@ -1388,17 +1388,17 @@ self.onmessage = async function(e) {
           result
         }, result && result.contentBytes ? [result.contentBytes.buffer] : []);
       } catch (error) {
-        console.error("解密过程失败:", error.message, "\n堆栈:", error.stack);
+        console.error("Decryption failed:", error.message, "\nstack:", error.stack);
         self.postMessage({
           success: false,
           type: 'result',
           task: 'decrypt',
-          error: error.message || '解密失败'
+          error: error.message || 'decryption failed'
         });
       }
     }
 
-    // ---- 流式解密任务（大密文文件） ----
+    // ---- Streaming decryption task (large ciphertext files) ----
     else if (data.task === 'decryptStreamInit') {
       try {
         streamDecodeSession = createEmojiStreamDecoder(data.realIndices, resolveEmojiLibrary(data), data.baseN, true, {
@@ -1414,7 +1414,7 @@ self.onmessage = async function(e) {
     }
     else if (data.task === 'decryptStreamChunk') {
       try {
-        if (!streamDecodeSession) throw new Error('流式解码会话未初始化');
+        if (!streamDecodeSession) throw new Error('Streaming decode session not initialized');
         await streamDecodeSession.push(data.chunk);
         self.postMessage({ success: true, type: 'result', task: 'decryptStreamChunk', stats: streamDecodeSession.stats() });
       } catch (e) {
@@ -1424,7 +1424,7 @@ self.onmessage = async function(e) {
     }
     else if (data.task === 'decryptStreamFinal') {
       try {
-        if (!streamDecodeSession) throw new Error('流式解码会话未初始化');
+        if (!streamDecodeSession) throw new Error('Streaming decode session not initialized');
         const byteLimit = streamDecodeSession.byteLimit;
         const combined = await streamDecodeSession.finish(byteLimit);
         streamDecodeSession = null;
@@ -1434,18 +1434,18 @@ self.onmessage = async function(e) {
           result && result.contentBytes ? [result.contentBytes.buffer] : []);
       } catch (e) {
         streamDecodeSession = null;
-        console.error('流式解密失败:', e.message);
+        console.error('Streaming decryption failed:', e.message);
         self.postMessage({ success: false, type: 'result', task: 'decryptStreamFinal', error: e.message });
       }
       return;
     }
 
-    // Argon2id 密钥派生（参数来自公开头：64 MiB / t=3 / p=1）
+    // Argon2id key derivation (parameters from the public header)
     else if (data.task === 'argon2id') {
       const { password, saltBytes, memKiB, timeCost, parallelism } = data;
       self.postMessage({ type: 'progress', task: 'pbkdf2', progress: 0, subtask: 'argon2id' });
       if (typeof self.argon2 === 'undefined' || !self.argon2 || typeof self.argon2.hash !== 'function') {
-        throw new Error('Argon2id 未加载（argon2-bundled.min.js 缺失）');
+        throw new Error('Argon2id not loaded (missing argon2-bundled.min.js)');
       }
       const enc = new TextEncoder().encode(password || '');
       const salt = new Uint8Array(saltBytes);
@@ -1468,13 +1468,13 @@ self.onmessage = async function(e) {
       }, [hash.buffer]);
     }
 
-    // 派生 cipherKey，并按「字节数最少优先」选出正文 BaseN 字母表
+    // Derive cipherKey and select the body BaseN alphabet by fewest-bytes-first
     else if (data.task === 'deriveCipherKeyAndAlphabet') {
       const { keyMaterial, baseN } = data;
       const emojiLibrary = resolveEmojiLibrary(data);
       const order = getCostOrderedIndices(data.libraryKey, emojiLibrary);
       if (!(baseN >= 1) || baseN > order.length) {
-        throw new Error(`基数 ${baseN} 超出词表容量 ${order.length}`);
+        throw new Error(`Base ${baseN} exceeds library capacity ${order.length}`);
       }
 
       self.postMessage({ type: 'progress', task: 'hkdf', progress: 0, subtask: 'cipher' });
@@ -1491,13 +1491,13 @@ self.onmessage = async function(e) {
       }, [cipherKey]);
     }
 
-    // BaseN 编码任务
+    // BaseN encoding task
     else if (data.task === 'combineBaseN') {
       const {
-        dataUint8ArrayBuffer,  // 原始二进制数据
-        baseN,                 // 基数
-        emojiSeedRealIndices,  // BaseN使用的表情符号索引
-        headerString           // 公开头字形（24 个）
+        dataUint8ArrayBuffer,  // raw binary data
+        baseN,                 // base
+        emojiSeedRealIndices,  // emoji indices used for BaseN
+        headerString           // public-header glyphs (24)
       } = data;
       const emojiLibrary = resolveEmojiLibrary(data);
 
@@ -1519,9 +1519,9 @@ self.onmessage = async function(e) {
       });
     }
 
-    // ======== 处理Base64转换相关任务 ========
+    // ======== Handle Base64 conversion tasks ========
 
-    // 基础任务: Base64转换为二进制字符串
+    // Basic task: Base64 to binary string
     else if (data.task === 'base64ToBinaryTask') {
       const { base64String } = data;
       const binaryString = base64ToBinaryWorker(base64String);
@@ -1533,7 +1533,7 @@ self.onmessage = async function(e) {
       });
     }
 
-    // 基础任务: 二进制字符串转换为Base64
+    // Basic task: binary string to Base64
     else if (data.task === 'binaryToBase64Task') {
       const { binaryString } = data;
       const base64String = binaryToBase64Worker(binaryString);
@@ -1545,7 +1545,7 @@ self.onmessage = async function(e) {
       });
     }
 
-    // 高级任务: Base64转换为Unicode文本 (使用UTF-8解码)
+    // Advanced task: Base64 to Unicode text (UTF-8 decode)
     else if (data.task === 'base64ToUnicodeTask') {
       const { base64String } = data;
       const unicodeString = base64ToUnicodeWorker(base64String);
@@ -1557,7 +1557,7 @@ self.onmessage = async function(e) {
       });
     }
 
-    // 高级任务: Unicode文本转换为Base64 (使用UTF-8编码)
+    // Advanced task: Unicode text to Base64 (UTF-8 encode)
     else if (data.task === 'unicodeToBase64Task') {
       const { unicodeString } = data;
       const base64String = unicodeToBase64Worker(unicodeString);
@@ -1582,12 +1582,12 @@ self.onmessage = async function(e) {
 };
 
 
-// ======== 优化的Base64/二进制/Unicode转换系统 =========
+// ======== Optimized Base64 / binary / Unicode conversion =========
 
 /**
- * 基础函数: Base64转换为二进制字符串 (核心操作)
- * @param {string} base64 Base64编码的字符串
- * @returns {string} 二进制字符串
+ * Basic function: Base64 to binary string (core)
+ * @param {string} base64 The Base64-encoded string
+ * @returns {string} The binary string
  */
 function base64ToBinaryWorker(base64) {
   try {
@@ -1598,9 +1598,9 @@ function base64ToBinaryWorker(base64) {
 }
 
 /**
- * 基础函数: 二进制字符串转换为Base64 (核心操作)
- * @param {string} binaryString 二进制字符串
- * @returns {string} Base64编码的字符串
+ * Basic function: binary string to Base64 (core)
+ * @param {string} binaryString The binary string
+ * @returns {string} The Base64-encoded string
  */
 function binaryToBase64Worker(binaryString) {
   try {
@@ -1611,24 +1611,24 @@ function binaryToBase64Worker(binaryString) {
 }
 
 /**
- * 高级函数: Base64转换为Unicode文本 (基于基础函数)
- * @param {string} base64 Base64编码的字符串
- * @returns {string} Unicode文本
+ * Advanced function: Base64 to Unicode text (built on the basic function)
+ * @param {string} base64 The Base64-encoded string
+ * @returns {string} The Unicode text
  */
 function base64ToUnicodeWorker(base64) {
   try {
-    // 1. 先将Base64转换为二进制
+    // 1. Convert Base64 to binary first
     const binaryString = base64ToBinaryWorker(base64);
     
-    // 2. 将二进制字符串转换为Uint8Array
+    // 2. Convert the binary string to Uint8Array
     const len = binaryString.length;
     const bytes = new Uint8Array(len);
     for (let i = 0; i < len; i++) {
       bytes[i] = binaryString.charCodeAt(i);
     }
     
-    // 3. 将Uint8Array解码为Unicode文本
-    const decoder = new TextDecoder(); // 默认使用'utf-8'
+    // 3. Decode the Uint8Array to Unicode text
+    const decoder = new TextDecoder(); // default 'utf-8'
     return decoder.decode(bytes);
   } catch (error) {
     throw new Error('Worker: Failed to decode Base64 content.');
@@ -1636,23 +1636,23 @@ function base64ToUnicodeWorker(base64) {
 }
 
 /**
- * 高级函数: Unicode文本转换为Base64 (基于基础函数)
- * @param {string} unicodeString Unicode文本
- * @returns {string} Base64编码的字符串
+ * Advanced function: Unicode text to Base64 (built on the basic function)
+ * @param {string} unicodeString The Unicode text
+ * @returns {string} The Base64-encoded string
  */
 function unicodeToBase64Worker(unicodeString) {
   try {
-    // 1. 将Unicode文本编码为UTF-8字节
+    // 1. Encode the Unicode text to UTF-8 bytes
     const encoder = new TextEncoder();
     const bytes = encoder.encode(unicodeString);
     
-    // 2. 将UTF-8字节转换为二进制字符串
+    // 2. Convert the UTF-8 bytes to a binary string
     let binaryString = '';
     for (let i = 0; i < bytes.length; i++) {
       binaryString += String.fromCharCode(bytes[i]);
     }
     
-    // 3. 将二进制字符串转换为Base64
+    // 3. Convert the binary string to Base64
     return binaryToBase64Worker(binaryString);
   } catch (error) {
     throw new Error('Worker: Failed to encode Unicode content to Base64.');

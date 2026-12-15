@@ -3,6 +3,18 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 加密格式自信封 v4 起不向后兼容：v3 及更早的密文一律作废（项目铁律：不做旧格式兼容）。
 
+## 2026-12-15 · 第七次推送（09:06）
+
+**格式冻结 + 测试向量 + 自动化回归 + 注释清理**
+
+- 新增回归测试 `test/regression/`：`run-tests.mjs`（Node ≥18，直接驱动真实 emojiWorker / emojiCipher / chacha，无第三方依赖）+ 冻结向量 `vectors.json`。17 项覆盖三类校验——独立交叉校验（ChaCha 对 RFC 8439、PBKDF2/AES-GCM 对 node:crypto、HKDF 手工重算）、冻结向量（信封头 / 13 版成本字母表 SHA-256 摘要 / 3 条端到端确定性密文）、行为校验（往返 / 篡改必失败 / 错密码 / 无密码 / 头字段拒绝）。`.gitignore` 放行 `test/regression/` 入库。
+- worker 加密增加测试用 iv 注入（`encryptData` 第四参 `ivOverride`，可选）；生产不传仍走 `crypto.getRandomValues` 随机，行为不变；`worker-sources.js` 镜像同步重生成。
+- About 页：`optKdf` 补充「密钥派生选择（及其档位）不影响输出体积、只影响耗时」；`sizeB` 明确「密文约为原文的 3–4 倍」（6 语言）。
+- 代码清理：emojiCipher / emojiWorker / index 三个源文件的中文注释全部译为英文，删除 6 处已注释掉的自动滚动死代码块与无意义注释。
+- 本地存档（不入库）：新增 `notes/安全模型.md`、`notes/格式冻结与测试向量.md`。
+
+验证：`node test/regression/run-tests.mjs` → 17/17 passed。
+
 ## 2026-12-15 · 第六次推送（08:15）
 
 **About 页说明重组与勘误**
