@@ -62,12 +62,15 @@
             margin: 12px 0;
         }
         .callout strong { color: var(--title-color); }
-        /* Back button wrapper: full-width row so the icon centers cleanly */
+        /* Back button wrapper: full-width row so the icon centers cleanly.
+           Vertical margins tune the icon's visible edges (40px art inside the
+           44px link, 2px inset each side) to a symmetric 30px gap against the
+           card above (16 + 12 + 2) and the footer below (8 + 20 + 2). */
         .back-wrap {
             width: 100%;
             display: flex;
             justify-content: center;
-            margin: 2px 0 18px;
+            margin: 12px 0 8px;
         }
         /* Back link = favicon face art at full 44x44 (the old hover-circle size).
            No extra hover circle: hovering / keyboard focus just swaps the two
