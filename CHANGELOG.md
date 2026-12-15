@@ -3,6 +3,15 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 加密格式自信封 v4 起不向后兼容：v3 及更早的密文一律作废（项目铁律：不做旧格式兼容）。
 
+## 2026-12-15 · 第十八次推送（21:52）
+
+**开源协议：MIT**
+
+- 新增根目录 `LICENSE`（MIT，Copyright (c) 2026 planenalp），含标准 NO WARRANTY 免责条款；README 中英各加「License / 开源协议」一节。
+- 合规补漏：`argon2-bundled.min.js`（argon2-browser，MIT，底层 PHC 参考实现 Apache-2.0/MIT 双协议）打包时丢失了原件署名头，按 MIT「副本须保留署名」要求补回（署名以官方 LICENSE 为准：Copyright © 2021 Antelle）；`@noble/ciphers` 署名头原本就在，未动。
+- 按惯例重跑 `build_emoji.py` 同步 `worker-sources.js` 镜像（仅署名头传播，无其它变化）；加密格式回归 18/18 通过。
+- GitHub 仓库页将自动显示 MIT 协议标识。
+
 ## 2026-12-15 · 第十七次推送（21:37）
 
 **About 页底部返回图标上下间距改为等距 30px**
