@@ -78,10 +78,8 @@ const translations = {
         alertCopyFailed: 'Failed to copy.',
         alertCopyTooLarge:
             'This ciphertext is too long to copy safely ({0} characters). Please use Download to save it as a file, then drag that file into the decrypt area.',
-        alertEncodeError: 'Encoding failed.',
         alertBase64ToBinaryFailed: 'Failed to convert Base64 to binary data.',
         alertDownloadFailed: 'Download failed.',
-        alertLargeFileProcessError: 'Failed to process the oversized file reference.',
         alertFileTypeNotTxt:
             'In decryption mode only .txt files are supported. Please drop a .txt file and try again.',
         toastDecodeFileFailed: 'Failed to decode the file content. Please check the file format or contents.',
@@ -102,8 +100,6 @@ const translations = {
         outputSizePrediction: 'Estimated output: ≈{0} MB of emoji text  ({1})',
         alertCopyPasswordFailed: 'Failed to copy password.',
         alertPastePasswordFailed: 'Failed to paste password.',
-        alertVeryLargeFile: 'File is too large ({0}MB). For stability, an encrypted link will be created instead of processing the content directly.',
-        alertLargeFileDecrypt: 'This appears to be a large file reference. It cannot be processed directly in the browser. Please use a dedicated tool or try again with a smaller file size.',
         alertReadFileError: 'Error reading file: {0}',
     },
     'zh-Hans': {
@@ -151,10 +147,8 @@ const translations = {
         alertCopyFailed: '复制失败。',
         alertCopyTooLarge:
             '密文过长（{0} 个字符），直接复制可能导致页面卡顿。请改用「下载」保存为文件，再把文件拖入解密窗口。',
-        alertEncodeError: '编码失败。',
         alertBase64ToBinaryFailed: 'Base64 转换为二进制失败。',
         alertDownloadFailed: '下载失败。',
-        alertLargeFileProcessError: '处理超大文件引用时出错。',
         alertFileTypeNotTxt: '解密模式仅支持 .txt 文件，请重新拖入 .txt 文件。',
         toastDecodeFileFailed: '解码文件内容失败，请检查文件格式或内容。',
         toastParamsExtractError: '提取加密参数时发生错误。',
@@ -174,8 +168,6 @@ const translations = {
         outputSizePrediction: '预计输出：约 {0} MB emoji 密文（{1}）',
         alertCopyPasswordFailed: '复制密码失败。',
         alertPastePasswordFailed: '粘贴密码失败。',
-        alertVeryLargeFile: '文件太大（{0}MB）。为确保稳定性，将创建一个加密链接而不是直接处理内容。',
-        alertLargeFileDecrypt: '检测到这是一个超大文件引用，无法在浏览器中直接处理。请使用专用工具或减小文件大小后再尝试。',
         alertReadFileError: '读取文件错误：{0}',
     },
     'zh-Hant': {
@@ -223,10 +215,8 @@ const translations = {
         alertCopyFailed: '複製失敗。',
         alertCopyTooLarge:
             '密文過長（{0} 個字元），直接複製可能導致頁面卡頓。請改用「下載」儲存為檔案，再把檔案拖入解密視窗。',
-        alertEncodeError: '編碼失敗。',
         alertBase64ToBinaryFailed: 'Base64 轉換為二進位失敗。',
         alertDownloadFailed: '下載失敗。',
-        alertLargeFileProcessError: '處理超大檔案參照時發生錯誤。',
         alertFileTypeNotTxt: '解密模式僅支援 .txt 檔案，請重新拖入 .txt 檔案。',
         toastDecodeFileFailed: '解碼檔案內容失敗，請檢查檔案格式或內容。',
         toastParamsExtractError: '擷取加密參數時發生錯誤。',
@@ -246,8 +236,6 @@ const translations = {
         outputSizePrediction: '預計輸出：約 {0} MB emoji 密文（{1}）',
         alertCopyPasswordFailed: '複製密碼失敗。',
         alertPastePasswordFailed: '貼上密碼失敗。',
-        alertVeryLargeFile: '檔案太大（{0}MB）。為確保穩定性，將建立一個加密連結而不是直接處理內容。',
-        alertLargeFileDecrypt: '偵測到這是一個超大檔案引用，無法在瀏覽器中直接處理。請使用專用工具或減小檔案大小後再嘗試。',
         alertReadFileError: '讀取檔案錯誤：{0}',
     },
     ja: {
@@ -298,10 +286,8 @@ const translations = {
         alertCopyFailed: 'コピーに失敗しました。',
         alertCopyTooLarge:
             '暗号文が長すぎるため（{0} 文字）、コピーするとページが固まるおそれがあります。「ダウンロード」でファイルとして保存し、そのファイルを復号エリアにドラッグしてください。',
-        alertEncodeError: 'エンコードに失敗しました。',
         alertBase64ToBinaryFailed: 'Base64 からバイナリへの変換に失敗しました。',
         alertDownloadFailed: 'ダウンロードに失敗しました。',
-        alertLargeFileProcessError: '巨大ファイル参照の処理中にエラーが発生しました。',
         alertFileTypeNotTxt:
             '復号モードでは .txt ファイルのみ対応しています。.txt ファイルをドロップし直してください。',
         toastDecodeFileFailed: 'ファイル内容のデコードに失敗しました。ファイル形式や内容を確認してください。',
@@ -322,8 +308,6 @@ const translations = {
         outputSizePrediction: '出力予測：約 {0} MB の絵文字暗号文（{1}）',
         alertCopyPasswordFailed: 'パスワードのコピーに失敗しました。',
         alertPastePasswordFailed: 'パスワードの貼り付けに失敗しました。',
-        alertVeryLargeFile: 'ファイルが大きすぎます（{0}MB）。安定性を確保するため、コンテンツを直接処理せず、暗号化されたリンクを作成します。',
-        alertLargeFileDecrypt: 'これは大きなファイル参照のようです。ブラウザで直接処理することはできません。専用ツールを使用するか、ファイルサイズを小さくしてから再試行してください。',
         alertReadFileError: 'ファイル読み込みエラー：{0}',
     },
     ko: {
@@ -374,10 +358,8 @@ const translations = {
         alertCopyFailed: '복사하지 못했습니다.',
         alertCopyTooLarge:
             '암호문이 너무 길어({0}자) 복사하면 페이지가 멈출 수 있습니다. "다운로드"로 파일로 저장한 뒤 그 파일을 복호화 영역으로 끌어다 놓으세요.',
-        alertEncodeError: '인코딩에 실패했습니다.',
         alertBase64ToBinaryFailed: 'Base64를 바이너리로 변환하지 못했습니다.',
         alertDownloadFailed: '다운로드에 실패했습니다.',
-        alertLargeFileProcessError: '대용량 파일 참조를 처리하는 중 오류가 발생했습니다.',
         alertFileTypeNotTxt: '복호화 모드에서는 .txt 파일만 지원합니다. .txt 파일을 다시 끌어다 놓으세요.',
         toastDecodeFileFailed: '파일 내용을 디코딩하지 못했습니다. 파일 형식이나 내용을 확인하세요.',
         toastParamsExtractError: '암호화 파라미터 추출 중 오류가 발생했습니다.',
@@ -397,8 +379,6 @@ const translations = {
         outputSizePrediction: '예상 출력: 약 {0} MB 이모지 암호문 ({1})',
         alertCopyPasswordFailed: '비밀번호 복사에 실패했습니다.',
         alertPastePasswordFailed: '비밀번호 붙여넣기에 실패했습니다.',
-        alertVeryLargeFile: '파일이 너무 큽니다({0}MB). 안정성을 위해 콘텐츠를 직접 처리하는 대신 암호화된 링크가 생성됩니다.',
-        alertLargeFileDecrypt: '이것은 대용량 파일 참조인 것 같습니다. 브라우저에서 직접 처리할 수 없습니다. 전용 도구를 사용하거나 파일 크기를 줄인 후 다시 시도하세요.',
         alertReadFileError: '파일 읽기 오류: {0}',
     },
     ru: {
@@ -449,10 +429,8 @@ const translations = {
         alertCopyFailed: 'Не удалось скопировать.',
         alertCopyTooLarge:
             'Шифртекст слишком длинный ({0} символов), копирование может подвесить страницу. Скачайте его как файл и перетащите этот файл в область расшифровки.',
-        alertEncodeError: 'Не удалось выполнить кодирование.',
         alertBase64ToBinaryFailed: 'Не удалось преобразовать Base64 в двоичные данные.',
         alertDownloadFailed: 'Не удалось скачать файл.',
-        alertLargeFileProcessError: 'Ошибка при обработке ссылки на слишком большой файл.',
         alertFileTypeNotTxt:
             'В режиме расшифровки поддерживаются только файлы .txt. Перетащите файл .txt ещё раз.',
         toastDecodeFileFailed:
@@ -474,8 +452,6 @@ const translations = {
         outputSizePrediction: 'Ожидаемый размер: ≈{0} MB текста из эмодзи ({1})',
         alertCopyPasswordFailed: 'Не удалось скопировать пароль.',
         alertPastePasswordFailed: 'Не удалось вставить пароль.',
-        alertVeryLargeFile: 'Файл слишком большой ({0}МБ). Для обеспечения стабильности будет создана зашифрованная ссылка вместо прямой обработки содержимого.',
-        alertLargeFileDecrypt: 'Похоже, это ссылка на большой файл. Его нельзя обработать напрямую в браузере. Пожалуйста, используйте специальный инструмент или попробуйте снова с файлом меньшего размера.',
         alertReadFileError: 'Ошибка чтения файла: {0}',
     }
 };

@@ -659,14 +659,14 @@ function switchMode(mode, saveState = true) {
 let __predictTimer = null;
 let __predictSeq = 0;
 async function estimateCompressedBytes(file) {
-    // Sample the middle chunk and gzip it once to estimate the overall ratio (far more accurate than a guess)
+    // Sample the middle chunk and deflate it once to estimate the overall ratio (far more accurate than a guess)
     const sampleSize = Math.min(file.size, 2 * 1024 * 1024);
     if (!sampleSize) return 0;
     if (typeof CompressionStream === 'undefined') return file.size;
     try {
         const start = Math.max(0, Math.floor((file.size - sampleSize) / 2));
         const buf = await file.slice(start, start + sampleSize).arrayBuffer();
-        const cs = new CompressionStream('gzip');
+        const cs = new CompressionStream('deflate');
         const writer = cs.writable.getWriter();
         writer.write(new Uint8Array(buf));
         writer.close();
@@ -1905,11 +1905,13 @@ function finishDownloadUI() {
 }
 
 // Chunked-ciphertext download: the Blob is assembled from string chunks, avoiding any single giant allocation
-async function debugLogDownloadChunks(chunks) {
+async function downloadChunkedCiphertext(chunks) {
     try {
         const blob = new Blob(chunks, { type: 'text/plain;charset=utf-8' });
-        const total = chunks.reduce((n, c) => n + c.length, 0);
-        const name = `darkemoji-${total}-chars.txt`;
+        // Same naming as every other encrypted output: DarkEmoji-<timestamp>.txt
+        // (this path used to build "darkemoji-<n>-chars.txt" — a leftover from early
+        // debug tooling; the char count leaks input size and looks like a different format)
+        const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
         if (await iosShareViaSheet(blob, name)) {
             finishDownloadUI();
             return;
@@ -1946,7 +1948,7 @@ downloadFileArea.addEventListener('click', () => {
             // 0. Chunked ciphertext (large file): assemble the Blob from the chunk array, never join into one string
             const chunkedForDownload = isEncryptMode ? encryptState.outputChunks : null;
             if (chunkedForDownload && chunkedForDownload.length) {
-                debugLogDownloadChunks(chunkedForDownload);
+                downloadChunkedCiphertext(chunkedForDownload);
                 return;
             }
 
@@ -2556,78 +2558,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
     try {
         // Run the operation for the current mode
     if (isEncryptMode) {
-         // --- New Cache Handling Logic for Encryption ---
-        let dataToOutput;
-        if (encryptState.cachedInputData) {
-            // Use cached data if available (from file upload)
-            dataToOutput = encryptState.cachedInputData;
-        } else {
-            // Generate cache data for direct input
-            try {
-                 dataToOutput = { filename: "content.txt" };
-                 // Optionally update the cache for potential reuse
-                 // encryptState.cachedInputData = dataToOutput; 
-            } catch (error) {
-                 console.error('Error encoding direct input Base64:', error);
-                 alert(window.getTranslation('alertEncodeError'));
-                 if (startingMode === 'encrypt' && isEncryptMode) {
-                     outputText.value = ''; // clear output only if still in encrypt mode
-                 }
-                 actionBtn.disabled = false;
-                 actionBtn.classList.remove('is-loading');
-                 failProgress();
-                 return;
-            }
-        }
-        
-        // Check whether it is an over-large file reference
-        if (dataToOutput.isLargeFile) {
-            // Show the over-large file warning
-            alert(window.getTranslation('alertVeryLargeFile', dataToOutput.sizeInMB));
-            
-            // Create a special identifier for the over-large file
-            try {
-                // Encrypt only the file's basic info and identifier, not its actual content
-                const fileInfo = {
-                    filename: dataToOutput.filename,
-                    size: dataToOutput.sizeInMB,
-                    timestamp: Date.now(),
-                    isLargeFile: true,
-                    message: "File too large; use a dedicated tool to encrypt it"
-                };
-                
-                // Convert the file info to a JSON string
-                jsonStringToEncrypt = JSON.stringify(fileInfo);
-                
-                // Update the UI
-                const message = `Over-large file reference generated [${dataToOutput.filename}] (${dataToOutput.sizeInMB}MB)`;
-                if (startingMode === 'encrypt' && isEncryptMode) {
-                    outputText.value = message;
-                }
-                
-                encryptState.output = message;
-                outputCache.setOriginalText(message);
-                
-                // Re-enable the button
-                actionBtn.disabled = false;
-                actionBtn.classList.remove('is-loading');
-                
-                // Nothing was really encrypted (only a "too large" reference) — treat as failure, back to 0%
-                failProgress();
-                return;
-            } catch (error) {
-                console.error('Error processing large file reference:', error);
-                alert(window.getTranslation('alertLargeFileProcessError'));
-                if (startingMode === 'encrypt' && isEncryptMode) {
-                    outputText.value = '';
-                 }
-                 actionBtn.disabled = false;
-                 actionBtn.classList.remove('is-loading');
-                 failProgress();
-                 return;
-            }
-        }
-        
         // 1. Assemble content: text as UTF-8 raw bytes, binary as raw bytes (no base64 wrapping)
         const encInput = (() => {
             if (encryptState.cachedInputData && encryptState.cachedInputData.isPlainText) {
@@ -2824,18 +2754,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
             actionBtn.disabled = false;
             actionBtn.classList.remove('is-loading');
                 failProgress();
-                return;
-            }
-            
-            // Check whether it is the over-large file reference format
-            if (!streamSourceForDecrypt && (inputToDecrypt.includes("LARGE_FILE_REFERENCE:") || 
-                (decryptState.cachedInputData && decryptState.cachedInputData.isLargeFile))) {
-                // Cannot handle the special over-large file reference
-                alert(window.getTranslation('alertLargeFileDecrypt'));
-                
-                actionBtn.disabled = false;
-                actionBtn.classList.remove('is-loading');
-                failProgress(); // cannot decrypt: back to 0%
                 return;
             }
             

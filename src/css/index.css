@@ -632,8 +632,15 @@ html.theme-bypass *::after {
     flex-grow: 1; /* Allow sections to grow */
     flex-basis: 0; /* Distribute space evenly */
     min-height: 80px; /* Ensure min height (40px button + 40px input) */
-    /* Add max-height to transition for slide effect */
-    transition: opacity 0.3s ease, flex-grow 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease, visibility 0s linear 0.3s;
+    /* Add max-height to transition for slide effect.
+       NOTE: no visibility delay here (unlike the collapsed rules below): the
+       delay must only apply when HIDING (so the fade-out can finish). With a
+       delay in the base rule, restoring visibility is also delayed — which
+       made these three sections appear ~0.3s later than the rest of the page
+       after the i18n-boot gate releases (visible as "boxes missing while
+       fast-refreshing", because the inherited body:hidden -> visible change
+       counts as a visibility transition here). */
+    transition: opacity 0.3s ease, flex-grow 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease;
     overflow: hidden;
     opacity: 1;
     /* max-height here only serves as the transition start value for the
@@ -649,8 +656,9 @@ html.theme-bypass *::after {
     margin-bottom: 20px;
     position: relative;
     padding-bottom: 40px;
-    /* Add max-height to transition for slide effect */
-    transition: opacity 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease, visibility 0s linear 0.3s;
+    /* Add max-height to transition for slide effect (no visibility delay in
+       the base rule — see the comment on .input-section/.output-section above) */
+    transition: opacity 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease;
     overflow: hidden;
     opacity: 1;
     max-height: 100px; /* Initial max-height for password section */
@@ -674,7 +682,11 @@ html.theme-bypass *::after {
     border-bottom-width: 0;
     flex-grow: 0; /* Don't allow hidden sections to grow */
     pointer-events: none; /* Prevent interaction with hidden sections */
-    visibility: hidden; /* collapsed: hidden and out of tab order (0.3s delay to match the transition) */
+    visibility: hidden; /* collapsed: hidden and out of tab order */
+    /* The visibility delay lives HERE (hiding side only): stay visible for
+       the 0.3s fade-out, then go hidden. Restoring uses the base rule, which
+       has no visibility transition (instant visible). */
+    transition: opacity 0.3s ease, flex-grow 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease, visibility 0s linear 0.3s;
 }
 
 /* When input is expanded, let it grow and restore styles */
@@ -1504,6 +1516,8 @@ input[type="text"]:focus {
         flex-grow: 0;
         pointer-events: none;
         visibility: hidden; /* collapsed: hidden and out of tab order */
+        /* visibility delay on the hiding side only (see desktop rules above) */
+        transition: opacity 0.3s ease, flex-grow 0.3s ease, max-height 0.3s ease, padding 0.3s ease, margin 0.3s ease, visibility 0s linear 0.3s;
     }
 
     /* textarea styles on mobile */
