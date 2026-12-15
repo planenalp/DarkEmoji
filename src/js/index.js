@@ -1869,14 +1869,53 @@ function resolveDownloadFilename(template, now = new Date()) {
     return name;
 }
 
+// iOS download via the share sheet (root fix, iPhone-field-verified):
+// on iOS, going through the <a download> blob machinery (Safari's download
+// UI or Chrome-iOS's own download manager) leaves stale modal state in the
+// browser shell that kills every later file-picker open in the same
+// document until a page reload (WebKit Bug 321847 family; Chrome-iOS
+// crbug 1027058 family). navigator.share({files}) hands the file to a
+// DIFFERENT presentation controller, so that broken state machine is never
+// entered. Returns true when the share sheet took over (including the user
+// dismissing it); false means the caller must fall back to the classic
+// anchor download (non-iOS, old iOS without file sharing, or share failed
+// -- e.g. an expired user gesture). Pass files ONLY: mixing text/url
+// payload with files fails on some iOS builds (WebKit Bug 316518).
+async function iosShareViaSheet(blob, fileName) {
+    try {
+        const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
+            || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); // iPadOS 13+
+        if (!isIOS) return false;
+        const file = new File([blob], fileName, { type: blob.type || 'application/octet-stream' });
+        if (!(navigator.canShare && navigator.canShare({ files: [file] }))) return false;
+        await navigator.share({ files: [file] });
+        return true;
+    } catch (err) {
+        if (err && err.name === 'AbortError') return true; // user closed the sheet: handled
+        console.warn('navigator.share failed, using anchor download:', err);
+        return false;
+    }
+}
+
+// Shared success UI after a download was handed to the browser.
+function finishDownloadUI() {
+    downloadFileArea.classList.remove('is-processing');
+    downloadFileArea.classList.add('is-success');
+    setTimeout(() => downloadFileArea.classList.remove('is-success'), 500);
+}
+
 // Chunked-ciphertext download: the Blob is assembled from string chunks, avoiding any single giant allocation
-function debugLogDownloadChunks(chunks) {
+async function debugLogDownloadChunks(chunks) {
     try {
         const blob = new Blob(chunks, { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
         const total = chunks.reduce((n, c) => n + c.length, 0);
         const name = `darkemoji-${total}-chars.txt`;
+        if (await iosShareViaSheet(blob, name)) {
+            finishDownloadUI();
+            return;
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
         a.href = url;
         a.download = name;
         document.body.appendChild(a);
@@ -2128,6 +2167,15 @@ downloadFileArea.addEventListener('click', () => {
                 downloadBlob = new Blob([contentToDownload], { type: fileType });
             }
             
+            // iOS: hand the file to the share sheet first. On success the
+            // <a download>/blob machinery never runs, so the browser-shell
+            // modal-state poison that kills the file picker cannot start.
+            if (await iosShareViaSheet(downloadBlob, fileName)) {
+                finishDownloadUI();
+                return;
+            }
+
+            // Anchor download (desktop/Android, or iOS share unavailable)
             // Create a temporary URL via URL.createObjectURL
             const url = URL.createObjectURL(downloadBlob);
             
