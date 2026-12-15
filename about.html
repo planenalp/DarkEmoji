@@ -146,6 +146,11 @@
 
         <h2 data-k="s8"></h2>
         <p data-k="tips"></p>
+
+        <h2 data-k="s9"></h2>
+        <p data-k="secA"></p>
+        <p data-k="secB"></p>
+        <p data-k="secC"></p>
     </div>
 
     <div class="back-wrap">
@@ -209,6 +214,10 @@
                 sizeB: 'Each emoji usually takes 3–4 bytes or more while carrying only a few bits, so the ciphertext is several times larger. But bigger is not always better: the alphabet picks the cheapest glyphs, so Base1024 is the sweet spot — smaller bases carry fewer bits per glyph (larger), and larger bases like 2048 pull in longer compound emoji (larger too). Base1024 is the overall optimum.',
                 s8: '8. Security tips',
                 tips: 'Always use a strong password for sensitive content; never send confidential data in a no-password ciphertext; this tool runs locally, but use it on a trusted device. A forgotten password cannot be recovered — the data becomes permanently unreadable. Also keep the emoji ciphertext exactly as-is: passing it through apps that normalize or alter emoji (stripping modifiers, changing sequences, or converting to text) can corrupt it and make decryption fail.',
+                s9: '9. Security model: what it protects, and what it does not',
+                secA: 'Everything runs locally: encryption and decryption happen in your browser (WebCrypto + Web Worker); your plaintext and password never leave your device or reach the server, which only hosts the static page.',
+                secB: 'What it protects: confidentiality and integrity. Without the correct password, anyone who sees the ciphertext cannot read the content; any tampering is detected (AEAD), so decryption fails instead of returning wrong data.',
+                secC: 'What it does NOT protect: a compromised device (keylogger, malicious extension, screen capture), weak or leaked passwords, other apps reading your clipboard, shoulder-surfing, treating a no-password ciphertext as confidential, emoji altered in transit, or a forgotten password (unrecoverable).',
                 backAria: 'Back to DarkEmoji',
                 aboutLink: 'About'
             },
@@ -243,6 +252,10 @@
                 sizeB: '每个 Emoji 通常占 3–4 个字节甚至更多，却只携带几个 bit，所以密文体积会是原文的数倍。但并非越大越好：正文字母表按字节成本取字形，Base1024 才是体积甜点——更小的基数每个字形 bit 更少（更大），更大的基数（如 2048）又会引入更长的复合 Emoji（也更大），综合最优解是 Base1024。',
                 s8: '八、安全建议',
                 tips: '敏感内容务必设置强密码；不要用“不设密码”的密文传递机密；本工具在本地运行，仍建议在可信设备上使用。另外：忘记密码将无法找回，密文会永久无法解密；密文是一串 Emoji，请原样复制/传输，别让它经过会改动 Emoji（如去掉肤色、改写序列或转成文字）的软件，否则可能无法解密。',
+                s9: '九、安全边界：能保护什么、不能保护什么',
+                secA: '全部在本地执行：加解密都在你的浏览器里完成（WebCrypto + Web Worker），明文与密码不会离开你的设备、也不会传到服务器——服务器只托管静态页面。',
+                secB: '能保护：机密性与完整性。没有正确密码的人即使拿到密文也读不出内容；密文一旦被篡改就会被检测到（AEAD），解密会直接失败，而不会悄悄给出错误内容。',
+                secC: '不能保护：设备被入侵（键盘记录器、恶意扩展、截屏）、弱密码或密码泄露、被其它应用读取剪贴板、旁人在场偷看、把“不设密码”的密文当保密、密文 Emoji 在传输中被改写、以及忘记密码（无法找回）。',
                 backAria: '返回 DarkEmoji',
                 aboutLink: '关于'
             },
@@ -277,6 +290,10 @@
                 sizeB: '每個 Emoji 通常佔 3–4 個位元組甚至更多，卻只攜帶幾個 bit，所以密文體積會是原文的數倍。但並非越大越好：正文字母表按位元組成本取字形，Base1024 才是體積甜點——更小的基數每個字形 bit 更少（更大），更大的基數（如 2048）又會引入更長的複合 Emoji（也更大），綜合最優解是 Base1024。',
                 s8: '八、安全建議',
                 tips: '敏感內容務必設定強密碼；不要用「不設密碼」的密文傳遞機密；本工具在本機執行，仍建議在可信裝置上使用。另外：忘記密碼將無法找回，密文會永久無法解密；密文是一串 Emoji，請原樣複製/傳輸，別讓它經過會改動 Emoji（如去掉膚色、改寫序列或轉成文字）的軟體，否則可能無法解密。',
+                s9: '九、安全邊界：能保護什麼、不能保護什麼',
+                secA: '全部在本機執行：加解密都在你的瀏覽器裡完成（WebCrypto + Web Worker），明文與密碼不會離開你的裝置、也不會傳到伺服器——伺服器只託管靜態頁面。',
+                secB: '能保護：機密性與完整性。沒有正確密碼的人即使拿到密文也讀不出內容；密文一旦被竄改就會被偵測到（AEAD），解密會直接失敗，而不會悄悄給出錯誤內容。',
+                secC: '不能保護：裝置被入侵（鍵盤記錄器、惡意擴充功能、截圖）、弱密碼或密碼外洩、被其它應用程式讀取剪貼簿、旁人在場偷看、把「不設密碼」的密文當保密、密文 Emoji 在傳輸中被改寫、以及忘記密碼（無法找回）。',
                 backAria: '返回 DarkEmoji',
                 aboutLink: '關於'
             },
@@ -311,6 +328,10 @@
                 sizeB: 'Emoji は通常 3〜4 バイト以上を占めるのに数 bit しか運ばないため、暗号文は数倍になります。ただし大きければ良いわけではありません。アルファベットはバイト数の少ない字形から取るため、Base1024 が体積のスイートスポットです——より小さい基数は 1 字形の bit が少なく（大きい）、より大きい基数（2048 など）は長い複合 Emoji を混ぜるため（これも大きい）。総合最適は Base1024 です。',
                 s8: '8. セキュリティのヒント',
                 tips: '機密情報には必ず強力なパスワードを。パスワードなしの暗号文で機密を送らない。本ツールはローカルで動作しますが、信頼できる端末で使用してください。また、パスワードを忘れると復元できず、データは永久に復号できなくなります。暗号文は Emoji の並びなので、そのままコピー・送信してください。絵文字を変更する（肌色を外す・並びを変える・テキスト化する）アプリを経由すると壊れ、復号できなくなることがあります。',
+                s9: '9. セキュリティモデル：守れるもの、守れないもの',
+                secA: 'すべてローカルで実行されます。暗号化・復号はブラウザ内（WebCrypto + Web Worker）で行われ、平文とパスワードは端末から出ず、サーバーには送られません（サーバーは静的ページを配信するだけ）。',
+                secB: '守れるもの：機密性と完全性。正しいパスワードがない限り、暗号文を見ただけでは内容を読めません。改ざんは検出され（AEAD）、誤ったデータを返さず復号が失敗します。',
+                secC: '守れないもの：端末の侵害（キーロガー・悪意ある拡張機能・画面キャプチャ）、弱い・漏れたパスワード、他のアプリによるクリップボードの読み取り、のぞき見、「パスワードなし」の暗号文を機密扱いにすること、転送中の絵文字の書き換え、パスワード忘れ（復元不可）。',
                 backAria: 'DarkEmoji に戻る',
                 aboutLink: '概要'
             },
@@ -345,6 +366,10 @@
                 sizeB: 'Emoji는 보통 3~4바이트 이상을 차지하지만 몇 bit만 담으므로 암호문은 원문의 몇 배가 됩니다. 하지만 클수록 좋은 것은 아닙니다. 알파벳은 바이트 비용이 가장 적은 글리프부터 쓰므로 Base1024가 부피의 스위트 스폿입니다. 더 작은 베이스는 글리프당 비트가 적어 크고, 더 큰 베이스(2048 등)는 더 긴 복합 Emoji를 끌어들여 역시 큽니다. 종합 최적해는 Base1024입니다.',
                 s8: '8. 보안 팁',
                 tips: '민감한 내용에는 강한 비밀번호를 사용하세요. 비밀번호 없는 암호문으로 기밀을 보내지 마세요. 이 도구는 로컬에서 실행되지만 신뢰할 수 있는 기기에서 사용하세요. 또한 비밀번호를 잊으면 복구할 수 없어 데이터를 영구히 복호화할 수 없습니다. 암호문은 Emoji 문자열이므로 그대로 복사·전송하세요. 이모지를 바꾸는(피부색 제거·시퀀스 변경·텍스트 변환 등) 앱을 거치면 손상되어 복호화에 실패할 수 있습니다.',
+                s9: '9. 보안 모델: 지키는 것과 지키지 못하는 것',
+                secA: '모두 로컬에서 실행됩니다. 암호화·복호화는 브라우저(WebCrypto + Web Worker) 안에서 이뤄지며, 평문과 비밀번호는 기기를 떠나지 않고 서버로 전송되지 않습니다(서버는 정적 페이지만 배포).',
+                secB: '지키는 것: 기밀성과 무결성. 올바른 비밀번호가 없으면 암호문을 봐도 내용을 읽을 수 없습니다. 변조는 감지되며(AEAD), 잘못된 데이터를 반환하지 않고 복호화가 실패합니다.',
+                secC: '지키지 못하는 것: 기기 침해(키로거·악성 확장·화면 캡처), 약하거나 유출된 비밀번호, 다른 앱이 클립보드를 읽는 것, 어깨너머 훔쳐보기, 비밀번호 없는 암호문을 기밀로 취급하는 것, 전송 중 이모지가 바뀌는 것, 비밀번호 분실(복구 불가).',
                 backAria: 'DarkEmoji로 돌아가기',
                 aboutLink: '정보'
             },
@@ -379,6 +404,10 @@
                 sizeB: 'Каждый Emoji обычно занимает 3–4 байта и более, неся лишь несколько бит, поэтому шифртекст в несколько раз больше. Но «больше» не значит «лучше»: алфавит берёт самые дешёвые глифы, поэтому Base1024 — оптимальная точка — меньшие базы несут меньше бит на глиф (крупнее), а большие базы (2048 и т.п.) втягивают длинные составные Emoji (тоже крупнее). Комплексный оптимум — Base1024.',
                 s8: '8. Советы по безопасности',
                 tips: 'Для конфиденциальных данных используйте надёжный пароль; не передавайте секреты в шифртексте без пароля; инструмент работает локально, но используйте его на доверенном устройстве. Забытый пароль восстановить нельзя — данные станут нечитаемыми навсегда. Сохраняйте шифртекст Emoji без изменений: пропуск через приложения, которые нормализуют или меняют Emoji (убирают модификаторы, меняют последовательности, превращают в текст), может его повредить и сломать расшифровку.',
+                s9: '9. Модель безопасности: что защищается, а что нет',
+                secA: 'Всё выполняется локально: шифрование и расшифровка идут в вашем браузере (WebCrypto + Web Worker); открытый текст и пароль не покидают устройство и не отправляются на сервер, который лишь раздаёт статическую страницу.',
+                secB: 'Что защищается: конфиденциальность и целостность. Без правильного пароля увидевший шифртекст не прочитает содержимое; любое изменение обнаруживается (AEAD), и расшифровка завершается ошибкой, а не возвращает неверные данные.',
+                secC: 'Что НЕ защищается: взломанное устройство (кейлоггер, вредоносное расширение, захват экрана), слабые или утёкшие пароли, чтение буфера обмена другими приложениями, подглядывание, использование шифртекста без пароля как конфиденциального, изменение Emoji при передаче и забытый пароль (не восстановить).',
                 backAria: 'Назад в DarkEmoji',
                 aboutLink: 'О проекте'
             }
