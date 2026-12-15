@@ -340,7 +340,7 @@ function updateSubtitle() {
     const kdfCost = isArgon
         ? String(currentArgon2Mem || 'Argon2id-64').replace('Argon2id-', '') + ' MB'
         : String(currentIterations || '').replace('Iterations-', '');
-    cipherSubtitle.textContent = `| ${shortEncrypt} | ${kdfName} | ${kdfCost} | ${String(currentEncode || '').replace('Base', '')} | ${String(currentEmoji || '').replace('Emoji-', '')} |`;
+    cipherSubtitle.textContent = `| ${shortEncrypt} | ${kdfName} | ${kdfCost} | ${String(currentEncode || '')} | ${String(currentEmoji || '').replace('Emoji-', '')} |`;
 
 }
 
