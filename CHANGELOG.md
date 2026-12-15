@@ -3,17 +3,17 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 加密格式自信封 v4 起不向后兼容：v3 及更早的密文一律作废（项目铁律：不做旧格式兼容）。
 
-## 2026-12-15 · 待推送（副标题 base 显示，本地已提交）
+## 2026-12-15 · 第九次推送（09:38）
 
-**副标题的 base 值改为带 "Base" 前缀（更直观）**
+**修复解密后 UI 选项误显示 + 副标题 base 显示优化**
+
+副标题：
 
 - `updateSubtitle()` 此前用 `.replace('Base', '')` 去掉前缀，副标题显示成 `| AES | PBKDF2 | 1M | 1024 | v12.0 |`。
 - 现直接显示档位原文，副标题变成 `| AES | PBKDF2 | 1M | Base1024 | v12.0 |`，与弹出菜单里的 `Base1024` 一致。
 - 纯 UI 展示改动，不涉及加密格式；`index.js` 语法检查通过，回归 18/18 passed。
 
-## 2026-12-15 · 待推送（UI 恢复 bug 修复，本地已提交）
-
-**修复：解密后 Maximum 等 Argon2id 密文的选项显示为 Standard**
+UI 选项恢复 bug：
 
 - 根因：`extractEncryptionParametersInWorker()` 从密文头解析参数后，返回对象里漏了 `selectedKdf`；`setDecryptionOptions()` 因此把 KDF 回落到默认 PBKDF2，而 Maximum 其余档位（AES + Base1024 + v12.0）恰好等于 Standard，预设判定命中 Standard。解密本身不受影响（真实参数始终从密文头读取）。
 - 修复：提取函数补回 `selectedKdf: header.kdfKey`，Argon2id 档位现在能正确恢复→亮起 Maximum。
