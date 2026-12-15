@@ -208,7 +208,7 @@
                 s7: '7. Why ciphertext is larger',
                 sizeB: 'Each emoji usually takes 3–4 bytes or more while carrying only a few bits, so the ciphertext is several times larger. But bigger is not always better: the alphabet picks the cheapest glyphs, so Base1024 is the sweet spot — smaller bases carry fewer bits per glyph (larger), and larger bases like 2048 pull in longer compound emoji (larger too). Base1024 is the overall optimum.',
                 s8: '8. Security tips',
-                tips: 'Always use a strong password for sensitive content; never send confidential data in a no-password ciphertext; this tool runs locally, but use it on a trusted device.',
+                tips: 'Always use a strong password for sensitive content; never send confidential data in a no-password ciphertext; this tool runs locally, but use it on a trusted device. A forgotten password cannot be recovered — the data becomes permanently unreadable. Also keep the emoji ciphertext exactly as-is: passing it through apps that normalize or alter emoji (stripping modifiers, changing sequences, or converting to text) can corrupt it and make decryption fail.',
                 backAria: 'Back to DarkEmoji',
                 aboutLink: 'About'
             },
@@ -242,7 +242,7 @@
                 s7: '七、密文为什么更大',
                 sizeB: '每个 Emoji 通常占 3–4 个字节甚至更多，却只携带几个 bit，所以密文体积会是原文的数倍。但并非越大越好：正文字母表按字节成本取字形，Base1024 才是体积甜点——更小的基数每个字形 bit 更少（更大），更大的基数（如 2048）又会引入更长的复合 Emoji（也更大），综合最优解是 Base1024。',
                 s8: '八、安全建议',
-                tips: '敏感内容务必设置强密码；不要用“不设密码”的密文传递机密；本工具在本地运行，仍建议在可信设备上使用。',
+                tips: '敏感内容务必设置强密码；不要用“不设密码”的密文传递机密；本工具在本地运行，仍建议在可信设备上使用。另外：忘记密码将无法找回，密文会永久无法解密；密文是一串 Emoji，请原样复制/传输，别让它经过会改动 Emoji（如去掉肤色、改写序列或转成文字）的软件，否则可能无法解密。',
                 backAria: '返回 DarkEmoji',
                 aboutLink: '关于'
             },
@@ -276,7 +276,7 @@
                 s7: '七、密文為什麼更大',
                 sizeB: '每個 Emoji 通常佔 3–4 個位元組甚至更多，卻只攜帶幾個 bit，所以密文體積會是原文的數倍。但並非越大越好：正文字母表按位元組成本取字形，Base1024 才是體積甜點——更小的基數每個字形 bit 更少（更大），更大的基數（如 2048）又會引入更長的複合 Emoji（也更大），綜合最優解是 Base1024。',
                 s8: '八、安全建議',
-                tips: '敏感內容務必設定強密碼；不要用「不設密碼」的密文傳遞機密；本工具在本機執行，仍建議在可信裝置上使用。',
+                tips: '敏感內容務必設定強密碼；不要用「不設密碼」的密文傳遞機密；本工具在本機執行，仍建議在可信裝置上使用。另外：忘記密碼將無法找回，密文會永久無法解密；密文是一串 Emoji，請原樣複製/傳輸，別讓它經過會改動 Emoji（如去掉膚色、改寫序列或轉成文字）的軟體，否則可能無法解密。',
                 backAria: '返回 DarkEmoji',
                 aboutLink: '關於'
             },
@@ -310,7 +310,7 @@
                 s7: '7. 暗号文が大きくなる理由',
                 sizeB: 'Emoji は通常 3〜4 バイト以上を占めるのに数 bit しか運ばないため、暗号文は数倍になります。ただし大きければ良いわけではありません。アルファベットはバイト数の少ない字形から取るため、Base1024 が体積のスイートスポットです——より小さい基数は 1 字形の bit が少なく（大きい）、より大きい基数（2048 など）は長い複合 Emoji を混ぜるため（これも大きい）。総合最適は Base1024 です。',
                 s8: '8. セキュリティのヒント',
-                tips: '機密情報には必ず強力なパスワードを。パスワードなしの暗号文で機密を送らない。本ツールはローカルで動作しますが、信頼できる端末で使用してください。',
+                tips: '機密情報には必ず強力なパスワードを。パスワードなしの暗号文で機密を送らない。本ツールはローカルで動作しますが、信頼できる端末で使用してください。また、パスワードを忘れると復元できず、データは永久に復号できなくなります。暗号文は Emoji の並びなので、そのままコピー・送信してください。絵文字を変更する（肌色を外す・並びを変える・テキスト化する）アプリを経由すると壊れ、復号できなくなることがあります。',
                 backAria: 'DarkEmoji に戻る',
                 aboutLink: '概要'
             },
@@ -344,7 +344,7 @@
                 s7: '7. 암호문이 더 큰 이유',
                 sizeB: 'Emoji는 보통 3~4바이트 이상을 차지하지만 몇 bit만 담으므로 암호문은 원문의 몇 배가 됩니다. 하지만 클수록 좋은 것은 아닙니다. 알파벳은 바이트 비용이 가장 적은 글리프부터 쓰므로 Base1024가 부피의 스위트 스폿입니다. 더 작은 베이스는 글리프당 비트가 적어 크고, 더 큰 베이스(2048 등)는 더 긴 복합 Emoji를 끌어들여 역시 큽니다. 종합 최적해는 Base1024입니다.',
                 s8: '8. 보안 팁',
-                tips: '민감한 내용에는 강한 비밀번호를 사용하세요. 비밀번호 없는 암호문으로 기밀을 보내지 마세요. 이 도구는 로컬에서 실행되지만 신뢰할 수 있는 기기에서 사용하세요.',
+                tips: '민감한 내용에는 강한 비밀번호를 사용하세요. 비밀번호 없는 암호문으로 기밀을 보내지 마세요. 이 도구는 로컬에서 실행되지만 신뢰할 수 있는 기기에서 사용하세요. 또한 비밀번호를 잊으면 복구할 수 없어 데이터를 영구히 복호화할 수 없습니다. 암호문은 Emoji 문자열이므로 그대로 복사·전송하세요. 이모지를 바꾸는(피부색 제거·시퀀스 변경·텍스트 변환 등) 앱을 거치면 손상되어 복호화에 실패할 수 있습니다.',
                 backAria: 'DarkEmoji로 돌아가기',
                 aboutLink: '정보'
             },
@@ -378,7 +378,7 @@
                 s7: '7. Почему шифртекст больше',
                 sizeB: 'Каждый Emoji обычно занимает 3–4 байта и более, неся лишь несколько бит, поэтому шифртекст в несколько раз больше. Но «больше» не значит «лучше»: алфавит берёт самые дешёвые глифы, поэтому Base1024 — оптимальная точка — меньшие базы несут меньше бит на глиф (крупнее), а большие базы (2048 и т.п.) втягивают длинные составные Emoji (тоже крупнее). Комплексный оптимум — Base1024.',
                 s8: '8. Советы по безопасности',
-                tips: 'Для конфиденциальных данных используйте надёжный пароль; не передавайте секреты в шифртексте без пароля; инструмент работает локально, но используйте его на доверенном устройстве.',
+                tips: 'Для конфиденциальных данных используйте надёжный пароль; не передавайте секреты в шифртексте без пароля; инструмент работает локально, но используйте его на доверенном устройстве. Забытый пароль восстановить нельзя — данные станут нечитаемыми навсегда. Сохраняйте шифртекст Emoji без изменений: пропуск через приложения, которые нормализуют или меняют Emoji (убирают модификаторы, меняют последовательности, превращают в текст), может его повредить и сломать расшифровку.',
                 backAria: 'Назад в DarkEmoji',
                 aboutLink: 'О проекте'
             }
