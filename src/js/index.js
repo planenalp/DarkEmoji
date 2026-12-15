@@ -98,8 +98,15 @@ let currentArgon2Mem = PRESET_STANDARD.argon2Mem;
 let currentEncode = PRESET_STANDARD.encode;
 let currentEmoji = PRESET_STANDARD.emoji;
 
-// Theme state
-let isDarkTheme = localStorage.getItem('theme') !== 'light'; // Default to dark unless explicitly light
+// Theme state: the stored value only exists after the user manually toggles
+// the theme. With nothing stored, we follow the system preference (see the
+// matchMedia listener near the theme-switch code).
+function systemPrefersDark() {
+    return !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+}
+let isDarkTheme = localStorage.getItem('theme')
+    ? localStorage.getItem('theme') !== 'light'
+    : systemPrefersDark();
 
 // State for preserving content across modes
 const encryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null };
@@ -2923,12 +2930,26 @@ document.addEventListener('DOMContentLoaded', () => {
 // Initialize mode - Needs to run after language is set
 // switchMode('encrypt'); // Now called indirectly by setLanguage in language.js
 
-// Theme switching
+// Theme switching: a manual toggle becomes the user's stored choice and
+// overrides system following from then on.
 title.addEventListener('click', () => {
     isDarkTheme = !isDarkTheme;
     localStorage.setItem('theme', isDarkTheme ? 'dark' : 'light');
     document.documentElement.setAttribute('data-theme', isDarkTheme ? 'dark' : 'light');
 });
+
+// Follow live system preference changes while the user has no stored choice
+// (auto mode). Once a choice is stored, system changes are ignored.
+if (window.matchMedia) {
+    const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemThemeChange = (e) => {
+        if (localStorage.getItem('theme')) return; // user chose manually: don't follow
+        isDarkTheme = e.matches;
+        document.documentElement.setAttribute('data-theme', isDarkTheme ? 'dark' : 'light');
+    };
+    if (darkQuery.addEventListener) darkQuery.addEventListener('change', onSystemThemeChange);
+    else if (darkQuery.addListener) darkQuery.addListener(onSystemThemeChange); // older Safari
+}
 
 // Initialize theme
 document.documentElement.setAttribute('data-theme', isDarkTheme ? 'dark' : 'light');

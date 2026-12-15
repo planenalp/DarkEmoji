@@ -4,7 +4,29 @@ const languageDropdown = document.getElementById('languageDropdown');
 const languageOptions = languageDropdown?.querySelectorAll('.language-option'); // Add null check for safety
 
 // Language State
-let currentLanguage = localStorage.getItem('language') || 'en'; // Default to English
+// First visit (nothing stored yet): auto-detect from the device's system
+// language list; anything unsupported falls back to English. A manual switch
+// is persisted by setLanguage() and always wins on later visits.
+function detectSystemLanguage() {
+    const prefs = navigator.languages || [navigator.language || navigator.userLanguage || ''];
+    for (const raw of prefs) {
+        if (!raw) continue;
+        const lower = String(raw).toLowerCase();
+        if (lower.startsWith('zh')) {
+            // Traditional Chinese for TW/HK/MO regions or explicit Hant script tags
+            if (/(tw|hk|mo|hant)/.test(lower)) return 'zh-Hant';
+            return 'zh-Hans';
+        }
+        const base = lower.split('-')[0];
+        if (base === 'ja') return 'ja';
+        if (base === 'ko') return 'ko';
+        if (base === 'ru') return 'ru';
+        if (base === 'en') return 'en';
+    }
+    return 'en'; // Unsupported system language: default to English
+}
+
+let currentLanguage = localStorage.getItem('language') || detectSystemLanguage();
 
 // Translations
 const translations = {
@@ -482,10 +504,13 @@ function getTranslation(key, ...params) {
     return text;
 }
 
-// Function to set the language
-function setLanguage(lang) {
+// Function to set the language.
+// persist=false is used for the initial auto-detected language: it must NOT be
+// stored, so later visits keep re-detecting and keep following the system
+// language until the user manually picks one (which persists).
+function setLanguage(lang, persist = true) {
     currentLanguage = lang;
-    localStorage.setItem('language', lang);
+    if (persist) localStorage.setItem('language', lang);
 
     if (!languageLink || !languageDropdown || !languageOptions) {
         console.error("Language elements not found for setting language.");
@@ -569,8 +594,19 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
     }
 
-    // Apply initial language setting
-    setLanguage(currentLanguage);
+    // Apply initial language. In auto mode (nothing stored) do not persist the
+    // detected value, so the choice keeps following the system language.
+    setLanguage(currentLanguage, !!localStorage.getItem('language'));
+
+    // Live-follow system language while in auto mode: browsers fire no event
+    // when the language list changes, so re-check whenever the tab regains
+    // visibility (there is no cost — the detection is a cheap loop).
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        if (localStorage.getItem('language')) return; // user chose manually
+        const detected = detectSystemLanguage();
+        if (detected !== currentLanguage) setLanguage(detected, false);
+    });
 
     // Language Selector Logic
     languageLink.addEventListener('click', toggleLanguageDropdown);

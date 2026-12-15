@@ -1,8 +1,12 @@
 :root {
     /* Variables moved to [data-theme="light"] */
+    /* The page supports both themes: the browser picks its own canvas /
+       form-control colors per active theme (see per-theme color-scheme below). */
+    color-scheme: light dark;
 }
 
 [data-theme="light"] {
+    color-scheme: light;
     /* Brand/Excepted Colors */
     --bg-color: #face64;
     --title-color: #000000;
@@ -38,6 +42,7 @@
 }
 
 [data-theme="dark"] {
+    color-scheme: dark;
     /* Brand/Excepted Colors */
     --bg-color: #000000;
     --title-color: #face64;

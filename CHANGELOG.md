@@ -3,6 +3,25 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 加密格式自信封 v4 起不向后兼容：v3 及更早的密文一律作废（项目铁律：不做旧格式兼容）。
 
+## 2026-12-15 · 第十次推送（12:16）
+
+**新设备自动跟随系统语言 + 主题自动跟随系统亮暗（均可被用户手动选择覆盖）**
+
+语言（`src/js/language.js` + `about.html` 内联脚本）：
+
+- 新增 `detectSystemLanguage()`：按 `navigator.languages` 顺序匹配 zh（TW/HK/MO/Hant → 繁体，其余 → 简体）/ ja / ko / ru / en，全部不匹配时兜底英语。
+- 用户从未手动选过语言 → 自动模式：**不写入 localStorage**，每次打开现算；标签页重新可见时重检，系统语言变化会在切回页面时跟上（浏览器无语言变化事件，重可见轮询是标准做法）。
+- 用户手动选过语言（主页或 About 页）→ 照旧持久化并永远优先。`setLanguage()` 增加 `persist` 参数区分两种路径。
+- About 页此前不跟随系统（永远英语兜底），现与主页同一套规则。
+
+主题（`index.html` + `about.html` 内联引导脚本 + `src/js/index.js` + `src/css/index.css`）：
+
+- 首次打开（无存储）跟随系统亮暗（`prefers-color-scheme`，未知/深色 → 暗色，维持 DarkEmoji 传统默认）；`matchMedia change` 监听实现**实时跟随**系统切换（含旧 Safari `addListener` 兼容）。
+- 手动点标题切换 → 持久化，之后不再受系统影响（原有行为不变）。
+- 消除首帧主题闪烁：`<head>` 最前加 `<meta name="color-scheme" content="light dark">`，CSS 各主题声明对应 `color-scheme`，浏览器预画布底色按系统选，不再闪黑；顺带修正暗色主题下滚动条/表单控件的配色跟随。
+
+验证：Edge 真机（跟随+记忆+实时切主题+无闪烁）、语言 13 组模拟矩阵、回归 18/18、语法/内联脚本解析通过。
+
 ## 2026-12-15 · 第九次推送（09:38）
 
 **修复解密后 UI 选项误显示 + 副标题 base 显示优化**
