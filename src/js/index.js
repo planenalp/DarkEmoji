@@ -3440,6 +3440,10 @@ let currentViewportCleanup = null;
 // it is an O(n) copy + layout that stalls the main thread on long text/landscape.
 const MOBILE_CARET_MEASURE_LIMIT = 60000;
 
+// When the on-screen keyboard is up, the focused field's top edge is aligned
+// to this many px below the top of the visible (above-keyboard) area.
+const KEYBOARD_TOP_GAP = 10;
+
 // Scroll the cursor to roughly the middle; instant=true skips smooth scroll (rotation/keyboard pop-in)
 function ensureCursorVisibleInTextarea(textarea, { instant = false } = {}) {
     if (!textarea || typeof textarea.selectionStart === 'undefined') return;
@@ -3503,7 +3507,7 @@ function handleMobileInputFocus(event) {
         currentViewportCleanup = null;
     }
 
-    const sectionElement = focusedElement.closest('.input-section') || focusedElement.closest('.output-section');
+    const sectionElement = focusedElement.closest('.input-section') || focusedElement.closest('.output-section') || focusedElement.closest('.password-section');
     if (!sectionElement) return;
 
     let lastWidth = vv.width;
@@ -3528,10 +3532,8 @@ function handleMobileInputFocus(event) {
 
     const applyLayout = (instantScroll) => {
         if (document.activeElement !== focusedElement || layoutFrozen) return;
-        if (!focusedElement.classList.contains('expanded')) {
-            resetSection();
-            return;
-        }
+
+        const isTextarea = focusedElement.tagName === 'TEXTAREA';
 
         const keyboardVisible = window.innerHeight > vv.height + 50;
         if (lastKeyboardVisible !== null && keyboardVisible !== lastKeyboardVisible) {
@@ -3552,23 +3554,39 @@ function handleMobileInputFocus(event) {
             return;
         }
 
-        // Write maxHeight only when it really changes, to avoid a layout on every resize
-        const target = Math.max(160, Math.round(vv.height - 10));
-        const current = parseFloat(sectionElement.style.maxHeight) || 0;
-        if (Math.abs(current - target) > 4) {
-            sectionElement.style.maxHeight = `${target}px`;
-            sectionElement.style.overflowY = 'auto';
+        // Only an expanded textarea is tall enough to need clipping to the
+        // visible area; short fields (password, collapsed textarea) keep their
+        // natural height and just get aligned.
+        if (isTextarea && focusedElement.classList.contains('expanded')) {
+            // Write maxHeight only when it really changes, to avoid a layout on every resize
+            const target = Math.max(160, Math.round(vv.height - KEYBOARD_TOP_GAP));
+            const current = parseFloat(sectionElement.style.maxHeight) || 0;
+            if (Math.abs(current - target) > 4) {
+                sectionElement.style.maxHeight = `${target}px`;
+                sectionElement.style.overflowY = 'auto';
+            }
+        } else {
+            resetSection();
         }
 
-        // Scroll only when really out of place: if already at the top, don't move,
-        // otherwise every keyboard-height change / rotation reflows and re-scrolls, especially in landscape.
+        // Align: the field's top edge sits KEYBOARD_TOP_GAP px below the top of
+        // the visible (above-keyboard) area — a fixed, predictable target.
+        // scroll-margin-top on the fields (index.css) makes block:'start' land
+        // exactly on the gap instead of flush at the top. When the keyboard is
+        // up, the visual viewport shares its top edge with the layout viewport
+        // (vv.offsetTop is only non-zero while pinch-zoomed), so subtracting it
+        // keeps the math correct in that edge case too.
         const rect = focusedElement.getBoundingClientRect();
-        const nearTop = rect.top >= 0 && rect.top <= Math.min(vv.height * 0.4, 220);
-        if (!nearTop) {
-            // Instant align: smooth scroll fights the keyboard/rotation animation
-            focusedElement.scrollIntoView({ behavior: 'auto', block: 'start' });
+        const visualTop = rect.top - (vv.offsetTop || 0);
+        const delta = visualTop - KEYBOARD_TOP_GAP;
+        if (Math.abs(delta) > 6) {
+            // Smooth for keyboard pop-in; instant for rotation (smooth scroll
+            // mid-rotation fights the orientation animation and lands wrong).
+            const behavior = instantScroll ? 'auto' : 'smooth';
+            focusedElement.scrollIntoView({ behavior, block: 'start' });
         }
 
+        if (!isTextarea) return;
         if (caretId) clearTimeout(caretId);
         caretId = setTimeout(() => {
             caretId = 0;
@@ -3630,11 +3648,11 @@ function handleMobileInputFocus(event) {
     setTimeout(() => applyLayout(false), 120);
 }
 
-// Add focus listeners to the textareas that need handling
+// Add focus listeners to the fields that need handling
 inputText.addEventListener('focus', handleMobileInputFocus);
 outputText.addEventListener('focus', handleMobileInputFocus); // Output may need it too
-// The password box is single-line and usually needs no special handling
-// password.addEventListener('focus', handleMobileInputFocus); 
+// Single-line password box too: it was the one most often left under the keyboard
+password.addEventListener('focus', handleMobileInputFocus);
 
 // --- End: mobile input auto-scroll --- 
 

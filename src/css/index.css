@@ -725,6 +725,16 @@ textarea {
     overscroll-behavior-y: contain;
 }
 
+/* Keyboard alignment: on mobile, JS aligns the focused field's top edge to
+   the top of the visible (above-keyboard) area via scrollIntoView.
+   scroll-margin-top makes block:'start' land 10px below the top instead of
+   flush against the screen edge (see KEYBOARD_TOP_GAP in index.js). */
+#inputText,
+#outputText,
+#password {
+    scroll-margin-top: 10px;
+}
+
 /* Style scrollbars for Webkit browsers */
 textarea::-webkit-scrollbar {
     width: 12px; /* widen the scrollbar */
