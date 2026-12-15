@@ -31,6 +31,10 @@ The project is in its initial launch phase: the container format may still evolv
 
 Any modern evergreen browser (Chrome / Edge / Firefox / Safari). Argon2id with 512/1024 MB is best used on desktop-class machines; mobile OSes may reclaim that much memory mid-run.
 
+## License
+
+Released under the [MIT License](LICENSE). Vendored third-party libraries keep their own licenses and attribution (@noble/ciphers: MIT; argon2-browser WASM bundle: MIT, based on the Apache-2.0/MIT dual-licensed PHC reference implementation).
+
 ---
 
 <br>
@@ -67,3 +71,7 @@ Any modern evergreen browser (Chrome / Edge / Firefox / Safari). Argon2id with 5
 ## 浏览器支持
 
 各大现代浏览器（Chrome / Edge / Firefox / Safari）均可使用。Argon2id 选 512/1024 MB 档位时建议在桌面设备使用，移动端系统可能在运行中回收该量级内存。
+
+## 开源协议
+
+本项目基于 [MIT 协议](LICENSE) 发布。内置第三方库保留各自协议与署名（@noble/ciphers：MIT；argon2-browser WASM 打包：MIT，底层为 Apache-2.0/MIT 双协议的 PHC 官方参考实现）。
