@@ -196,6 +196,12 @@
                     <input type="file" id="saveFileInput" class="file-input" style="display: none;">
                 </div>
             </div>
+            <!-- Download choices live OUTSIDE .button-group (its overflow:hidden would
+                 clip an upward popup). JS aligns this menu onto the download cell. -->
+            <div class="download-dropdown" id="downloadMenu">
+                <button class="download-option" id="downloadOptRaw" data-translate-key="downloadOptRaw">Download (.txt)</button>
+                <button class="download-option" id="downloadOptGzip" data-translate-key="downloadOptGzip">Download compressed (.gz)</button>
+            </div>
         </div>
 
         <button id="actionBtn" class="main-btn" data-translate-aria="ariaEncryptMode"><span class="icon-encrypt">🔒</span><span class="icon-decrypt">🔓</span></button>

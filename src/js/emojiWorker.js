@@ -64,82 +64,17 @@ if (typeof self.__darkEmojiChacha === 'undefined') {
 }
 
 
-// base64 -> raw bytes (chunked atob, avoids one giant intermediate string)
-function base64ToBytesWorker(base64) {
-  const clean = base64.replace(/\s+/g, '');
-  const out = new Uint8Array(Math.floor((clean.length * 3) / 4) + 3);
-  const CHUNK = 4 * 1024 * 1024; // 4M base64 chars per chunk (multiple of 4)
-  let written = 0;
-  for (let i = 0; i < clean.length; i += CHUNK) {
-    const part = clean.slice(i, Math.min(i + CHUNK, clean.length));
-    const bin = atob(part);
-    for (let j = 0; j < bin.length; j++) out[written++] = bin.charCodeAt(j);
-  }
-  return out.subarray(0, written);
-}
-
-// Convert a Uint8Array to a string using TextDecoder
-function uint8ArrayToString(uint8Array) {
-  return new TextDecoder().decode(uint8Array);
-}
-
 // Convert a string to a Uint8Array using TextEncoder
 function stringToUint8Array(str) {
   return new TextEncoder().encode(str);
 }
 
-/**
- * Compress data with Deflate
- * @param {Uint8Array} data Data to compress
- * @returns {Promise<Uint8Array>} The compressed data
- */
-async function compressWithDeflate(data) {
-  try {
-    const cs = new CompressionStream('deflate');
-    const writer = cs.writable.getWriter();
-    writer.write(data);
-    writer.close();
-    
-    const output = [];
-    const reader = cs.readable.getReader();
-    
-    let totalLength = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      output.push(value);
-      totalLength += value.length;
-    }
-    
-    // Merge all chunks
-    const result = new Uint8Array(totalLength);
-    let offset = 0;
-    for (const chunk of output) {
-      result.set(chunk, offset);
-      offset += chunk.length;
-    }
-    
-    return result;
-  } catch (error) {
-    console.error('Deflate compression failed:', error);
-    throw error;
-  }
-}
-
-/**
- * Pick the best compression algorithm automatically and compress
- * @param {Uint8Array} data Data to compress
- * @returns {Promise<{compressedData: Uint8Array, algorithm: string, compressionRatio: number}>} Compression result
- */
-
-// ---------- Streaming decryption: decode while reading, avoid keeping an (possibly GB-sized) ciphertext string ----------
+// ---------- Streaming BaseN decoder: decode while reading, avoid keeping an (possibly GB-sized) ciphertext string ----------
 // Design notes:
 //  * Each pass only processes grapheme clusters up to (but not including) the block tail, keeping KEEP UTF-16 units back,
 //    so even if the cut lands mid-emoji (ZWJ sequences are up to ~35 units), the next block reassembles it correctly.
 //  * The bit/byte buffers carry across blocks; block boundaries need not align with byte boundaries.
-//  * The public header is at the file start: skip the fixed 24 glyphs and truncate by the recorded byte length.
-let streamDecodeSession = null;
-
+//  * The public header is at the file start: skip the fixed 24 glyphs; the v6 caller cuts segments by predicted length.
 function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative = false, options = {}) {
   const bitsPerChar = Math.log2(base);
   if (!Number.isInteger(bitsPerChar)) {
@@ -187,6 +122,15 @@ function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative =
 
   const stats = () => ({ bytes: byteIndex, matched, skipped });
 
+  // Release the bytes produced since the last drain: returns a view into the internal buffer and
+  // resets the write head so memory stays bounded (sliding window). Callers MUST consume the view
+  // synchronously (or copy what they keep across an await) because the next feed overwrites it.
+  const drain = () => {
+    const v = buf.subarray(0, byteIndex);
+    byteIndex = 0;
+    return v;
+  };
+
   // Process pending synchronously (used by the encrypt self-check; must not await or it slows the loop)
   const pushSync = (text) => {
     pending += text;
@@ -215,7 +159,7 @@ function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative =
   };
 
   if (!cooperative) {
-    return { push: pushSync, finish: finishSync, stats };
+    return { push: pushSync, finish: finishSync, stats, drain };
   }
 
   // Cooperative (streaming decrypt): yield periodically so pause/resume/stop works
@@ -249,7 +193,8 @@ function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative =
       await drainCooperative();
     },
     async finish(byteLimit) { return finishCooperative(byteLimit); },
-    stats
+    stats,
+    drain
   };
 }
 
@@ -277,126 +222,408 @@ async function __coopYield() {
 }
 
 
-// Finish the remaining decryption for decoded body bytes: split IV -> AEAD decrypt -> decompress -> parse container.
-// Shared by single-string and streaming decryption so both paths behave identically.
-function uint8ArrayToBinaryString(bytes) {
-  const CHUNK = 0x8000;
-  let out = '';
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    out += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
-  }
-  return out;
+// ======== Envelope v6: segmented AEAD, one streaming pipeline for every size ========
+// Body byte stream = [12B random base IV][seg0 ct||tag][seg1 ct||tag] ... [segN-1 ct||tag]
+// Each segment carries at most V6_SEGMENT_BYTES of *compressed plaintext* and its own 16B tag.
+// Nonce = baseIV[0..3] || uint64-LE segment index: the index is physically inside the nonce, so a
+// duplicated/copied segment is a nonce reuse and authentication rejects it.
+// AAD = [0xDE, 0x06] || baseIV[0..3] || uint64-LE segment index || isFinal flag: binds every segment
+// to its exact position and to the end of the stream. Reordering, dropping, duplicating or truncating
+// any segment therefore fails authentication even if the nonce check alone were somehow bypassed.
+// Segment size is a protocol constant implied by the version byte (like the cost alphabet rule):
+// changing it means bumping the envelope version, not adding a header field.
+const V6_SEGMENT_BYTES = 1024 * 1024;      // 1 MiB plaintext per segment
+const V6_TAG_BYTES = 16;
+const V6_IV_BYTES = 12;
+
+function v6SegmentNonce(baseIv, segIdx) {
+  const n = new Uint8Array(V6_IV_BYTES);
+  n.set(baseIv.subarray(0, 4), 0);
+  const dv = new DataView(n.buffer);
+  dv.setUint32(4, segIdx % 0x100000000, true);
+  dv.setUint32(8, Math.floor(segIdx / 0x100000000), true);
+  return n;
 }
 
-async function decryptDecodedBytes(combinedData, key, algorithm) {
-  self.postMessage({ type: 'progress', task: 'decrypt', progress: 55, subtask: 'separating' });
-
-  const ivLength = 12;
-  if (combinedData.length < ivLength + 16) {
-    throw new Error(`Decoded data too short (${combinedData.length} bytes) to extract IV and auth tag`);
-  }
-  const iv = combinedData.slice(0, ivLength);
-  const ciphertext = combinedData.slice(ivLength);
-
-  self.postMessage({ type: 'progress', task: 'decrypt', progress: 70, subtask: 'decrypting_start' });
-  // The header records the body byte count; decode truncates exactly, no more trailing-0x00 retry
-  const decrypted = await decryptData(ciphertext, key, iv, algorithm);
-  await __coopYield();
-  self.postMessage({ type: 'progress', task: 'decrypt', progress: 85, subtask: 'decrypting_complete' });
-
-  // Plaintext = [0xDE,0x02][method] + compressed data. method is inside AEAD -> authenticated.
-  const bytes = new Uint8Array(decrypted);
-  if (!(bytes.length >= 3 && bytes[0] === 0xDE && bytes[1] === 0x02)) {
-    throw new Error('Unsupported ciphertext format: missing envelope marker');
-  }
-  const method = bytes[2];
-  let payload = bytes.subarray(3);
-
-  self.postMessage({ type: 'progress', task: 'decrypt', progress: 90, subtask: 'decompressing_start' });
-  if (method === 2) payload = await decompressData(payload, 'deflate');
-  else if (method !== 0) throw new Error(`Unknown compression method marker: ${method}`);
-  self.postMessage({ type: 'progress', task: 'decrypt', progress: 95, subtask: 'decompressing_complete' });
-
-  // Container: [flags][nameLen u16 LE][name UTF-8][content]
-  if (payload.length < 3) throw new Error('Payload too short: missing container header');
-  const flags = payload[0];
-  const nameLen = payload[1] | (payload[2] << 8);
-  if (payload.length < 3 + nameLen) throw new Error('Corrupt payload: filename length out of bounds');
-  const filename = new TextDecoder().decode(payload.subarray(3, 3 + nameLen)) || 'decrypted.txt';
-  const contentBytes = payload.subarray(3 + nameLen);
-  const isBinary = (flags & 1) === 1;
-
-  // Binary: hand raw bytes back to the main thread (no base64, saves a 1.33x giant string)
-  if (isBinary) {
-    return { filename, isBinary: true, content: '', contentBytes: contentBytes.slice() };
-  }
-  return { filename, isBinary: false, content: new TextDecoder().decode(contentBytes) };
+function v6SegmentAad(baseIv, segIdx, isFinal) {
+  const a = new Uint8Array(15);
+  a[0] = 0xDE;
+  a[1] = 0x06;
+  a.set(baseIv.subarray(0, 4), 2);
+  const dv = new DataView(a.buffer);
+  dv.setUint32(6, segIdx % 0x100000000, true);
+  dv.setUint32(10, Math.floor(segIdx / 0x100000000), true);
+  a[14] = isFinal ? 1 : 0;
+  return a;
 }
 
-async function compressData(data) {
-  try {
-    self.postMessage({ type: 'progress', task: 'compress', progress: 0, subtask: 'starting' });
-    
-    // Report the original size
-    const originalSize = data.length;
-    self.postMessage({ 
-      type: 'progress', 
-      task: 'compress', 
-      progress: 5, 
-      subtask: 'preparing',
-      compressionInfo: {
-        originalSize: originalSize,
-        message: `Preparing to compress ${originalSize} bytes of data`
-      }
-    });
-    
-    // Single deflate pass, then keep whichever is smaller: deflate vs as-is.
-    // Rationale: gzip and deflate wrap the same DEFLATE stream in different containers and
-    // differ by only a few header/trailer bytes, so running both only wasted time and memory
-    // (running both serially was itself an OOM workaround for large files).
-    await __coopYield(); // pause/stop support: check once before compressing
-    self.postMessage({ type: 'progress', task: 'compress', progress: 20, subtask: 'compressing' });
-    const deflateData = await compressWithDeflate(data);
-    await __coopYield();
-    
-    // Report sizes and pick the smaller one (incompressible data such as already-compressed
-    // files, random bytes or base64 can grow when compressed, so "none" must stay a candidate)
-    const deflateSize = deflateData.length;
-    const deflateRatio = (1 - deflateSize / originalSize) * 100;
-    const useDeflate = deflateSize < originalSize;
-    const result = useDeflate ? deflateData : data;
-    const algorithm = useDeflate ? 'deflate' : 'none';
-    const compressionRatio = useDeflate ? deflateRatio : 0;
-    
-    // Finally report the chosen algorithm and ratio
-    self.postMessage({ 
-      type: 'progress', 
-      task: 'compress', 
-      progress: 100, 
-      subtask: 'complete',
-      compressionInfo: {
-        algorithm: algorithm,
-        originalSize: originalSize,
-        compressedSize: result.length,
-        compressionRatio: compressionRatio.toFixed(2),
-        message: `Compression complete: ${algorithm} (${originalSize} → ${result.length} bytes, ${compressionRatio.toFixed(2)}% saved)`
-      }
-    });
-    
+// Per-message cipher context: import the key once, reuse it for every segment.
+// Returns null as the crypto key when native ChaCha is unavailable -> pure-JS fallback per segment.
+async function prepareCipher(key, algorithmName) {
+  const rawKey = toUint8Array(key);
+  if (algorithmName === 'AES-256-GCM') {
+    const k = await crypto.subtle.importKey('raw', toArrayBuffer(rawKey), 'AES-GCM', false, ['encrypt', 'decrypt']);
     return {
-      compressedData: result,
-      algorithm,
-      compressionRatio
-    };
-  } catch (error) {
-    console.error('Compression failed:', error);
-    // On compression failure, return the original data
-    return {
-      compressedData: data,
-      algorithm: 'none',
-      compressionRatio: 0
+      algorithmName,
+      encryptSeg: (plain, nonce, aad) => crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, k, plain)
+        .then((r) => toArrayBuffer(r)),
+      decryptSeg: (ct, nonce, aad) => crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, k, ct)
+        .then((r) => toArrayBuffer(r))
     };
   }
+  if (algorithmName === CHACHA_ALGORITHM_NAME) {
+    let nativeKey = null;
+    const format = await detectNativeChaChaKeyFormat();
+    if (format) {
+      try { nativeKey = await importNativeChaChaKey(rawKey, ['encrypt', 'decrypt']); }
+      catch (e) { nativeKey = null; }
+    }
+    return {
+      algorithmName,
+      async encryptSeg(plain, nonce, aad) {
+        if (nativeKey) {
+          try {
+            return toArrayBuffer(await crypto.subtle.encrypt(
+              { name: CHACHA_ALGORITHM_NAME, iv: nonce, additionalData: aad }, nativeKey, plain));
+          } catch (e) {
+            console.warn('[v6] native ChaCha encrypt failed, falling back to JS:', e && e.message);
+          }
+        }
+        return jsChaChaEncrypt(plain, rawKey, nonce, aad);
+      },
+      async decryptSeg(ct, nonce, aad) {
+        if (nativeKey) {
+          try {
+            return toArrayBuffer(await crypto.subtle.decrypt(
+              { name: CHACHA_ALGORITHM_NAME, iv: nonce, additionalData: aad }, nativeKey, ct));
+          } catch (e) {
+            // Same dual-path policy as v5: native failure may be a browser quirk; let JS have the final word.
+            console.warn('[v6] native ChaCha decrypt failed, trying JS:', e && e.message);
+          }
+        }
+        return jsChaChaDecrypt(ct, rawKey, nonce, aad);
+      }
+    };
+  }
+  throw new Error(`Unsupported encryption algorithm: ${algorithmName}`);
+}
+
+// -------- Streaming compress session (blind deflate, method byte decided by the caller) --------
+// CompressionStream is a pipe: writing blocks unless a reader drains it concurrently, so the
+// readable side runs through an always-on pump into a queue the segmenter drains opportunistically.
+function pumpReader(reader) {
+  const q = [];
+  const waiters = [];
+  let ended = false;
+  let err = null;
+  (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        q.push(value);
+        while (waiters.length) waiters.shift()();
+      }
+    } catch (e) {
+      err = e;
+    } finally {
+      ended = true;
+      while (waiters.length) waiters.shift()();
+    }
+  })();
+  return {
+    has: () => q.length > 0,
+    shift: () => q.shift(),
+    queued: () => q.length,
+    async readAll() {
+      const out = [];
+      for (;;) {
+        if (err) throw err;
+        if (q.length) { out.push(q.shift()); continue; }
+        if (ended) return out;
+        await new Promise((r) => waiters.push(r));
+      }
+    },
+    get ended() { return ended && !q.length; }
+  };
+}
+
+// Write slice size for the compress/decompress pipes (backpressure granularity).
+const PIPE_WRITE_CHUNK = 256 * 1024;
+
+// Push bytes through a compress/decompress pipe with bounded memory: write a slice, drain whatever
+// the readable side has produced, and only slow down when the produced output queues up beyond a
+// high-water mark (then yield so the pump keeps draining). Draining *inside* the loop means the
+// caller's `out` array plus the pump queue are the only buffers in flight — multi-GB inputs no
+// longer pile a whole compressed copy into the worker heap.
+async function pumpThrough(writer, pump, bytes, highWaterChunks) {
+  const out = [];
+  const drain = () => { while (pump.has()) out.push(pump.shift()); };
+  if (bytes && bytes.length) {
+    for (let off = 0; off < bytes.length; off += PIPE_WRITE_CHUNK) {
+      await writer.write(bytes.subarray(off, Math.min(off + PIPE_WRITE_CHUNK, bytes.length)));
+      drain();
+      while (pump.queued() > highWaterChunks) {
+        await new Promise((r) => setTimeout(r, 0)); // let the reader pump produce/drain
+      }
+    }
+  }
+  return { out, drain };
+}
+
+function createCompressSession() {
+  const cs = new CompressionStream('deflate');
+  const writer = cs.writable.getWriter();
+  const pump = pumpReader(cs.readable.getReader());
+  return {
+    async write(bytes) {
+      const { out, drain } = await pumpThrough(writer, pump, bytes, 16);
+      drain();
+      return out;
+    },
+    async close() {
+      await writer.close();
+      return pump.readAll();
+    }
+  };
+}
+
+function createDecompressSession(method) {
+  if (method === 0) {
+    // No compression: pass bytes straight through.
+    return {
+      write: async (bytes) => [bytes],
+      close: async () => []
+    };
+  }
+  if (method !== 2) throw new Error(`Unknown compression method marker: ${method}`);
+  const ds = new DecompressionStream('deflate');
+  const writer = ds.writable.getWriter();
+  const pump = pumpReader(ds.readable.getReader());
+  return {
+    // Same bounded-memory write as the compress side: inflate output must not pile up in the
+    // pump queue between segments (GB plaintext decrypt would OOM the worker otherwise).
+    async write(bytes) {
+      const { out, drain } = await pumpThrough(writer, pump, bytes, 16);
+      drain();
+      return out;
+    },
+    async close() {
+      await writer.close();
+      return pump.readAll();
+    }
+  };
+}
+
+// Continuous BaseN byte -> glyph encoder (the bit stream runs across segments and chunks).
+// Glyph output goes to a buffer; when it reaches CHUNK_CHARS it is flushed:
+// first through the optional self-check decoder, then posted to the main thread (big jobs)
+// or collected (small jobs). Self-check always runs in v6 (all sizes).
+const CHUNK_CHARS = 4 * 1024 * 1024;
+// Disable only for perf comparisons; keep true in production.
+const SELF_CHECK_AFTER_ENCRYPT = true;
+
+function createBaseNStreamer(alphabet, bitsPerChar) {
+  const mask = (1 << bitsPerChar) - 1;
+  let bitBuf = 0, bitCnt = 0;
+  return {
+    push(bytes) {
+      const glyphs = [];
+      let g = '';
+      for (let i = 0; i < bytes.length; i++) {
+        bitBuf = (bitBuf << 8) | bytes[i];
+        bitCnt += 8;
+        while (bitCnt >= bitsPerChar) {
+          const shift = bitCnt - bitsPerChar;
+          g += alphabet[(bitBuf >> shift) & mask];
+          bitBuf &= ((1 << shift) - 1);
+          bitCnt = shift;
+        }
+        if (g.length >= 4096) { glyphs.push(g); g = ''; }
+      }
+      if (g) glyphs.push(g);
+      return glyphs.join('');
+    },
+    flushTail() {
+      if (bitCnt === 0) return '';
+      const tail = alphabet[(bitBuf << (bitsPerChar - bitCnt)) & mask];
+      bitBuf = 0; bitCnt = 0;
+      return tail;
+    },
+    get pendingBits() { return bitCnt; }
+  };
+}
+
+// Self-check policy (v6.1): decode the emitted glyphs back and compare byte-for-byte against the
+// exact cipher bytes that produced them. Two regimes:
+//  - Cipher streams up to SC_FULL_BYTES: FULL continuous sliding-window check (every byte).
+//  - Above that (GB-scale jobs): the live check closes at the limit — always exactly at a chunk
+//    flush where the encoder has zero leftover bits, so glyphs and bytes stay aligned — and the
+//    remainder is verified window by window: every SC_STRIDE-th window plus the trailing
+//    (partial) window always — with tail-padding tolerance. The window IMMEDIATELY after the
+//    switch is NOT verified: the live region just checked the adjacent 8 MiB byte-exactly and
+//    the encoder has no position-dependent branching, so re-verifying that window would re-pay
+//    ~2.5 s per 100 MiB for coverage the live region already provides (measured: skipping it
+//    takes a 100 MiB photo-size job from ~13 s to ~10.5 s in the Node harness).
+//    (A stream that ends exactly on a closed-window boundary has its last window scheduled by
+//    stride only; systematic encoder faults are position-independent, so window 0 + tail covers
+//    them regardless, and every undetected glyph-level change still fails closed at decrypt.)
+//    Rationale: the BaseN bit stream is continuous and the encode path has no position-dependent
+//    branching, so a corruption that starts mid-stream persists to the end — head + periodic +
+//    tail verification catches every realistic systematic failure. Full continuous verification
+//    roughly DOUBLED encryption time for GB inputs (measured 2.6x vs v5); sampled keeps the
+//    overhead near zero for huge files (~1 verified window per 256MiB + the tail window) while
+//    every small/medium file (<=8MiB ciphertext) stays byte-exact.
+// Chunk flushes wait for the encoder to sit on a byte boundary (pendingBits === 0, reached again
+// within a few bytes), so every chunk — and therefore every window — starts and ends on an exact
+// glyph AND byte boundary: a window can be decoded standalone by a fresh decoder.
+const SC_FULL_BYTES = 8 * 1024 * 1024;      // cipher bytes checked continuously (~v5's 4MiB, doubled)
+const SC_SAMPLE_WINDOW = 8 * 1024 * 1024;   // cipher bytes per sampled window
+const SC_STRIDE = 32;                       // verify 1 window per 32 in the middle
+
+// sc (optional, regression harness only): { fullBytes, sampleWindow, stride } shrinks the
+// thresholds so the sampled regime can be exercised on small inputs without GB-scale runtimes.
+function createSelfCheck(realIndices, emojiLibrary, baseN, sc) {
+  const FULL_BYTES = (sc && sc.fullBytes) || SC_FULL_BYTES;
+  const SAMPLE_WINDOW = (sc && sc.sampleWindow) || SC_SAMPLE_WINDOW;
+  const STRIDE = (sc && sc.stride) || SC_STRIDE;
+  const makeDecoder = () => createEmojiStreamDecoder(realIndices, emojiLibrary, baseN, false, { skipChars: 0 });
+  let dec = makeDecoder();
+  const expected = [];      // live mode: Uint8Array chunks queued but not yet fully verified
+  let headOff = 0;          // read offset inside expected[0]
+  let pendingBytes = 0;     // bytes queued minus bytes verified
+  let totalQueued = 0;      // cipher bytes ever queued (live mode)
+
+  let finishing = false;    // only the final flush may see a tail-padding byte
+  let extraTail = 0;        // at most one tolerated trailing byte, ever
+
+  // sampled mode state
+  let sampled = false;
+  let windowIndex = 0;      // windows closed in sampled mode (window 0 and every SC_STRIDE-th is verified)
+  let winBytes = [];        // cipher bytes of the window being built
+  let winByteCount = 0;
+  let winGlyphs = [];       // glyph strings of the window being built
+
+  // Compare a freshly produced byte view against the front of the expected queue.
+  // MUST run synchronously on the view returned by drain() (it shares the decoder buffer).
+  const verifyLive = (produced) => {
+    let i = 0;
+    while (i < produced.length) {
+      if (!expected.length) {
+        // Mid-stream the decoder consumes only whole glyphs produced from queued bytes, so it can
+        // never lead the queue. Only the final partial glyph (flushTail zero-padded) can decode
+        // one byte beyond the stream — value depends on leftover bits, so any single byte counts.
+        if (finishing && produced.length - i === 1 && extraTail === 0) { extraTail = 1; return; }
+        throw new Error(`SELF_CHECK_FAILED: decoder produced ${produced.length - i} byte(s) beyond the encoded stream`);
+      }
+      const head = expected[0];
+      const n = Math.min(produced.length - i, head.length - headOff);
+      for (let j = 0; j < n; j++) {
+        if (produced[i + j] !== head[headOff + j]) {
+          throw new Error('SELF_CHECK_FAILED: re-decoded bytes diverge from the encoded stream');
+        }
+      }
+      i += n; headOff += n; pendingBytes -= n;
+      if (headOff === head.length) { expected.shift(); headOff = 0; }
+    }
+  };
+
+  // Verify one closed window with a fresh decoder. Window glyph strings start at a byte-aligned
+  // stream position (guaranteed by the flush policy), so the fresh decoder reproduces exactly the
+  // window's bytes. isFinal additionally tolerates the one tail-padding byte.
+  const verifyWindow = (glyphStrings, byteChunks, isFinal) => {
+    let totalExp = 0;
+    for (const b of byteChunks) totalExp += b.length;
+    const wd = makeDecoder();
+    let bi = 0, boff = 0;     // expected cursor over byteChunks
+    let got = 0;
+    let tailTolerated = 0;
+    const cmp = (produced) => {
+      let pi = 0;
+      while (pi < produced.length) {
+        while (bi < byteChunks.length && boff >= byteChunks[bi].length) { bi++; boff = 0; }
+        if (bi >= byteChunks.length) {
+          // Beyond the window's bytes: only the final window's zero-padded tail glyph may do this.
+          if (isFinal && produced.length - pi === 1 && tailTolerated === 0) { tailTolerated = 1; pi += 1; continue; }
+          throw new Error('SELF_CHECK_FAILED: sampled window decoded bytes beyond its span');
+        }
+        const b = byteChunks[bi];
+        const n = Math.min(produced.length - pi, b.length - boff);
+        for (let j = 0; j < n; j++) {
+          if (produced[pi + j] !== b[boff + j]) {
+            throw new Error('SELF_CHECK_FAILED: sampled window re-decode diverges');
+          }
+        }
+        pi += n; boff += n; got += n;
+      }
+    };
+    for (const g of glyphStrings) {
+      wd.push(g);
+      cmp(wd.drain());
+    }
+    cmp(wd.finish()); // closed windows carry whole glyphs; nothing new is produced here
+    if (got !== totalExp) {
+      throw new Error(`SELF_CHECK_FAILED: sampled window reproduced ${got}/${totalExp} bytes`);
+    }
+  };
+
+  const discardWindow = () => { windowIndex++; winBytes = []; winByteCount = 0; winGlyphs = []; };
+
+  return {
+    // Queue the exact bytes that were pushed into the BaseN encoder, in the same order.
+    queueExpected(bytes) {
+      if (!bytes.length) return;
+      totalQueued += bytes.length;
+      if (sampled) { winBytes.push(bytes); winByteCount += bytes.length; }
+      else { expected.push(bytes); pendingBytes += bytes.length; }
+    },
+    // Called at every chunk flush. Windows only ever close here, and every chunk sits on a
+    // byte-aligned encoder boundary — that is what makes standalone window verification sound.
+    feedGlyphsAndCheck(glyphs) {
+      if (sampled) {
+        winGlyphs.push(glyphs);
+        // The final flush may carry the zero-padded tail glyph: verify this window as final.
+        if (finishing || winByteCount >= SAMPLE_WINDOW) {
+          if (finishing || (windowIndex > 0 && windowIndex % STRIDE === 0)) verifyWindow(winGlyphs, winBytes, finishing);
+          discardWindow();
+        }
+        return;
+      }
+      dec.push(glyphs);
+      verifyLive(dec.drain());
+    },
+    // After a chunk has been fully verified in live mode: switch to sampled mode above the
+    // threshold, closing the live decoder exactly at this aligned boundary.
+    maybeStartSampling() {
+      if (sampled || totalQueued < FULL_BYTES) return;
+      const rest = dec.finish();
+      verifyLive(rest);
+      if (pendingBytes !== 0) {
+        throw new Error(`SELF_CHECK_FAILED: ${pendingBytes} byte(s) unreproduced at the sampling boundary`);
+      }
+      dec = null; expected.length = 0; headOff = 0;
+      sampled = true; windowIndex = 0;
+    },
+    // Arm before the very last glyph flush (live mode only — the tail glyph's zero-padded bits
+    // may decode one byte past the stream).
+    armTail() { finishing = true; },
+    // End of stream.
+    finish() {
+      if (sampled) {
+        // If the final flush already closed the window (finishing was armed), nothing is open.
+        if (winByteCount > 0 || winGlyphs.length > 0) {
+          verifyWindow(winGlyphs, winBytes, true); // the FINAL window is always verified
+          discardWindow();
+        }
+        return;
+      }
+      finishing = true;
+      verifyLive(dec.finish());
+      if (pendingBytes !== 0) {
+        throw new Error(`SELF_CHECK_FAILED: ${pendingBytes} byte(s) of the encoded stream were not reproduced`);
+      }
+    }
+  };
 }
 
 /**
@@ -619,538 +846,490 @@ async function importNativeChaChaKey(key, usages) {
   return crypto.subtle.importKey(format, keyData, CHACHA_ALGORITHM_NAME, false, usages);
 }
 
-async function nativeChaChaEncrypt(plaintext, key, nonce) {
-  const cryptoKey = await importNativeChaChaKey(key, ['encrypt']);
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: CHACHA_ALGORITHM_NAME, iv: toUint8Array(nonce) },
-    cryptoKey,
-    toUint8Array(plaintext)
-  );
-  return toArrayBuffer(ciphertext);
-}
-
-async function nativeChaChaDecrypt(ciphertext, key, nonce) {
-  const cryptoKey = await importNativeChaChaKey(key, ['decrypt']);
-  const plaintext = await crypto.subtle.decrypt(
-    { name: CHACHA_ALGORITHM_NAME, iv: toUint8Array(nonce) },
-    cryptoKey,
-    toUint8Array(ciphertext)
-  );
-  return toArrayBuffer(plaintext);
-}
-
-function jsChaChaEncrypt(plaintext, key, nonce) {
+function jsChaChaEncrypt(plaintext, key, nonce, aad) {
   const impl = getChaChaJsImpl();
   if (!impl) {
     throw new Error('ChaCha20-Poly1305 JS fallback not loaded (missing chacha20-poly1305.js)');
   }
-  // Pass copies: @noble/ciphers holds key/nonce by reference internally
-  const cipher = impl(toUint8Array(key).slice(), toUint8Array(nonce).slice());
+  // Pass copies: @noble/ciphers holds key/nonce/AAD by reference internally.
+  // Third positional argument of @noble chacha20poly1305 is the AAD (v6 segment authentication).
+  const cipher = impl(
+    toUint8Array(key).slice(),
+    toUint8Array(nonce).slice(),
+    aad ? toUint8Array(aad).slice() : undefined
+  );
   return toArrayBuffer(cipher.encrypt(toUint8Array(plaintext)));
 }
 
-function jsChaChaDecrypt(ciphertext, key, nonce) {
+function jsChaChaDecrypt(ciphertext, key, nonce, aad) {
   const impl = getChaChaJsImpl();
   if (!impl) {
     throw new Error('ChaCha20-Poly1305 JS fallback not loaded (missing chacha20-poly1305.js)');
   }
-  const cipher = impl(toUint8Array(key).slice(), toUint8Array(nonce).slice());
+  const cipher = impl(
+    toUint8Array(key).slice(),
+    toUint8Array(nonce).slice(),
+    aad ? toUint8Array(aad).slice() : undefined
+  );
   return toArrayBuffer(cipher.decrypt(toUint8Array(ciphertext)));
 }
 
-/**
- * Encrypt: native first, fall back to JS on failure
- * @returns {Promise<ArrayBuffer>} ciphertext || tag
- */
-async function encryptChaCha20Poly1305(plaintext, key, nonce) {
-  const format = await detectNativeChaChaKeyFormat();
-  if (format) {
-    try {
-      const ciphertext = await nativeChaChaEncrypt(plaintext, key, nonce);
-      return ciphertext;
-    } catch (error) {
-      console.warn(
-        '[ChaCha20-Poly1305] native encrypt failed, falling back to JS:',
-        error && error.message
-      );
-    }
-  } else {
-  }
-  const ciphertext = jsChaChaEncrypt(plaintext, key, nonce);
-  return ciphertext;
+// v5's one-shot ChaCha wrappers (encryptChaCha20Poly1305/decryptChaCha20Poly1305) and the
+// monolithic encryptData/decryptData were retired with envelope v6: every size now runs through
+// prepareCipher + the streaming sessions below.
+
+// ======== Envelope v6 streaming sessions ========
+// One pipeline for every size: the main thread calls Init, then Feed(s), then Final.
+// A small input is simply "one Feed". There is no second path.
+
+function concatBytes(parts, total) {
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
 }
 
-/**
- * Decrypt: native first, any native error falls back to JS (native failure usually means wrong password; JS is more precise)
- * @returns {Promise<ArrayBuffer>} Plaintext
- */
-async function decryptChaCha20Poly1305(ciphertext, key, nonce) {
-  const format = await detectNativeChaChaKeyFormat();
-  let nativeError = null;
-  if (format) {
-    try {
-      const plaintext = await nativeChaChaDecrypt(ciphertext, key, nonce);
-      return plaintext;
-    } catch (error) {
-      nativeError = error;
-      console.warn(
-        '[ChaCha20-Poly1305] native decrypt failed, trying JS:',
-        error && error.message
-      );
-    }
+// ---- Encrypt session: container → (deflate) → segments → AEAD → BaseN glyphs → chunks ----
+// Plaintext payload stream = [0xDE,0x02,method] || compressed([flags][nameLen][name][content])
+// Cipher byte stream       = [12B base IV] || seg0(ct||tag) || seg1(ct||tag) || ...
+async function buildEncryptSession(data) {
+  const { key, algorithmName, method, baseN, realIndices } = data;
+  if (method !== 0 && method !== 2) {
+    throw new Error(`Unknown compression method marker: ${method}`);
   }
-  try {
-    const plaintext = jsChaChaDecrypt(ciphertext, key, nonce);
-    return plaintext;
-  } catch (error) {
-    const reason = nativeError
-      ? `${nativeError.message} / ${error.message}`
-      : error.message;
-    throw new Error(`ChaCha20-Poly1305 decryption failed: ${reason}`);
-  }
-}
-
-/**
- * Encrypts data using Web Crypto
- * @param {Uint8Array} plaintext Data to encrypt
- * @param {ArrayBuffer} key Encryption key
- * @param {string} algorithmName Algorithm to use
- * @returns {Promise<{iv: Uint8Array, ciphertext: ArrayBuffer}>} Encrypted data
- */
-async function encryptData(plaintext, key, algorithmName, ivOverride) {
-  let ivLength;
-  let cryptoAlgorithm;
-
-  if (algorithmName === 'AES-256-GCM') {
-    ivLength = 12;
-    cryptoAlgorithm = { name: 'AES-GCM' };
-  } else if (algorithmName === CHACHA_ALGORITHM_NAME) {
-    ivLength = CHACHA_NONCE_LENGTH;
-    cryptoAlgorithm = { name: CHACHA_ALGORITHM_NAME };
-  } else {
-    throw new Error(`Unsupported encryption algorithm: ${algorithmName}`);
-  }
-
-  // A fixed IV can be injected for tests (production uses random); fall back to random on length mismatch
-  const iv = (ivOverride instanceof Uint8Array && ivOverride.length === ivLength)
-    ? ivOverride.slice()
-    : crypto.getRandomValues(new Uint8Array(ivLength));
-
-  // ChaCha20-Poly1305: native first + JS fallback (Chromium rejects raw key import for this algorithm)
-  if (algorithmName === CHACHA_ALGORITHM_NAME) {
-    self.postMessage({ type: 'progress', task: 'encrypt', progress: 50 });
-    const ciphertext = await encryptChaCha20Poly1305(plaintext, key, iv);
-    self.postMessage({ type: 'progress', task: 'encrypt', progress: 100 });
-    return { iv, ciphertext };
-  }
-  
-  try {
-    const cryptoKey = await crypto.subtle.importKey(
-      'raw',
-      key,
-      cryptoAlgorithm.name,
-      false,
-      ['encrypt']
-    );
-    
-    // For large plaintexts, report progress as we process
-    self.postMessage({ type: 'progress', task: 'encrypt', progress: 50 });
-    
-    const ciphertext = await crypto.subtle.encrypt(
-      { name: cryptoAlgorithm.name, iv: iv },
-      cryptoKey,
-      plaintext
-    );
-    
-    self.postMessage({ type: 'progress', task: 'encrypt', progress: 100 });
-    return { iv, ciphertext };
-  } catch (error) {
-    throw new Error(`Encryption failed: ${error.message}`);
-  }
-}
-
-/**
- * Compute the best chunk size from the input string length
- * @param {number} inputLength Input string length
- * @returns {{chunkSize: number, joinChunkSize: number}} Best processing and join chunk sizes
- */
-// Post-encryption self-check switch: disable only for perf comparison; keep true in production
-const SELF_CHECK_AFTER_ENCRYPT = true;
-// Self-check only applies to inputs up to this many bytes (skipped for large files to avoid a second decode)
-const SELF_CHECK_MAX_BYTES = 4 * 1024 * 1024;
-
-
-/**
- * BaseN encoding (streaming): encode bytes directly into an emoji string, returning it in chunks.
- * @param {Uint8Array} bytes Byte data to encode
- * @param {number} baseN The base
- * @param {string[]} emojiLibrary The full emoji library
- * @param {number[]} realIndices Emoji indices used for BaseN encoding
- * @param {string} headerString Public-header glyphs (fixed 24, at the ciphertext front)
- * @returns {string} The final encrypted emoji string
- */
-async function combineBaseN(bytes, baseN, emojiLibrary, realIndices, headerString) {
-  // Encoding is fully streaming and returned chunk-by-chunk.
-  // This keeps a single ciphertext string under V8's ~537M-char limit: a 100MB input yields ~800M chars,
-  // only chunking avoids it; the chunks are still one continuous BaseN bit stream (header first), decoded sequentially.
+  const emojiLibrary = resolveEmojiLibrary(data);
   const bitsPerChar = Math.log2(baseN);
-  if (!Number.isInteger(bitsPerChar)) {
-    throw new Error(`Base ${baseN} is not a power of 2.`);
-  }
-  const alphabet = realIndices.map(i => emojiLibrary[i]).filter(e => e !== undefined);
+  if (!Number.isInteger(bitsPerChar)) throw new Error(`Base ${baseN} is not a power of 2.`);
+  const alphabet = realIndices.map((i) => emojiLibrary[i]);
   if (alphabet.length < baseN) {
     throw new Error(`Worker: Real emoji alphabet (size ${alphabet.length}) too small for Base${baseN}.`);
   }
 
-  const CHUNK_CHARS = 4 * 1024 * 1024;      // ~4M chars per chunk
-  const JOIN_THRESHOLD = 8 * 1024 * 1024;   // below this, still return a single string (old behavior)
-  // Inputs over 4MB produce tens of millions of chars, so each chunk is posted to the main thread directly,
-  // avoiding one final postMessage of a ~GB object (which would freeze/oom).
-  const STREAM_TO_MAIN = bytes.length > 4 * 1024 * 1024;
-  const mask = (1 << bitsPerChar) - 1;
+  const cipher = await prepareCipher(key, algorithmName);
+  // Test hook (same as v5's ivOverride): regression vectors inject a fixed base IV for
+  // determinism. Production never passes iv here, so the CSPRNG draw always applies.
+  const baseIv = (data.iv && new Uint8Array(data.iv).length === V6_IV_BYTES)
+    ? new Uint8Array(data.iv).slice()
+    : crypto.getRandomValues(new Uint8Array(V6_IV_BYTES));
 
+  const nameBytes = stringToUint8Array(data.filename || 'Text.txt');
+  if (nameBytes.length > 0xFFFF) throw new Error('Filename too long');
+  const containerHeader = new Uint8Array(3 + nameBytes.length);
+  containerHeader[0] = data.isBinary ? 1 : 0;
+  containerHeader[1] = nameBytes.length & 0xFF;
+  containerHeader[2] = (nameBytes.length >>> 8) & 0xFF;
+  containerHeader.set(nameBytes, 3);
+
+  // Compression policy (v6.1 semantics on the v6 format):
+  //  - method 0 (whitelist hint from the UI): raw stream, decided up front.
+  //  - method 2: "compress only if it pays". The first V6_PROBE_LIMIT bytes are buffered; when
+  //    they are complete (overflow or finalize) they are deflated once as a probe. If the probe
+  //    does not shrink the payload, the WHOLE stream switches to method 0 (v5's smaller-of
+  //    guarantee is preserved for every file that fits the probe, and large files are judged by
+  //    their first 16 MiB — already-compressed content is uniformly uncompressible, so this
+  //    matches the whole-file decision in practice). If the probe pays, a streaming deflate is
+  //    started from the buffered head and the rest flows through blind (no second decision).
+  const V6_PROBE_LIMIT = 16 * 1024 * 1024;
+  let effectiveMethod = method;
+  let compress = null;                    // streaming deflate, created when method 2 commits
+  let probeBuf = (method === 2) ? [] : null; // buffered parts until the probe decides
+  let probeBytes = 0;
+  const streamer = createBaseNStreamer(alphabet, bitsPerChar);
+  const selfCheck = SELF_CHECK_AFTER_ENCRYPT ? createSelfCheck(realIndices, emojiLibrary, baseN, data.sc) : null;
+  // Regression-only overrides: smaller chunk so the sampled self-check regime can be exercised
+  // without GB-scale runtimes; a one-shot glyph-stream corruption (caught by the self-check iff
+  // it lands in a verified window — that is the point of the fault-injection tests).
+  const chunkChars = (data.sc && data.sc.chunkChars) || CHUNK_CHARS;
+  const injectAt = (data.sc && typeof data.sc.injectGlyphCorruptionAt === 'number') ? data.sc.injectGlyphCorruptionAt : -1;
+  let injected = false;
+
+  let segBuf = [];          // plaintext slices filling the segment being assembled
+  let segLen = 0;
+  let pendingFull = null;   // a finished 1 MiB segment held back until we know it is not the last
+  let segIdx = 0;
+  let bodyLength = 0;       // total plaintext payload (marker prefix + compressed stream)
+  let glyphBuf = '';
   const chunks = [];
-  // The public header (24 glyphs) always comes first; the body BaseN bit stream follows
-  let buffer = headerString || '';
   let totalChars = 0;
+  let headerFed = false;
+  let originalBytes = 0;
 
-  // Self-check: decode the ciphertext again with the same streaming decoder and compare byte-for-byte.
-  // It costs roughly a second decode, which is heavy on large files (which already use the same streaming path),
-  // so it is only enabled for small/medium inputs (4MB threshold; adjustable via SELF_CHECK_MAX_BYTES).
-  // The self-check decode must skip the public header (24 glyphs) or those glyphs would be misread as body symbols
-  const ENVELOPE_HEADER_GLYPHS = 24;
-  const selfCheckDecoder = (SELF_CHECK_AFTER_ENCRYPT && bytes.length <= SELF_CHECK_MAX_BYTES)
-    ? createEmojiStreamDecoder(realIndices, emojiLibrary, baseN, false, { skipChars: headerString ? ENVELOPE_HEADER_GLYPHS : 0 })
-    : null;
+  const flushGlyphChunk = () => {
+    if (!glyphBuf) return;
+    // Fault injection BEFORE the check sees the chunk: a single code unit flips to 'x'
+    // (not an alphabet glyph — the decoder skips it, shifting everything after it).
+    if (injectAt >= 0 && !injected && totalChars <= injectAt && injectAt < totalChars + glyphBuf.length) {
+      const i = injectAt - totalChars;
+      glyphBuf = glyphBuf.slice(0, i) + 'x' + glyphBuf.slice(i + 1);
+      injected = true;
+    }
+    if (selfCheck) {
+      selfCheck.feedGlyphsAndCheck(glyphBuf);
+      selfCheck.maybeStartSampling();
+    }
+    totalChars += glyphBuf.length;
+    if (data.streamToMain) self.postMessage({ type: 'cipherChunk', data: glyphBuf });
+    else chunks.push(glyphBuf);
+    glyphBuf = '';
+  };
 
-  const flushChunk = () => {
-    if (!buffer) return;
-    if (selfCheckDecoder) selfCheckDecoder.push(buffer);
-    totalChars += buffer.length;
-    if (STREAM_TO_MAIN) {
-      self.postMessage({ type: 'cipherChunk', data: buffer });
+  // Encode ciphertext bytes into the glyph stream; the self-check queue must receive the exact
+  // byte array before its glyphs can be decoded back (order enforced here).
+  // Flush only when the buffer is over the chunk size AND the encoder sits on a byte boundary
+  // (at most a few extra bytes): every chunk/window then starts and ends on an exact glyph and
+  // byte boundary, which is what makes the sampled self-check windows independently decodable.
+  const pushCipherBytes = (bytes) => {
+    if (!bytes.length) return;
+    if (selfCheck) selfCheck.queueExpected(bytes);
+    glyphBuf += streamer.push(bytes);
+    if (glyphBuf.length >= chunkChars && streamer.pendingBits === 0) flushGlyphChunk();
+  };
+
+  const emitSegment = async (plain, isFinal) => {
+    const nonce = v6SegmentNonce(baseIv, segIdx);
+    const aad = v6SegmentAad(baseIv, segIdx, isFinal);
+    const ct = toUint8Array(await cipher.encryptSeg(plain, nonce, aad));
+    pushCipherBytes(ct);
+    bodyLength += plain.length;
+    segIdx++;
+    await __coopYield(); // pause/stop checkpoint between segments
+  };
+
+  // Segment the plaintext stream. A full segment is only *held* (pendingFull) and released with
+  // isFinal=0 once more payload arrives — that is how the final segment stays unambiguous without
+  // knowing the compressed length up front.
+  const absorbPlainBytes = async (bytes) => {
+    let off = 0;
+    while (off < bytes.length) {
+      if (pendingFull && segLen === 0) {
+        await emitSegment(pendingFull, false); // more payload follows -> definitively not final
+        pendingFull = null;
+      }
+      const n = Math.min(V6_SEGMENT_BYTES - segLen, bytes.length - off);
+      segBuf.push(bytes.subarray(off, off + n));
+      off += n;
+      segLen += n;
+      if (segLen === V6_SEGMENT_BYTES) {
+        pendingFull = segBuf.length === 1 ? segBuf[0] : concatBytes(segBuf, segLen);
+        segBuf = [];
+        segLen = 0;
+      }
+    }
+  };
+
+  const pumpPlainStream = async (bytesArr) => {
+    const outs = compress ? await compress.write(bytesArr) : [bytesArr];
+    for (const o of outs) await absorbPlainBytes(o);
+  };
+
+  // The IV is the first thing in the cipher byte stream. The marker prefix [0xDE,0x02,method]
+  // enters the plaintext stream *before any payload*, so it sits inside segment 0 (authenticated)
+  // but outside the compression stream — however for method 2 it can only be written once the
+  // probe has settled the effective method (deferred below via commitMethod2Probe / init commit).
+  pushCipherBytes(baseIv);
+  if (method === 0) {
+    await absorbPlainBytes(new Uint8Array([0xDE, 0x02, 0])); // decided up front, no probe
+  }
+
+  // One-shot deflate used purely for the pay-off probe (input bounded by V6_PROBE_LIMIT).
+  const deflateOnce = async (bytes) => {
+    const cs = new CompressionStream('deflate');
+    const w = cs.writable.getWriter();
+    const pump = pumpReader(cs.readable.getReader());
+    const { out } = await pumpThrough(w, pump, bytes, 64);
+    await w.close();
+    const rest = await pump.readAll();
+    let total = 0;
+    for (const p of out) total += p.length;
+    for (const p of rest) total += p.length;
+    return concatBytes([...out, ...rest], total);
+  };
+
+  // Decide method 2 from the buffered probe: keep deflate only if it actually shrinks the data.
+  const decideProbe = async () => {
+    const parts = probeBuf;
+    const total = probeBytes;
+    probeBuf = null;
+    const raw = parts.length === 1 ? parts[0] : concatBytes(parts, total);
+    const deflated = await deflateOnce(raw);
+    if (deflated.length < raw.length) {
+      effectiveMethod = 2;
+      await absorbPlainBytes(new Uint8Array([0xDE, 0x02, 2])); // commit marker BEFORE payload
+      compress = createCompressSession();
+      // Replay the buffered head through the streaming deflate. Deflate is deterministic per
+      // input, and the probe output itself is discarded — the stream stays a single, continuous
+      // deflate stream end to end (no concatenated streams on the decrypt side).
+      await pumpPlainStream(raw);
     } else {
-      chunks.push(buffer);
+      effectiveMethod = 0; // v5 semantics: compression that grows the payload is skipped
+      await absorbPlainBytes(new Uint8Array([0xDE, 0x02, 0]));
+      await absorbPlainBytes(raw);
     }
-    buffer = '';
+    probeBytes = 0;
   };
 
-  const appendGlyph = (g) => {
-    buffer += g;
-    if (buffer.length >= CHUNK_CHARS) flushChunk();
-  };
-
-  self.postMessage({ type: 'progress', task: 'baseN', progress: 0, subtask: 'starting_encoding' });
-
-  let bitBuffer = 0, bitCount = 0;
-  const totalBytes = bytes.length;
-  const PROGRESS_STEP = Math.max(1, Math.floor(totalBytes / 20));
-
-  for (let i = 0; i < totalBytes; i++) {
-    if ((i & 0x3FFFF) === 0) await __coopYield(); // yield every ~256KB for responsive pause/stop
-    bitBuffer = (bitBuffer << 8) | bytes[i];
-    bitCount += 8;
-    while (bitCount >= bitsPerChar) {
-      const shift = bitCount - bitsPerChar;
-      appendGlyph(alphabet[(bitBuffer >> shift) & mask]);
-      bitBuffer &= ((1 << shift) - 1);
-      bitCount = shift;
-    }
-    if (i % PROGRESS_STEP === 0) {
-      self.postMessage({ type: 'progress', task: 'baseN', progress: Math.floor((i / totalBytes) * 100), subtask: 'encoding' });
-    }
-  }
-  if (bitCount > 0) {
-    appendGlyph(alphabet[(bitBuffer << (bitsPerChar - bitCount)) & mask]);
-  }
-
-  self.postMessage({ type: 'progress', task: 'baseN', progress: 95, subtask: 'finalizing' });
-
-  // Self-check: reconstruct with the same streaming decode and compare byte-for-byte
-  if (selfCheckDecoder) {
-    const restorePost = self.postMessage;
-    try {
-      self.postMessage = () => {}; // suppress progress messages emitted by the self-check decode
-      const tailChunk = buffer; // the last unflushed piece
-      if (tailChunk) selfCheckDecoder.push(tailChunk);
-      const expected = bytes;
-      // The header records the exact byte count: after truncating to expected.length it must match byte-for-byte
-      const back = selfCheckDecoder.finish(expected.length);
-      let same = back.length === expected.length;
-      if (same) {
-        for (let i = 0; i < expected.length; i++) {
-          if (back[i] !== expected[i]) { same = false; break; }
+  return {
+    async feed(bytes) {
+      originalBytes += bytes.length;
+      let input = bytes;
+      if (!headerFed) {
+        headerFed = true;
+        const withHeader = new Uint8Array(containerHeader.length + bytes.length);
+        withHeader.set(containerHeader, 0);
+        withHeader.set(bytes, containerHeader.length);
+        input = withHeader;
+      }
+      if (probeBuf) {
+        probeBuf.push(input);
+        probeBytes += input.length;
+        if (probeBytes >= V6_PROBE_LIMIT) await decideProbe();
+        return;
+      }
+      await pumpPlainStream(input);
+    },
+    async finalize() {
+      if (!headerFed) {
+        headerFed = true;
+        if (probeBuf) {
+          probeBuf.push(containerHeader);
+          probeBytes += containerHeader.length;
+        } else {
+          await pumpPlainStream(containerHeader); // committed pass-through (method 0)
         }
       }
-      if (!same) {
-        throw new Error(`SELF_CHECK_FAILED: restored ${back.length} bytes, original ${expected.length} bytes (base=${baseN})`);
+      if (probeBuf) await decideProbe(); // small input: the whole stream was buffered
+      if (compress) {
+        const outs = await compress.close();
+        for (const o of outs) await absorbPlainBytes(o);
       }
-    } finally {
-      self.postMessage = restorePost;
+      // Emit the last segment (the marker prefix guarantees at least one exists).
+      if (segLen > 0) {
+        const last = segBuf.length === 1 ? segBuf[0] : concatBytes(segBuf, segLen);
+        segBuf = []; segLen = 0;
+        await emitSegment(last, true);
+      } else if (pendingFull) {
+        await emitSegment(pendingFull, true); // payload was an exact multiple of the segment size
+        pendingFull = null;
+      } else {
+        await emitSegment(new Uint8Array(0), true); // defensive only (unreachable with the prefix)
+      }
+      const tail = streamer.flushTail();
+      if (selfCheck) selfCheck.armTail();
+      if (tail) glyphBuf += tail;
+      flushGlyphChunk();
+      if (selfCheck) selfCheck.finish();
+      const compressedSize = bodyLength - 3;
+      const compressionInfo = {
+        algorithm: effectiveMethod === 2 ? 'deflate' : 'none',
+        originalSize: containerHeader.length + originalBytes,
+        compressedSize,
+        compressionRatio: (compressedSize / Math.max(1, containerHeader.length + originalBytes)).toFixed(2)
+      };
+      return {
+        bodyLength,
+        segments: segIdx,
+        compressionInfo,
+        totalChars,
+        chunks: data.streamToMain ? [] : chunks,
+        streamed: !!data.streamToMain,
+        // Unified chunk-merge protocol on the main thread: streamed chunks arrive as
+        // cipherChunk messages, small jobs carry them in result.chunks; main merges both.
+        isChunked: true
+      };
     }
-  }
-
-  flushChunk(); // flush the final piece (including the salt)
-
-  const finalLength = totalChars;
-  self.postMessage({ type: 'progress', task: 'baseN', progress: 100, subtask: 'encoding_complete' });
-
-  if (!STREAM_TO_MAIN && finalLength <= JOIN_THRESHOLD) {
-    return chunks.join('');
-  }
-  // Non-streaming must return the chunks (still held by the worker); streaming already posted them
-  return { chunks: STREAM_TO_MAIN ? [] : chunks, length: finalLength, isChunked: true, streamed: STREAM_TO_MAIN };
+  };
 }
 
-/**
- * Merge segmented encryption results
- * @param {string[]} segments Array of encrypted segment results
- * @param {string} separator Segment separator
- * @returns {string} The merged result
- */
-
-
-/**
- * Merge segmented encryption results directly, without a separator
- * @param {string[]} segments Array of encrypted segment results
- * @returns {string} The merged result
- */
-
-
-/**
- * Decompress data
- * @param {Uint8Array} compressedData Data to decompress
- * @param {string} algorithm Compression algorithm: 'deflate' only (gzip retired with envelope v5)
- * @returns {Promise<Uint8Array>} The decompressed data
- */
-async function decompressData(compressedData, algorithm) {
-  try {
-    self.postMessage({ type: 'progress', task: 'decompress', progress: 0, subtask: 'starting' });
-    
-    // Report the compressed data size
-    const compressedSize = compressedData.length;
-    self.postMessage({ 
-      type: 'progress', 
-      task: 'decompress', 
-      progress: 10, 
-      subtask: 'starting',
-      compressionInfo: {
-        compressedSize: compressedSize,
-        message: `Preparing to decompress ${compressedSize} bytes of data with ${algorithm}`
-      }
-    });
-    
-    if (algorithm !== 'deflate') {
-      throw new Error(`Unsupported compression algorithm: ${algorithm}`);
-    }
-    
-    // Create the decompression stream
-    const ds = new DecompressionStream(algorithm);
-    const writer = ds.writable.getWriter();
-    writer.write(compressedData);
-    writer.close();
-    
-    self.postMessage({ type: 'progress', task: 'decompress', progress: 30, subtask: 'processing' });
-    
-    // Read the decompressed output
-    const output = [];
-    const reader = ds.readable.getReader();
-    
-    let totalLength = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      output.push(value);
-      totalLength += value.length;
-      
-      // Update progress (an estimate only, since the final size is unknown)
-      self.postMessage({ 
-        type: 'progress', 
-        task: 'decompress', 
-        progress: 30 + Math.min(60, totalLength / (compressedSize * 2) * 60), 
-        subtask: 'reading'
-      });
-    }
-    
-    // Merge all chunks
-    const result = new Uint8Array(totalLength);
-    let offset = 0;
-    for (const chunk of output) {
-      result.set(chunk, offset);
-      offset += chunk.length;
-    }
-    
-    // Finally report the decompression result
-    self.postMessage({ 
-      type: 'progress', 
-      task: 'decompress', 
-      progress: 100, 
-      subtask: 'complete',
-      compressionInfo: {
-        algorithm: algorithm,
-        compressedSize: compressedSize,
-        decompressedSize: result.length,
-        ratio: ((result.length / compressedSize) * 100).toFixed(2),
-        message: `Decompression complete: ${algorithm} expanded data by ${((result.length / compressedSize) * 100).toFixed(2)}% (${compressedSize} → ${result.length} bytes)`
-      }
-    });
-    
-    return result;
-  } catch (error) {
-    console.error('Decompression failed:', error);
-    throw error;
+// ---- Decrypt session: glyph chunks → BaseN decode → IV/segment assembly → AEAD → inflate → container ----
+// Segment ciphertext lengths are computable from bodyLength alone, so the stream can be cut into
+// segments without buffering it all: seg i plaintext = min(1MiB, bodyLength - i*1MiB), + 16B tag.
+// Expected total = 12 + N*16 + bodyLength; any extra byte is rejected (fail-closed).
+async function buildDecryptSession(data) {
+  const { key, algorithmName, baseN, realIndices, bodyLength, skipChars } = data;
+  if (!(Number.isFinite(bodyLength) && bodyLength >= 1)) {
+    throw new Error(`Invalid bodyLength for v6 decrypt: ${bodyLength}`);
   }
-}
+  const emojiLibrary = resolveEmojiLibrary(data);
+  const bitsPerChar = Math.log2(baseN);
+  if (!Number.isInteger(bitsPerChar)) throw new Error(`Base ${baseN} is not a power of 2.`);
 
-/**
- * Decrypts data using Web Crypto
- * @param {ArrayBuffer} ciphertext Data to decrypt
- * @param {ArrayBuffer} key Decryption key
- * @param {Uint8Array} iv Initialization vector
- * @param {string} algorithmName Algorithm to use
- * @returns {Promise<ArrayBuffer>} Decrypted data
- */
-async function decryptData(ciphertext, key, iv, algorithmName) {
-  let cryptoAlgorithm;
+  const cipher = await prepareCipher(key, algorithmName);
+  const dec = createEmojiStreamDecoder(realIndices, emojiLibrary, baseN, true, { skipChars: skipChars || 0 });
 
-  if (algorithmName === 'AES-256-GCM') {
-    cryptoAlgorithm = { name: 'AES-GCM' };
-  } else if (algorithmName === CHACHA_ALGORITHM_NAME) {
-    cryptoAlgorithm = { name: CHACHA_ALGORITHM_NAME };
-  } else {
-    throw new Error(`Unsupported decryption algorithm: ${algorithmName}`);
-  }
+  const N = Math.max(1, Math.ceil(bodyLength / V6_SEGMENT_BYTES));
+  const expectedBodyBytes = V6_IV_BYTES + N * V6_TAG_BYTES + bodyLength;
+  const streamPlain = !!data.streamPlainOutput;
 
-  // ChaCha20-Poly1305: native first + JS fallback
-  if (algorithmName === CHACHA_ALGORITHM_NAME) {
-    self.postMessage({ type: 'progress', task: 'decrypt', progress: 50 });
-    return decryptChaCha20Poly1305(ciphertext, key, iv);
-  }
+  const contentParts = [];   // held in memory only when !streamPlain
+  let contentTotal = 0;
+  let filename = null;
+  let isBinary = false;
 
-  try {
-    
-    // Log the IV and the first few ciphertext bytes (helpful for debugging)
-    
-    // Import the key
-    const cryptoKey = await crypto.subtle.importKey(
-      'raw',
-      key,
-      cryptoAlgorithm.name,
-      false,
-      ['decrypt']
-    );
-    
-    
-    // Start decryption
-    self.postMessage({ type: 'progress', task: 'decrypt', progress: 50 });
-    
-    let plaintext;
-    try {
-      // Extra try-catch to capture the specific decryption error
-      plaintext = await crypto.subtle.decrypt(
-        { name: cryptoAlgorithm.name, iv: iv },
-        cryptoKey,
-        ciphertext
-      );
-    } catch (specificError) {
-      console.error("Web Crypto decryption failed:", specificError);
-      // OperationError means AEAD verification failed: wrong key (wrong password) or altered/truncated data
-      const reason =
-        specificError && specificError.name === 'OperationError'
-          ? 'AEAD verification failed (wrong password or corrupted data)'
-          : `${specificError.name}: ${specificError.message || 'unknown error'}`;
-      throw new Error(`Web Crypto decryption failed: ${reason}`);
+  let ivBuf = new Uint8Array(V6_IV_BYTES);
+  let ivFill = 0;
+  let baseIv = null;
+  let segIdx = 0;
+  let segBuf = null, segFill = 0, segTarget = 0;
+  let decodedTotal = 0;
+  let decompress = null;     // created once segment 0 exposes the method byte
+  let method = null;
+  // Container parse state: stage 0 = header(3B), 1 = name, 2 = content
+  let stage = 0;
+  let hdr = [];
+  let nameLen = 0;
+  let nameParts = [], nameGot = 0;
+
+  const emitContentBytes = (bytes) => {
+    if (!bytes.length) return;
+    contentTotal += bytes.length;
+    if (streamPlain) {
+      self.postMessage({ type: 'plaintextChunk', data: bytes });
+    } else {
+      contentParts.push(bytes); // decompressed chunks are fresh arrays; keeping refs is safe
     }
-    
-    // Log the decryption result
-    if (plaintext.byteLength > 0) {
-      const firstBytes = new Uint8Array(plaintext.slice(0, 8));
-    }
-    
-    // Remove premature 100% reports; subtasks should not report 100% on their own
-    // self.postMessage({ type: 'progress', task: 'decrypt', progress: 100 });
-    
-    return plaintext;
-  } catch (error) {
-    console.error("Decrypt function failed:", error.message, error.stack);
-    // No longer wrap with a repeated "Decryption failed:" prefix, to avoid
-    // nested messages like "Decryption failed: Web Crypto decryption failed: ..."
-    if (error instanceof Error) throw error;
-    throw new Error(String(error));
-  }
-}
-
-/**
- * One-pass streaming BaseN decode (glyphs not in the alphabet are skipped).
- * Concatenating the whole string first would cost an extra full copy (hundreds of MB for hundreds of millions of chars),
- * so this merges into a single pass.
- * @returns {Uint8Array} The decoded bytes
- */
-async function decodeBaseNFromEmojiString(inputString, realIndices, emojiLibrary, base, options = {}) {
-  const bitsPerChar = Math.log2(base);
-  if (!Number.isInteger(bitsPerChar)) {
-    throw new Error(`Base ${base} is not a power of 2.`);
-  }
-
-  const alphabet = realIndices.map(i => emojiLibrary[i]);
-  const indexMap = new Map();
-  for (let i = 0; i < alphabet.length; i++) indexMap.set(alphabet[i], i);
-
-  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  const mask = (1 << bitsPerChar) - 1;
-
-  let result = new Uint8Array(Math.max(1024, Math.ceil((inputString.length / 2) * bitsPerChar / 8) + 16));
-  const ensure = (need) => {
-    if (need <= result.length) return;
-    let next = result.length;
-    while (next < need) next = Math.ceil(next * 1.5) + 1024;
-    const bigger = new Uint8Array(next);
-    bigger.set(result.subarray(0, byteIndex));
-    result = bigger;
   };
 
-  let bitBuffer = 0, bitCount = 0, byteIndex = 0, matched = 0, skipped = 0;
-  // skipChars: skip the leading N glyphs (public header) without slicing a copy to save memory
-  const skipChars = Math.max(0, options.skipChars || 0);
-  const byteLimit = (typeof options.byteLimit === 'number' && options.byteLimit >= 0) ? options.byteLimit : Infinity;
-  let graphemesSeen = 0;
-  const totalUnitsForProgress = Math.max(1, inputString.length);
-  let consumedUnits = 0;
-  let lastReportedPct = -1;
-
-  for (const { segment } of segmenter.segment(inputString)) {
-    consumedUnits += segment.length;
-    if (graphemesSeen < skipChars) { graphemesSeen++; continue; }
-    graphemesSeen++;
-    const value = indexMap.get(segment);
-    if (value === undefined) { skipped++; continue; }
-    matched++;
-
-    bitBuffer = (bitBuffer << bitsPerChar) | value;
-    bitCount += bitsPerChar;
-    while (bitCount >= 8) {
-      const shift = bitCount - 8;
-      ensure(byteIndex + 1);
-      result[byteIndex++] = (bitBuffer >> shift) & 0xFF;
-      bitBuffer = bitBuffer & ((1 << shift) - 1);
-      bitCount = shift;
+  const parsePlainBytes = (bytes) => {
+    let off = 0;
+    while (off < bytes.length) {
+      if (stage === 0) {
+        const n = Math.min(3 - hdr.length, bytes.length - off);
+        for (let j = 0; j < n; j++) hdr.push(bytes[off + j]);
+        off += n;
+        if (hdr.length === 3) {
+          isBinary = (hdr[0] & 1) === 1;
+          nameLen = hdr[1] | (hdr[2] << 8);
+          stage = 1;
+          hdr = null;
+        }
+        continue;
+      }
+      if (stage === 1) {
+        const n = Math.min(nameLen - nameGot, bytes.length - off);
+        if (n > 0) { nameParts.push(bytes.subarray(off, off + n)); nameGot += n; off += n; }
+        if (nameGot === nameLen) {
+          filename = new TextDecoder().decode(concatBytes(nameParts, nameLen)) || 'decrypted.txt';
+          stage = 2;
+          nameParts = null;
+          if (streamPlain) self.postMessage({ type: 'plaintextMeta', filename, isBinary });
+        }
+        continue;
+      }
+      emitContentBytes(bytes.subarray(off));
+      off = bytes.length;
     }
+  };
 
-    // Report roughly every 1% so the bar doesn't stall on large ciphertexts
-    if ((matched & 0x7FFFF) === 0) await __coopYield(); // pause/stop
-    if ((matched & 0xFFFF) === 0) {
-      const pct = Math.min(100, Math.floor((consumedUnits / totalUnitsForProgress) * 100));
-      if (pct !== lastReportedPct) {
-        lastReportedPct = pct;
-        self.postMessage({ type: 'progress', task: 'baseNDecode', progress: pct, subtask: 'decoding' });
+  const decryptSegment = async (ctBytes) => {
+    const isFinal = segIdx === N - 1;
+    const nonce = v6SegmentNonce(baseIv, segIdx);
+    const aad = v6SegmentAad(baseIv, segIdx, isFinal);
+    let plain;
+    try {
+      plain = toUint8Array(await cipher.decryptSeg(ctBytes, nonce, aad));
+    } catch (err) {
+      // Same user-facing semantics as v5: any per-segment AEAD failure is wrong key or altered data.
+      throw new Error(`Web Crypto decryption failed: segment ${segIdx} AEAD verification failed (wrong password or corrupted data)`);
+    }
+    if (segIdx === 0) {
+      if (!(plain.length >= 3 && plain[0] === 0xDE && plain[1] === 0x02)) {
+        throw new Error('Unsupported ciphertext format: missing envelope marker');
+      }
+      method = plain[2];
+      decompress = createDecompressSession(method);
+      if (plain.length > 3) {
+        const outs = await decompress.write(plain.subarray(3));
+        for (const o of outs) parsePlainBytes(o);
+      }
+    } else {
+      const outs = await decompress.write(plain);
+      for (const o of outs) parsePlainBytes(o);
+    }
+    segIdx++;
+    await __coopYield(); // pause/stop checkpoint between segments
+  };
+
+  const pumpBodyBytes = async (bytes) => {
+    let off = 0;
+    while (off < bytes.length) {
+      if (decodedTotal >= expectedBodyBytes) {
+        // Predicted total already reached: whatever the decoder produces past this point came
+        // from extra glyphs. Drop the bytes here; finalize() rejects them via the glyph count.
+        return;
+      }
+      if (!baseIv) {
+        const n = Math.min(V6_IV_BYTES - ivFill, bytes.length - off);
+        ivBuf.set(bytes.subarray(off, off + n), ivFill);
+        ivFill += n; off += n; decodedTotal += n;
+        if (ivFill === V6_IV_BYTES) { baseIv = ivBuf; ivBuf = null; }
+        continue;
+      }
+      if (!segBuf) {
+        segTarget = Math.min(V6_SEGMENT_BYTES, bodyLength - segIdx * V6_SEGMENT_BYTES) + V6_TAG_BYTES;
+        segBuf = new Uint8Array(segTarget);
+        segFill = 0;
+      }
+      const n = Math.min(segTarget - segFill, bytes.length - off);
+      segBuf.set(bytes.subarray(off, off + n), segFill);
+      segFill += n; off += n; decodedTotal += n;
+      if (segFill === segTarget) {
+        const ct = segBuf;
+        segBuf = null; segFill = 0;
+        await decryptSegment(ct);
       }
     }
-  }
+  };
 
-  self.postMessage({ type: 'progress', task: 'baseNDecode', progress: 100, subtask: 'decoding_complete' });
-  return result.subarray(0, Math.min(byteIndex, byteLimit));
+  return {
+    streamPlain,
+    stats: () => { const s = dec.stats(); s.decodedTotal = decodedTotal; return s; },
+    pct: () => Math.min(99, Math.floor((decodedTotal / expectedBodyBytes) * 100)),
+    async push(chunkStr) {
+      await dec.push(chunkStr);
+      await pumpBodyBytes(dec.drain());
+    },
+    async finalize() {
+      const rest = await dec.finish(); // flush the trailing kept-back graphemes
+      await pumpBodyBytes(rest);
+      if (decodedTotal !== expectedBodyBytes) {
+        throw new Error(`Ciphertext truncated: got ${decodedTotal} of ${expectedBodyBytes} declared bytes`);
+      }
+      if (segIdx !== N || segBuf) {
+        throw new Error('Ciphertext ended mid-segment (missing segment or header mismatch)');
+      }
+      // Byte-level trailing check by glyph count: a legal ciphertext holds exactly
+      // ceil(expectedBodyBytes * 8 / bitsPerChar) alphabet glyphs. Any extra matched glyph is
+      // trailing garbage (fail-closed, as in v5); non-alphabet junk was skipped, same as v5.
+      // (The last partial glyph may decode one extra padding byte — covered by the count, not value.)
+      const expectedGlyphs = Math.ceil((expectedBodyBytes * 8) / bitsPerChar);
+      const matchedGlyphs = dec.stats().matched;
+      if (matchedGlyphs > expectedGlyphs) {
+        throw new Error('Ciphertext is longer than the header declares: trailing garbage detected');
+      }
+      if (decompress) {
+        const outs = await decompress.close();
+        for (const o of outs) parsePlainBytes(o);
+      }
+      if (stage !== 2) throw new Error('Corrupt payload: container header incomplete');
+      const compressionInfo = {
+        algorithm: method === 2 ? 'deflate' : 'none',
+        compressedSize: bodyLength - 3,
+        decompressedSize: contentTotal
+      };
+      if (streamPlain) {
+        return { filename, isBinary, streamed: true, bytes: contentTotal, compressionInfo };
+      }
+      const contentBytes = concatBytes(contentParts, contentTotal);
+      if (isBinary) {
+        return { filename, isBinary: true, content: '', contentBytes, compressionInfo };
+      }
+      return { filename, isBinary: false, content: new TextDecoder().decode(contentBytes), compressionInfo };
+    }
+  };
 }
 
+let encryptSession = null;
+let decryptSession = null;
 
 self.onmessage = async function(e) {
   const data = e.data;
@@ -1192,174 +1371,6 @@ self.onmessage = async function(e) {
         type: 'result',
         task: 'pbkdf2'
       }, [keyMaterial]);
-    }
-
-    // Handle encrypt task
-    else if (data.task === 'encrypt') {
-      const { payload, payloadBytesBuffer, key, algorithmName, iv: ivOverride } = data;
-
-      self.postMessage({ type: 'progress', task: 'encrypt', progress: 0 });
-      self.postMessage({ type: 'progress', task: 'encrypt', progress: 10, subtask: 'converting' });
-
-      // 1. Assemble the container: [flags][nameLen u16 LE][name UTF-8][content]
-      //    Text and binary are both stored as raw bytes (UTF-8 for text); no base64 anymore.
-      const isBinary = !!(payload && payload.isBinary);
-      let contentBytes;
-      if (payloadBytesBuffer) {
-        // File upload: raw bytes (text files go here too, marked "text" and restored as UTF-8 on decrypt)
-        contentBytes = new Uint8Array(payloadBytesBuffer);
-      } else if (isBinary) {
-        if (payload && typeof payload.base64 === 'string') {
-          contentBytes = base64ToBytesWorker(payload.base64);
-        } else {
-          throw new Error('Binary content missing');
-        }
-      } else {
-        contentBytes = stringToUint8Array((payload && typeof payload.text === 'string') ? payload.text : '');
-      }
-      const nameBytes = stringToUint8Array((payload && payload.filename) || 'content.txt');
-      if (nameBytes.length > 0xFFFF) throw new Error('Filename too long');
-      const container = new Uint8Array(3 + nameBytes.length + contentBytes.length);
-      container[0] = isBinary ? 1 : 0;
-      container[1] = nameBytes.length & 0xFF;
-      container[2] = (nameBytes.length >>> 8) & 0xFF;
-      container.set(nameBytes, 3);
-      container.set(contentBytes, 3 + nameBytes.length);
-
-      // 2. Compress
-      self.postMessage({ type: 'progress', task: 'encrypt', progress: 20, subtask: 'compressing' });
-      const compressionResult = await compressData(container);
-
-      const compressionInfo = {
-        algorithm: compressionResult.algorithm,
-        originalSize: container.length,
-        compressedSize: compressionResult.compressedData.length,
-        compressionRatio: compressionResult.compressionRatio.toFixed(2)
-      };
-
-      // 3. Plaintext = [0xDE,0x02][method] + compressed data (method inside AEAD, authenticated)
-      // method: 0 = none, 2 = deflate. 1 (gzip) is retired with envelope v5 and never produced.
-      const methodByte = compressionResult.algorithm === 'deflate' ? 2 : 0;
-      const framed = new Uint8Array(3 + compressionResult.compressedData.length);
-      framed[0] = 0xDE; framed[1] = 0x02; framed[2] = methodByte;
-      framed.set(compressionResult.compressedData, 3);
-
-      self.postMessage({
-        type: 'progress',
-        task: 'encrypt',
-        progress: 40,
-        subtask: 'encrypting',
-        compressionInfo: compressionInfo
-      });
-      const { iv, ciphertext } = await encryptData(framed, key, algorithmName, ivOverride);
-      await __coopYield();
-
-      self.postMessage({ type: 'progress', task: 'encrypt', progress: 100 });
-
-      self.postMessage({
-        success: true,
-        type: 'result',
-        task: 'encrypt',
-        result: {
-          iv: iv.buffer,
-          ciphertext: ciphertext,
-          compressionInfo: compressionInfo
-        }
-      }, [iv.buffer, ciphertext]);
-    }
-
-    // Handle decrypt task
-    else if (data.task === 'decrypt') {
-      const {
-        encryptedEmojiString,
-        key,
-        algorithm,
-        baseN,
-        realIndices,
-        skipChars,
-        bodyLength
-      } = data;
-      const emojiLibrary = resolveEmojiLibrary(data);
-
-      self.postMessage({ type: 'progress', task: 'decrypt', progress: 0 });
-
-      try {
-        if (!encryptedEmojiString || encryptedEmojiString.length < 10) {
-          throw new Error("Ciphertext too short or empty");
-        }
-        if (key.byteLength !== 32) {
-          throw new Error(`Incorrect key length: ${key.byteLength} bytes, expected 32`);
-        }
-
-        self.postMessage({ type: 'progress', task: 'baseNDecode', progress: 0, subtask: 'decoding_start' });
-        // Skip the leading public header and truncate by the recorded body length
-        const combinedData = await decodeBaseNFromEmojiString(encryptedEmojiString, realIndices, emojiLibrary, baseN, {
-          skipChars: skipChars || 0,
-          byteLimit: bodyLength
-        });
-        self.postMessage({ type: 'progress', task: 'baseNDecode', progress: 100, subtask: 'decoding_complete' });
-
-        const result = await decryptDecodedBytes(combinedData, key, algorithm);
-
-        self.postMessage({ type: 'progress', task: 'decrypt', progress: 100, subtask: 'complete' });
-
-        self.postMessage({
-          success: true,
-          type: 'result',
-          task: 'decrypt',
-          result
-        }, result && result.contentBytes ? [result.contentBytes.buffer] : []);
-      } catch (error) {
-        console.error("Decryption failed:", error.message, "\nstack:", error.stack);
-        self.postMessage({
-          success: false,
-          type: 'result',
-          task: 'decrypt',
-          error: error.message || 'decryption failed'
-        });
-      }
-    }
-
-    // ---- Streaming decryption task (large ciphertext files) ----
-    else if (data.task === 'decryptStreamInit') {
-      try {
-        streamDecodeSession = createEmojiStreamDecoder(data.realIndices, resolveEmojiLibrary(data), data.baseN, true, {
-          skipChars: data.skipChars || 0
-        });
-        streamDecodeSession.byteLimit = data.byteLimit;
-        self.postMessage({ success: true, type: 'result', task: 'decryptStreamInit' });
-      } catch (e) {
-        streamDecodeSession = null;
-        self.postMessage({ success: false, type: 'result', task: 'decryptStreamInit', error: e.message });
-      }
-      return;
-    }
-    else if (data.task === 'decryptStreamChunk') {
-      try {
-        if (!streamDecodeSession) throw new Error('Streaming decode session not initialized');
-        await streamDecodeSession.push(data.chunk);
-        self.postMessage({ success: true, type: 'result', task: 'decryptStreamChunk', stats: streamDecodeSession.stats() });
-      } catch (e) {
-        self.postMessage({ success: false, type: 'result', task: 'decryptStreamChunk', error: e.message });
-      }
-      return;
-    }
-    else if (data.task === 'decryptStreamFinal') {
-      try {
-        if (!streamDecodeSession) throw new Error('Streaming decode session not initialized');
-        const byteLimit = streamDecodeSession.byteLimit;
-        const combined = await streamDecodeSession.finish(byteLimit);
-        streamDecodeSession = null;
-        self.postMessage({ type: 'progress', task: 'decrypt', progress: 55, subtask: 'streamDecoding_complete' });
-        const result = await decryptDecodedBytes(combined, data.key, data.algorithm);
-        self.postMessage({ success: true, type: 'result', task: 'decryptStreamFinal', result },
-          result && result.contentBytes ? [result.contentBytes.buffer] : []);
-      } catch (e) {
-        streamDecodeSession = null;
-        console.error('Streaming decryption failed:', e.message);
-        self.postMessage({ success: false, type: 'result', task: 'decryptStreamFinal', error: e.message });
-      }
-      return;
     }
 
     // Argon2id key derivation (parameters from the public header)
@@ -1413,32 +1424,95 @@ self.onmessage = async function(e) {
       }, [cipherKey]);
     }
 
-    // BaseN encoding task
-    else if (data.task === 'combineBaseN') {
-      const {
-        dataUint8ArrayBuffer,  // raw binary data
-        baseN,                 // base
-        emojiSeedRealIndices,  // emoji indices used for BaseN
-        headerString           // public-header glyphs (24)
-      } = data;
-      const emojiLibrary = resolveEmojiLibrary(data);
+    // ======== Envelope v6: streaming encrypt (one pipeline, every size) ========
 
-      const bytes = new Uint8Array(dataUint8ArrayBuffer);
+    else if (data.task === 'encryptStreamInit') {
+      try {
+        // A leftover session can only mean the previous job was stopped/failed mid-stream;
+        // replacing it is always safe (a normal job inits exactly once per operation).
+        encryptSession = await buildEncryptSession(data);
+        self.postMessage({ success: true, type: 'result', task: 'encryptStreamInit' });
+      } catch (err) {
+        encryptSession = null;
+        self.postMessage({ success: false, type: 'result', task: 'encryptStreamInit', error: err.message });
+      }
+      return;
+    }
+    else if (data.task === 'encryptStreamFeed') {
+      try {
+        if (!encryptSession) throw new Error('Encrypt session not initialized');
+        await encryptSession.feed(new Uint8Array(data.chunk));
+        if (typeof data.pct === 'number') {
+          self.postMessage({ type: 'progress', task: 'encrypt', progress: Math.min(95, data.pct), subtask: 'streaming' });
+        }
+        self.postMessage({ success: true, type: 'result', task: 'encryptStreamFeed' });
+      } catch (err) {
+        encryptSession = null;
+        console.error('Streaming encryption (feed) failed:', err.message);
+        self.postMessage({ success: false, type: 'result', task: 'encryptStreamFeed', error: err.message });
+      }
+      return;
+    }
+    else if (data.task === 'encryptStreamFinal') {
+      try {
+        if (!encryptSession) throw new Error('Encrypt session not initialized');
+        const s = encryptSession;
+        encryptSession = null;
+        self.postMessage({ type: 'progress', task: 'encrypt', progress: 97, subtask: 'finalizing' });
+        const info = await s.finalize();
+        self.postMessage({ type: 'progress', task: 'encrypt', progress: 100, subtask: 'complete' });
+        self.postMessage({ success: true, type: 'result', task: 'encryptStreamFinal', result: info });
+      } catch (err) {
+        encryptSession = null;
+        console.error('Streaming encryption (final) failed:', err.message);
+        self.postMessage({ success: false, type: 'result', task: 'encryptStreamFinal', error: err.message });
+      }
+      return;
+    }
 
-      const finalString = await combineBaseN(
-        bytes,
-        baseN,
-        emojiLibrary,
-        emojiSeedRealIndices,
-        headerString
-      );
+    // ======== Envelope v6: streaming decrypt (same pipeline, glyphs in) ========
 
-      self.postMessage({
-        success: true,
-        type: 'result',
-        task: 'combineBaseN',
-        result: finalString
-      });
+    else if (data.task === 'decryptStreamInit') {
+      try {
+        // Same replacement policy as encryptStreamInit (see note there).
+        decryptSession = await buildDecryptSession(data);
+        self.postMessage({ success: true, type: 'result', task: 'decryptStreamInit' });
+      } catch (err) {
+        decryptSession = null;
+        self.postMessage({ success: false, type: 'result', task: 'decryptStreamInit', error: err.message });
+      }
+      return;
+    }
+    else if (data.task === 'decryptStreamChunk') {
+      try {
+        if (!decryptSession) throw new Error('Decrypt session not initialized');
+        await decryptSession.push(data.chunk);
+        self.postMessage({
+          success: true, type: 'result', task: 'decryptStreamChunk',
+          result: { stats: decryptSession.stats(), pct: decryptSession.pct() }
+        });
+      } catch (err) {
+        decryptSession = null;
+        self.postMessage({ success: false, type: 'result', task: 'decryptStreamChunk', error: err.message });
+      }
+      return;
+    }
+    else if (data.task === 'decryptStreamFinal') {
+      try {
+        if (!decryptSession) throw new Error('Decrypt session not initialized');
+        const s = decryptSession;
+        decryptSession = null;
+        self.postMessage({ type: 'progress', task: 'decrypt', progress: 97, subtask: 'finalizing' });
+        const result = await s.finalize();
+        self.postMessage({ type: 'progress', task: 'decrypt', progress: 100, subtask: 'complete' });
+        self.postMessage({ success: true, type: 'result', task: 'decryptStreamFinal', result },
+          result && result.contentBytes ? [result.contentBytes.buffer] : []);
+      } catch (err) {
+        decryptSession = null;
+        console.error('Streaming decryption failed:', err.message);
+        self.postMessage({ success: false, type: 'result', task: 'decryptStreamFinal', error: err.message });
+      }
+      return;
     }
 
     // ======== Handle Base64 conversion tasks ========

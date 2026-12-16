@@ -62,7 +62,8 @@ function loadEnvelope() {
   ENVELOPE_HEADER_BITS_PER_CHAR, ENVELOPE_HEADER_CHARS, NO_PASSWORD_SECRET,
   optionAlgorithmSelectionMap, optionIterationsCountMap, optionBaseValueMap,
   ENVELOPE_ALGORITHM_KEYS, ENVELOPE_ITERATION_KEYS, ENVELOPE_BASE_KEYS,
-  ENVELOPE_KDF_KEYS, ENVELOPE_VERSION_KEYS, extractEncryptionParametersInWorker
+  ENVELOPE_KDF_KEYS, ENVELOPE_VERSION_KEYS, extractEncryptionParametersInWorker,
+  makeGzTextInflater
 };`;
   // loadEmojiLibrary's Node branch calls require('fs'); expose it to the Function scope.
   globalThis.require = globalThis.require || createRequire(import.meta.url);
@@ -110,8 +111,8 @@ function loadLib(versionKey) {
   return JSON.parse(readFileSync(path.join(ROOT, 'assets/emoji', versionKey + '.json'), 'utf8'));
 }
 
-// ---------- 复刻主线程 encrypt 流水线（驱动同一批 worker 任务，等价于 emojiCipher.encrypt） ----------
-async function pipelineEncrypt({ password, algorithm, iterations, baseN, versionKey, salt, iv, filename, text, base64, isBinary }) {
+// ---------- 复刻主线程 encrypt 流水线（v6：驱动 encryptStreamInit/Feed/Final） ----------
+async function pipelineEncrypt({ password, algorithm, iterations, baseN, versionKey, salt, iv, filename, text, base64, isBinary, method, sc }) {
   salt = typeof salt === 'string' ? fromHex(salt) : salt;
   iv = typeof iv === 'string' ? fromHex(iv) : iv;
   const algoIndex = env.ENVELOPE_ALGORITHM_KEYS.indexOf(algorithm);
@@ -136,33 +137,37 @@ async function pipelineEncrypt({ password, algorithm, iterations, baseN, version
     task: 'deriveCipherKeyAndAlphabet', keyMaterial, baseN, emojiLibrary,
   });
 
-  const payload = { filename: filename || 'content.txt', isBinary: !!isBinary };
-  if (isBinary && base64 != null) payload.base64 = base64;
-  else payload.text = text != null ? text : '';
+  // payload raw bytes（与 emojiCipher.encrypt 一致：text→UTF-8，二进制→base64 解码）
+  let payloadBytes;
+  if (isBinary && base64 != null) payloadBytes = new Uint8Array(Buffer.from(base64, 'base64'));
+  else payloadBytes = new TextEncoder().encode(text != null ? text : '');
+  // 默认 method=0（无压缩）：确定性向量要求字节冻结；行为测试显式传 2
+  const m = method === undefined ? 0 : method;
 
-  const enc = await callTask({
-    task: 'encrypt', payload, key: cipherKey, algorithmName: algorithm, iv,
+  await callTask({
+    task: 'encryptStreamInit', key: cipherKey, algorithmName: algorithm, method: m,
+    baseN, realIndices: emojiSeedRealIndices, emojiLibrary,
+    filename: filename || 'content.txt', isBinary: !!isBinary, streamToMain: false,
+    ...(iv ? { iv: iv.buffer } : {}),
+    ...(sc ? { sc } : {}),
   });
-  const ivBytes = new Uint8Array(enc.iv);
-  const ctBytes = new Uint8Array(enc.ciphertext);
-  const body = new Uint8Array(ivBytes.length + ctBytes.length);
-  body.set(ivBytes, 0);
-  body.set(ctBytes, ivBytes.length);
+  const FEED = 1024 * 1024;
+  for (let off = 0; off < payloadBytes.length; off += FEED) {
+    await callTask({ task: 'encryptStreamFeed', chunk: payloadBytes.subarray(off, Math.min(off + FEED, payloadBytes.length)) });
+  }
+  const info = await callTask({ task: 'encryptStreamFinal' });
 
   const headerBytes = env.buildEnvelopeHeaderBytes({
     hasPassword, salt, algorithmIndex: algoIndex, iterationIndex: iterIndex,
-    baseIndex, versionIndex: verIndex, kdfIndex, bodyLength: body.length,
+    baseIndex, versionIndex: verIndex, kdfIndex, bodyLength: info.bodyLength,
   });
   const headerChars = env.encodeEnvelopeHeader(headerBytes, headerAlphabet);
-  const cipherText = await callTask({
-    task: 'combineBaseN', dataUint8ArrayBuffer: body.buffer, baseN, emojiLibrary,
-    emojiSeedRealIndices, headerString: headerChars,
-  });
+  const cipherText = headerChars + info.chunks.join('');
 
-  return { cipherText, compression: enc.compressionInfo };
+  return { cipherText, compression: info.compressionInfo, bodyLength: info.bodyLength, segments: info.segments };
 }
 
-// ---------- 复刻主线程 decrypt 流水线（等价于 emojiCipher.decrypt 的核心路径） ----------
+// ---------- 复刻主线程 decrypt 流水线（v6：驱动 decryptStreamInit/Chunk/Final） ----------
 async function pipelineDecrypt(cipherText, password) {
   const header = env.decodeEnvelopeHeader(cipherText, headerAlphabet);
   if (!header) throw new Error('INVALID_CIPHER');
@@ -184,11 +189,100 @@ async function pipelineDecrypt(cipherText, password) {
   const { cipherKey, emojiSeedRealIndices } = await callTask({
     task: 'deriveCipherKeyAndAlphabet', keyMaterial, baseN: header.baseN, emojiLibrary,
   });
-  return callTask({
-    task: 'decrypt', encryptedEmojiString: cipherText, key: cipherKey, algorithm: header.algorithm,
+
+  await callTask({
+    task: 'decryptStreamInit', key: cipherKey, algorithmName: header.algorithm,
     baseN: header.baseN, emojiLibrary, realIndices: emojiSeedRealIndices,
     skipChars: env.ENVELOPE_HEADER_CHARS, bodyLength: header.bodyLength,
   });
+  const body = cipherText.slice(0); // 含头部，worker 自己跳过 24 头字形
+  const CH = 8 * 1024 * 1024;
+  for (let off = 0; off < body.length; off += CH) {
+    await callTask({ task: 'decryptStreamChunk', chunk: body.slice(off, Math.min(off + CH, body.length)) });
+  }
+  return callTask({ task: 'decryptStreamFinal' });
+}
+
+// v6 手工构造密文（分段篡改类测试用）：绕开加密流水线，直接按契约拼字节流，
+// 但 KDF 链与 pipelineDecrypt 完全一致（password+salt → cipherKey），保证可解。
+// Base256（1 字节 = 1 字形）时密文字节与字形一一对应，分段边界可精确操纵。
+// 返回 { cipherText, segRanges }（segRanges[i] = {start, end} 为该密文段在 cipherText 中的字形区间）
+async function forgeCipher({ password, algorithm = 'AES-256-GCM', iterations = 100000, baseN = 256, versionKey = 'Emoji-v12.0', salt, filename = 'c.bin', content, method = 0, finalIsFinalOverride }) {
+  const emojiLibrary = loadLib(versionKey);
+  if (emojiLibrary.length < baseN) throw new Error('forge: library smaller than baseN');
+  const algoIndex = env.ENVELOPE_ALGORITHM_KEYS.indexOf(algorithm);
+  const iterIndex = env.ENVELOPE_ITERATION_KEYS.indexOf(
+    Object.keys(env.optionIterationsCountMap).find((k) => env.optionIterationsCountMap[k] === iterations));
+  const baseIndex = env.ENVELOPE_BASE_KEYS.indexOf(
+    Object.keys(env.optionBaseValueMap).find((k) => env.optionBaseValueMap[k] === baseN));
+  const verIndex = env.ENVELOPE_VERSION_KEYS.indexOf(versionKey);
+  const hasPassword = !!(password && password.length > 0);
+  const effectivePassword = hasPassword ? password : env.NO_PASSWORD_SECRET;
+  const kdfSalt = new Uint8Array(21);
+  kdfSalt.set(salt, 0);
+  kdfSalt[16] = algoIndex; kdfSalt[17] = iterIndex; kdfSalt[18] = baseIndex; kdfSalt[19] = verIndex; kdfSalt[20] = 0;
+  const keyMaterial = await callTask({ task: 'pbkdf2', password: effectivePassword, saltBytes: kdfSalt.buffer, iterations });
+  const { cipherKey, emojiSeedRealIndices } = await callTask({
+    task: 'deriveCipherKeyAndAlphabet', keyMaterial, baseN, emojiLibrary,
+  });
+
+  // 明文流 = [0xDE,0x02,method] || container（method=0 时无压缩，容器明文可预测）
+  const nameB = new TextEncoder().encode(filename);
+  const container = new Uint8Array(3 + nameB.length + content.length);
+  container[0] = 1; container[1] = nameB.length & 0xFF; container[2] = (nameB.length >>> 8) & 0xFF;
+  container.set(nameB, 3); container.set(content, 3 + nameB.length);
+  const plain = new Uint8Array(3 + container.length);
+  plain.set([0xDE, 0x02, method], 0); plain.set(container, 3);
+
+  const SEG = 1024 * 1024;
+  const N = Math.max(1, Math.ceil(plain.length / SEG));
+  const ivB = webcrypto.getRandomValues(new Uint8Array(12));
+  const ck = await webcrypto.subtle.importKey('raw', new Uint8Array(cipherKey), 'AES-GCM', false, ['encrypt']);
+
+  const out = [ivB];
+  const ranges = [];
+  for (let i = 0; i < N; i++) {
+    const pt = plain.subarray(i * SEG, Math.min((i + 1) * SEG, plain.length));
+    const nonce = new Uint8Array(12);
+    nonce.set(ivB.subarray(0, 4), 0);
+    new DataView(nonce.buffer).setBigUint64(4, BigInt(i), true);
+    const isFinal = (finalIsFinalOverride !== undefined && i === N - 1) ? finalIsFinalOverride : (i === N - 1);
+    const aad = new Uint8Array(15);
+    aad[0] = 0xDE; aad[1] = 0x06; aad.set(ivB.subarray(0, 4), 2);
+    new DataView(aad.buffer).setBigUint64(6, BigInt(i), true);
+    aad[14] = isFinal ? 1 : 0;
+    const ct = new Uint8Array(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, ck, pt));
+    let pre = 0; for (const b of out) pre += b.length;
+    ranges.push({ bodyStart: pre, len: ct.length });
+    out.push(ct);
+  }
+  const stream = new Uint8Array(out.reduce((a, x) => a + x.length, 0));
+  let w = 0; for (const b of out) { stream.set(b, w); w += b.length; }
+
+  // Base256：1 字节 = 1 字形（成本序字母表），字节流与字形串一一对应
+  const alphabet = emojiSeedRealIndices.slice(0, baseN).map((idx) => emojiLibrary[idx]);
+  let bodyStr = '';
+  for (let i = 0; i < stream.length; i++) bodyStr += alphabet[stream[i]];
+  const segGlyphRanges = ranges.map((r) => ({
+    start: env.ENVELOPE_HEADER_CHARS + r.bodyStart,
+    end: env.ENVELOPE_HEADER_CHARS + r.bodyStart + r.len,
+  }));
+
+  const headerBytes = env.buildEnvelopeHeaderBytes({
+    hasPassword, salt, algorithmIndex: algoIndex, iterationIndex: iterIndex,
+    baseIndex, versionIndex: verIndex, kdfIndex: 0, bodyLength: plain.length,
+  });
+  const headerChars = env.encodeEnvelopeHeader(headerBytes, headerAlphabet);
+  return { cipherText: headerChars + bodyStr, segRanges: segGlyphRanges, segments: N };
+}
+
+// Node webcrypto 的 getRandomValues 单次上限 65536 字节：大体积随机内容分块生成
+function randomBytes(n) {
+  const out = new Uint8Array(n);
+  for (let off = 0; off < n; off += 65536) {
+    webcrypto.getRandomValues(out.subarray(off, Math.min(off + 65536, n)));
+  }
+  return out;
 }
 
 // ---------- 最小测试框架 ----------
@@ -299,7 +393,7 @@ async function main() {
     }
   });
 
-  // 端到端确定性向量（固定 salt + iv → 固定密文）
+  // 端到端确定性向量（固定 salt + iv → 固定密文；method=0 无压缩保证字节冻结）
   const e2eCases = [
     {
       id: 'aes-1024-v12', password: 'correct-horse-battery-staple',
@@ -340,28 +434,280 @@ async function main() {
   }
 
   // ============ 3) 行为校验 ============
-  test('往返：随机盐/iv 加密后能解密还原（文本 + 可压缩内容）', async () => {
+  test('往返：随机盐/iv 加密后能解密还原（文本 + deflate 压缩）', async () => {
     const { cipherText } = await pipelineEncrypt({
       password: 'pw-1', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
-      filename: 'big.txt', text: 'a'.repeat(20000),
+      filename: 'big.txt', text: 'a'.repeat(20000), method: 2,
     });
     const res = await pipelineDecrypt(cipherText, 'pw-1');
     assertEq(res.content, 'a'.repeat(20000), 'roundtrip content');
     assertEq(res.filename, 'big.txt', 'roundtrip filename');
   });
 
-  test('往返：ChaCha + 二进制内容', async () => {
+  test('往返：ChaCha + 二进制内容（deflate）', async () => {
     const binBytes = webcrypto.getRandomValues(new Uint8Array(5000));
     const b64 = Buffer.from(binBytes).toString('base64');
     const { cipherText } = await pipelineEncrypt({
       password: 'pw-2', algorithm: 'ChaCha20-Poly1305', iterations: 100000, baseN: 256, versionKey: 'Emoji-v5.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
-      filename: 'blob.bin', base64: b64, isBinary: true,
+      filename: 'blob.bin', base64: b64, isBinary: true, method: 2,
     });
     const res = await pipelineDecrypt(cipherText, 'pw-2');
     assertEq(res.isBinary, true, 'isBinary');
     assertEq(hex(res.contentBytes), hex(binBytes), 'binary roundtrip bytes');
+  });
+
+  test('往返：白名单语义 method=0 无压缩 + 解压字段 none', async () => {
+    const payload = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64'); // fake png bytes
+    const { cipherText, compression } = await pipelineEncrypt({
+      password: 'pw-wl', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+      filename: 'photo.png', base64: payload, isBinary: true, method: 0,
+    });
+    assertEq(compression.algorithm, 'none', 'method=0 → none');
+    const res = await pipelineDecrypt(cipherText, 'pw-wl');
+    assertEq(hex(res.contentBytes), hex(new Uint8Array(Buffer.from(payload, 'base64'))), 'method=0 roundtrip');
+  });
+
+  // ---- v6.1 行为：method=2 探测回退（压不小就退回 0，恢复 v5 的"取小"保证） ----
+  test('探测回退：随机字节 method=2 → 实际记 method=0（none）且往返一致', async () => {
+    const rnd = webcrypto.getRandomValues(new Uint8Array(4096));
+    const b64 = Buffer.from(rnd).toString('base64');
+    const { cipherText, compression } = await pipelineEncrypt({
+      password: 'pw-probe', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+      filename: 'noise.bin', base64: b64, isBinary: true, method: 2,
+    });
+    assertEq(compression.algorithm, 'none', '随机数据 deflate 无收益 → 回退 none');
+    const res = await pipelineDecrypt(cipherText, 'pw-probe');
+    assertEq(hex(res.contentBytes), hex(rnd), '探测回退后字节一致');
+  });
+
+  test('探测保留：可压缩文本 method=2 → 实际 deflate 且往返一致', async () => {
+    const { cipherText, compression } = await pipelineEncrypt({
+      password: 'pw-probe2', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+      filename: 'rep.txt', text: 'hello'.repeat(20000), method: 2,
+    });
+    assertEq(compression.algorithm, 'deflate', '有收益 → 保持 deflate');
+    const res = await pipelineDecrypt(cipherText, 'pw-probe2');
+    assertEq(res.content, 'hello'.repeat(20000), 'deflate 往返一致');
+  });
+
+  // ---- v6.1 探测边界：跨 V6_PROBE_LIMIT(16MiB) 时"提交/回退"发生在流中途而非 finalize ----
+  // 大密文的多 MiB 往返同时给解密侧分段累积补上规模覆盖（此前回归全是小输入）。
+  test('探测边界：16MiB+1 半可压数据 → 流中途提交 deflate，多段大密文往返一致', async () => {
+    // 一半随机 + 一半零：deflate 有收益（探测提交）但压后仍 >1MiB（流式 deflate 走多段）。
+    const half = 8 * 1024 * 1024;
+    const payload = Buffer.alloc(16 * 1024 * 1024 + 1); // 后段保持零填充 → 16MiB+1
+    Buffer.from(randomBytes(half)).copy(payload, 0);
+    const b64 = payload.toString('base64');
+    const { cipherText, compression, segments } = await pipelineEncrypt({
+      password: 'pw-probe3', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+      filename: 'big.bin', base64: b64, isBinary: true, method: 2,
+    });
+    assertEq(compression.algorithm, 'deflate', '有收益 → 探测在 16MiB 边界流中途提交 deflate');
+    const res = await pipelineDecrypt(cipherText, 'pw-probe3');
+    assertEq(hex(res.contentBytes), hex(new Uint8Array(payload.buffer)), '16MiB+1 大载荷流中途提交后字节一致');
+    if (segments < 5) throw new Error(`expected multi-segment compressed body, got ${segments}`);
+  });
+
+  test('探测边界：16MiB+1 随机字节 → 流中途回退 none，17 段大密文完整解密', async () => {
+    const payload = new Uint8Array(randomBytes(16 * 1024 * 1024 + 1));
+    const b64 = Buffer.from(payload).toString('base64');
+    const { cipherText, compression, segments } = await pipelineEncrypt({
+      password: 'pw-probe4', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+      filename: 'big.bin', base64: b64, isBinary: true, method: 2,
+    });
+    assertEq(compression.algorithm, 'none', '随机数据在 16MiB 探测边界回退 none');
+    assertEq(segments, 17, '回退载荷 (16MiB+1+3B) → 17 段');
+    const res = await pipelineDecrypt(cipherText, 'pw-probe4');
+    assertEq(hex(res.contentBytes), hex(payload), '回退后 17 段大密文逐段完整解密');
+  });
+
+  // ---- v6.1 gz 下载/解密：流式 gzip 解压器必须逐切片产出与原文一致的文本 ----
+  test('gz 流式解压器：多切片喂入产出文本与原文一致（含多字节边界）', async () => {
+    // Multi-byte heavy emoji text: slice boundaries WILL split codepoints
+    const text = '🧪测试emoji文本🎉DarkEmoji gz inflator⚡'.repeat(50000);
+    const rawBytes = new TextEncoder().encode(text);
+    const cs = new CompressionStream('gzip');
+    const w = cs.writable.getWriter();
+    w.write(rawBytes); w.close();
+    const gzBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+    const inf = env.makeGzTextInflater();
+    let out = '';
+    const SLICE = 100 * 1024; // many small feeds: exercises lag + partial codepoints constantly
+    for (let off = 0; off < gzBytes.length; off += SLICE) {
+      out += await inf.feed(gzBytes.slice(off, Math.min(off + SLICE, gzBytes.length)));
+    }
+    out += await inf.finish();
+    assertEq(out.length, text.length, 'gz 流式解压文本长度一致');
+    assertEq(out.slice(0, 200), text.slice(0, 200), 'gz 流式解压开头一致');
+    assertEq(out.slice(-200), text.slice(-200), 'gz 流式解压结尾一致（截断必须暴露而非吞尾）');
+    if (out !== text) throw new Error('gz streamed inflate mismatch');
+  });
+
+  test('gz 端到端：密文 gzip 后经流式解压完整解密（method=0 文本）', async () => {
+    const text = 'DarkEmoji gz end-to-end 🚀 payload line\n'.repeat(8000);
+    const { cipherText } = await pipelineEncrypt({
+      password: 'pw-gz-e2e', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+      filename: 'e2e.txt', text, method: 0,
+    });
+    const cs = new CompressionStream('gzip');
+    const w = cs.writable.getWriter();
+    w.write(new TextEncoder().encode(cipherText)); w.close();
+    const gzBytes = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+    if (!(gzBytes[0] === 0x1F && gzBytes[1] === 0x8B)) throw new Error('expected gzip magic');
+    // Mirror the browser loop: raw gz slices -> inflator -> decryptStreamChunk
+    const inf = env.makeGzTextInflater();
+    let inflated = '';
+    for (let off = 0; off < gzBytes.length; off += 64 * 1024) {
+      inflated += await inf.feed(gzBytes.slice(off, Math.min(off + 64 * 1024, gzBytes.length)));
+    }
+    inflated += await inf.finish();
+    if (inflated !== cipherText) throw new Error('gz round of ciphertext mismatch');
+    const res = await pipelineDecrypt(inflated, 'pw-gz-e2e');
+    assertEq(res.content, text, 'gz 密文经解压后解密内容一致');
+  });
+
+  // ---- v6.1 抽样自检：小输入 + 阈值改写，跑通"全检→抽样"完整切换与窗口验证 ----
+  const scTiny = { fullBytes: 4096, sampleWindow: 1024, stride: 4, chunkChars: 512 };
+  test('抽样自检：大输入走完整切换路径往返一致（method=0）', async () => {
+    const rnd = webcrypto.getRandomValues(new Uint8Array(40000));
+    const b64 = Buffer.from(rnd).toString('base64');
+    const { cipherText } = await pipelineEncrypt({
+      password: 'pw-sc', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+      filename: 'big.bin', base64: b64, isBinary: true, method: 0, sc: scTiny,
+    });
+    const res = await pipelineDecrypt(cipherText, 'pw-sc');
+    assertEq(hex(res.contentBytes), hex(rnd), '全检→抽样切换后密文可完整解密');
+  });
+
+  test('抽样自检：注入落在全检区 → 加密必须报 SELF_CHECK_FAILED', async () => {
+    const rnd = webcrypto.getRandomValues(new Uint8Array(40000));
+    const b64 = Buffer.from(rnd).toString('base64');
+    let threw = '';
+    try {
+      await pipelineEncrypt({
+        password: 'pw-inj1', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+        salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+        filename: 'big.bin', base64: b64, isBinary: true, method: 0,
+        sc: { ...scTiny, injectGlyphCorruptionAt: 80 }, // 全检区（前 4096 密文字节内）
+      });
+    } catch (e) { threw = String(e.message); }
+    if (!threw.includes('SELF_CHECK_FAILED')) throw new Error('全检区注入未被自检拦截: ' + threw);
+  });
+
+  test('抽样自检：注入落在抽样区 → 加密放行但解密必须失败（fail-closed）', async () => {
+    const rnd = webcrypto.getRandomValues(new Uint8Array(40000));
+    const b64 = Buffer.from(rnd).toString('base64');
+    // 注入点在全检区之后（抽样区）：可能命中被抽中的窗口（自检拦下），也可能落在未抽中的
+    // 窗口（自检放行，密文带瑕疵）——无论哪种，解密端都必须整体失败，绝不吐错明文。
+    let encErr = null, cipherText = null;
+    try {
+      const r = await pipelineEncrypt({
+        password: 'pw-inj2', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+        salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+        filename: 'big.bin', base64: b64, isBinary: true, method: 0,
+        sc: { ...scTiny, injectGlyphCorruptionAt: 9000 }, // 抽样区中部
+      });
+      cipherText = r.cipherText;
+    } catch (e) { encErr = String(e.message); }
+    if (encErr) {
+      if (!encErr.includes('SELF_CHECK_FAILED')) throw new Error('意外的加密错误: ' + encErr);
+      return; // 抽中该窗口，自检拦截 —— 也算通过（拦截行为正确）
+    }
+    let decThrew = false;
+    try { await pipelineDecrypt(cipherText, 'pw-inj2'); } catch (e) { decThrew = true; }
+    if (!decThrew) throw new Error('注入密文竟被成功解密（安全红线）');
+  });
+
+  // ---- v6 分段认证安全矩阵：nonce 段号 + AAD(段号/isFinal) 双保险，全部必须失败 ----
+  const forgePw = 'seg-forge-pw';
+  const forgeSalt = () => webcrypto.getRandomValues(new Uint8Array(16));
+
+  test('分段边界：bodyLength 恰为 1B / 1MiB±1 的往返', async () => {
+    for (const size of [1, 1024 * 1024 - 1, 1024 * 1024, 1024 * 1024 + 1, 2 * 1024 * 1024]) {
+      const content = randomBytes(size);
+      const { cipherText, segments } = await forgeCipher({
+        password: forgePw, salt: forgeSalt(), content,
+      });
+      const res = await pipelineDecrypt(cipherText, forgePw);
+      assertEq(hex(res.contentBytes), hex(content), `size ${size} roundtrip`);
+      const expectSeg = Math.max(1, Math.ceil((size + 3 + 3 + 5) / (1024 * 1024))); // +3 marker +3 container hdr + 5B filename 'c.bin'
+      assertEq(segments, expectSeg, `size ${size} segment count`);
+    }
+  });
+
+  test('分段安全：段重排 → 解密必须失败', async () => {
+    const content = randomBytes(1024 * 1024 + 500); // 2 segments
+    const { cipherText, segRanges, segments } = await forgeCipher({ password: forgePw, salt: forgeSalt(), content });
+    if (segments < 2) throw new Error('forge produced <2 segments');
+    const g = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(cipherText), (s) => s.segment);
+    const [a, b] = segRanges;
+    const segA = g.slice(a.start, a.end), segB = g.slice(b.start, b.end);
+    const tampered = g.slice(0, a.start).concat(segB, segA, g.slice(b.end)).join('');
+    let threw = false;
+    try { await pipelineDecrypt(tampered, forgePw); } catch (e) { threw = true; }
+    if (!threw) throw new Error('reordered segments decrypted without error');
+  });
+
+  test('分段安全：删最后一段 → 解密必须失败', async () => {
+    const content = randomBytes(1024 * 1024 + 500);
+    const { cipherText, segRanges } = await forgeCipher({ password: forgePw, salt: forgeSalt(), content });
+    const last = segRanges[segRanges.length - 1];
+    const tampered = cipherText.slice(0, last.start);
+    let threw = false;
+    try { await pipelineDecrypt(tampered, forgePw); } catch (e) { threw = true; }
+    if (!threw) throw new Error('dropped final segment decrypted without error');
+  });
+
+  test('分段安全：复制最后一段到尾部 → 解密必须失败', async () => {
+    const content = randomBytes(1024 * 1024 + 500);
+    const { cipherText, segRanges } = await forgeCipher({ password: forgePw, salt: forgeSalt(), content });
+    const last = segRanges[segRanges.length - 1];
+    const g = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(cipherText), (s) => s.segment);
+    const tampered = g.concat(g.slice(last.start, last.end)).join('');
+    let threw = false;
+    try { await pipelineDecrypt(tampered, forgePw); } catch (e) { threw = true; }
+    if (!threw) throw new Error('duplicated final segment decrypted without error');
+  });
+
+  test('分段安全：isFinal 翻转（最后一段按非末段签）→ 解密必须失败', async () => {
+    const content = webcrypto.getRandomValues(new Uint8Array(1200));
+    const { cipherText } = await forgeCipher({ password: forgePw, salt: forgeSalt(), content, finalIsFinalOverride: false });
+    let threw = false;
+    try { await pipelineDecrypt(cipherText, forgePw); } catch (e) { threw = true; }
+    if (!threw) throw new Error('isFinal flip decrypted without error');
+  });
+
+  test('分段安全：中间段尾部注入 1 字节 → 解密必须失败', async () => {
+    const content = randomBytes(1024 * 1024 + 500);
+    const { cipherText, segRanges } = await forgeCipher({ password: forgePw, salt: forgeSalt(), content });
+    const g = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(cipherText), (s) => s.segment);
+    // Inject a glyph that IS in the body alphabet (out-of-alphabet junk is skipped by design,
+    // so it must be a real matched glyph to test boundary shifting at all).
+    const inj = g[segRanges[0].end - 1];
+    // 在第 0 段末尾插入一个字形：段 0 长度错位，整条流边界全乱
+    const tampered = g.slice(0, segRanges[0].end).concat([inj], g.slice(segRanges[0].end)).join('');
+    let threw = false;
+    try { await pipelineDecrypt(tampered, forgePw); } catch (e) { threw = true; }
+    if (!threw) throw new Error('injected byte decrypted without error');
+  });
+
+  test('空正文：0 字节内容往返（至少一段契约）', async () => {
+    const { cipherText } = await pipelineEncrypt({
+      password: 'pw-empty', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 64, versionKey: 'Emoji-v4.0',
+      salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
+      filename: 'empty.txt', text: '', method: 2,
+    });
+    const res = await pipelineDecrypt(cipherText, 'pw-empty');
+    assertEq(res.content, '', 'empty content roundtrip');
   });
 
   test('参数提取：所有档位（含 Argon2 自定义）从头部完整还原，防 UI 塌缩为 Standard', async () => {
@@ -440,14 +786,22 @@ async function main() {
     assertEq(res.content, 'not secret', 'no-password content');
   });
 
-  test('头字段拒绝：版本不是 0x05 → null', async () => {
+  test('头字段拒绝：版本不是 0x06（v5 密文）→ null，0x06 正常解码', async () => {
     const salt = fromHex(headerParams.salt);
     const good = env.buildEnvelopeHeaderBytes({ ...headerParams, salt });
     const goodGlyphs = env.encodeEnvelopeHeader(good, headerAlphabet);
-    // 构造一个版本号错误的头：直接改 bytes[17] 的 version 会破坏掩码，改为从解码侧验证
-    // 这里验证：合法头能解码，非法的 flags 高位会拒绝
     const decoded = env.decodeEnvelopeHeader(goodGlyphs, headerAlphabet);
-    if (decoded === null) throw new Error('legal header rejected');
+    if (decoded === null) throw new Error('legal v6 header rejected');
+    // 手工构造 v5 头（version=0x05）：解码必须返回 null（明确不兼容，不静默）
+    const fields = new Uint8Array(14);
+    fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = 0x05; fields[2] = 1;
+    const bytes = new Uint8Array(30);
+    bytes.set(salt, 0);
+    for (let i = 0; i < 14; i++) bytes[16 + i] = fields[i] ^ env.envelopeFieldStreamByte(salt, i);
+    const v5Glyphs = env.encodeEnvelopeHeader(bytes, headerAlphabet);
+    if (env.decodeEnvelopeHeader(v5Glyphs, headerAlphabet) !== null) {
+      throw new Error('v5 (0x05) header not rejected');
+    }
   });
 
   test('头字段拒绝：flags 高位非 0 → null（手工构造）', async () => {

@@ -1204,6 +1204,23 @@ input[type="text"]:focus {
     color: var(--button-active-hover-color); /* Use var */
 }
 
+/* Download cell: instant press colors for touch devices (no hover state here;
+   hover-capable devices get the :hover:active overrides after the hover rules,
+   where they must win over the same-specificity :hover fill that previously
+   hid the press state until the pointer left the button). .is-pressed is the
+   JS pointerdown fallback: the action's .is-processing (pointer-events:none)
+   kills :active the moment the click fires. */
+#downloadFileArea.is-pressed {
+    background-color: var(--button-active-hover-bg);
+    color: var(--button-active-hover-color);
+    transition-duration: 0s;
+}
+
+#downloadFileArea.is-pressed .file-msg {
+    color: var(--button-active-hover-color);
+    transition-duration: 0s;
+}
+
 /* General active state outside button-group (if needed elsewhere) */
 .action-btn:active,
 .file-drop-area:active {
@@ -1353,6 +1370,103 @@ input[type="text"]:focus {
     color: var(--button-active-hover-color);
 }
 
+/* ============ Download popup menu (ciphertext: raw / compressed .gz) ============
+   The menu pops up directly above the download cell and is sized to match it:
+   two option rows with the EXACT width/height/style of the cell itself, so with
+   the cell below they read as one continuous 3-row button stack at any zoom or
+   screen size. Two structural decisions:
+   1. It is positioned with position:fixed by JS (getBoundingClientRect of the
+      cell). An absolutely positioned child inside the section used to be CLIPPED
+      by .output-section's overflow:hidden (needed by the collapse animation) —
+      the popup was invisible on short screens, which looked like a dead button.
+   2. It lives outside .button-group for the same clipping reason. */
+.download-dropdown {
+    position: fixed;
+    z-index: 1000;
+    display: flex;
+    flex-direction: column;
+    background: var(--button-bg);
+    /* border only on top/left/right: the bottom edge abuts the button group's
+       own top border, so a bottom border would double the dividing line */
+    border: 1px solid var(--input-border);
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    box-shadow: 0 -2px 6px var(--shadow-color);
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+    transition: opacity 0.18s ease, background-color 0.3s ease, box-shadow 0.3s ease, visibility 0s linear 0.18s;
+}
+
+.download-dropdown.show {
+    opacity: 1;
+    pointer-events: auto;
+    visibility: visible;
+    transition-delay: 0s;
+}
+
+.download-option {
+    /* height comes from JS (--download-cell-h = live height of the download
+       cell) so every row matches the cell exactly at any zoom */
+    flex: 0 0 auto;
+    height: var(--download-cell-h, 40px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    padding: 0 5px;
+    border: none;
+    border-radius: 0;
+    background: var(--button-bg);
+    cursor: pointer;
+    font-size: 14px;
+    font-family: inherit;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background-color 0.3s ease, color 0.3s ease;
+    color: var(--button-text);
+    text-align: center;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    outline: none !important;
+}
+
+.download-option + .download-option {
+    border-top: 1px solid var(--input-border); /* divider, like the group's column dividers */
+}
+
+/* Press feedback: instant (the 0.3s ease transition made the flash invisible
+   on quick taps — the action completed before the color started moving).
+   .is-pressed is the JS pointerdown fallback for platforms with flaky :active. */
+.download-option:active,
+.download-option.is-pressed {
+    background-color: var(--button-active-hover-bg);
+    color: var(--button-active-hover-color);
+    transition-duration: 0s;
+}
+
+@media (any-hover: hover) {
+    .download-option:hover {
+        background: var(--button-hover-bg);
+        color: var(--button-hover-color);
+    }
+
+    /* Press must beat hover on menu rows too (same order rule as the cell) */
+    .download-option:hover:active,
+    .download-option:hover.is-pressed {
+        background: var(--button-active-hover-bg);
+        color: var(--button-active-hover-color);
+        transition-duration: 0s;
+    }
+}
+
 /* all hover effects, applied only on devices that support hovering */
 @media (any-hover: hover) {
     .title:hover,
@@ -1388,6 +1502,22 @@ input[type="text"]:focus {
     .file-drop-area:hover .file-msg,
     #downloadFileArea:hover .file-msg {
         color: var(--button-hover-color);
+    }
+
+    /* MUST stay after the :hover rules: same specificity, order decides.
+       A pressed mouse pointer is always also hovering — when :active lost to
+       :hover the download cell only recolored after the pointer LEFT the
+       button (user-reported). 0s: the 0.3s ease never visibly fired on taps. */
+    #downloadFileArea:hover:active,
+    #downloadFileArea:hover.is-pressed {
+        background: var(--button-active-hover-bg);
+        transition-duration: 0s;
+    }
+
+    #downloadFileArea:hover:active .file-msg,
+    #downloadFileArea:hover.is-pressed .file-msg {
+        color: var(--button-active-hover-color);
+        transition-duration: 0s;
     }
     
     textarea::-webkit-scrollbar-thumb:hover {

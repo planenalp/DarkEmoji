@@ -70,24 +70,27 @@ const optionBaseValueMap = {
 
   
 
-// ======== Envelope v5 header ========
+// ======== Envelope v6 header ========
 // Ciphertext = [public header: 24 glyphs][body: BaseN glyphs from the public cost alphabet]
 // The header is a fixed 30 bytes (240 bits = exactly 24 Base1024 glyphs), encoded with the frozen
 // header alphabet (assets/emoji/header-alphabet.json). Byte layout:
 //   [0..15] 16-byte random salt (kept plaintext)   [16..29] 14 field bytes XOR-masked by a salt-derived stream
-// Fields (after unmasking): magic 0xDE, version 0x05, flags (bit0 = has password), algorithm,
+// Fields (after unmasking): magic 0xDE, version 0x06, flags (bit0 = has password), algorithm,
 //   iteration, base, emoji-version, KDF tiers, bodyLength (uint48 little-endian).
+// v6 bodyLength semantics: total plaintext payload length (compressed stream incl. the 3-byte
+//   method marker, excluding IV and per-segment tags). Segment size (1 MiB) is a protocol constant
+//   implied by the version byte, so ciphertext total length = 12 + ceil(bodyLength/1MiB)*16 + bodyLength.
 // The header is not secret, but its tier bytes are folded into the KDF salt: tampering any field
-// derives a different key and fails AEAD. No backward compatibility (by design): any version != 0x05,
+// derives a different key and fails AEAD. No backward compatibility (by design): any version != 0x06,
 const ENVELOPE_MAGIC_HI = 0xDE;
-const ENVELOPE_VERSION = 0x05;
+const ENVELOPE_VERSION = 0x06;
 const ENVELOPE_HEADER_BYTES = 30;
 const ENVELOPE_HEADER_BASE = 1024;
 const ENVELOPE_HEADER_BITS_PER_CHAR = 10;
 const ENVELOPE_HEADER_CHARS = Math.ceil((ENVELOPE_HEADER_BYTES * 8) / ENVELOPE_HEADER_BITS_PER_CHAR); // 24
 // non-zero flags high bits, or unknown KDF tier is rejected. Full spec: notes/格式冻结与测试向量.md
 const ENVELOPE_HEADER_ALPHABET_KEY = 'header-alphabet';
-const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v5|no-password';
+const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v6|no-password';
 
 const ENVELOPE_ALGORITHM_KEYS = Object.keys(optionAlgorithmSelectionMap);
 const ENVELOPE_ITERATION_KEYS = Object.keys(optionIterationsCountMap);
@@ -257,9 +260,21 @@ async function doInitializePersistentWorker() {
     persistentWorker.onmessage = function(e) {
       const data = e.data;
       
-      // Streaming ciphertext chunks: collect incrementally instead of receiving one huge object
+      // Streaming ciphertext chunks: route to the active v6 session sink; the legacy buffer
+      // only backs the retired one-shot protocol (kept for safety, normally empty).
       if (data.type === 'cipherChunk') {
-        __pendingCipherChunks.push(data.data);
+        if (__cipherChunkSink) __cipherChunkSink.push(data.data);
+        else __pendingCipherChunks.push(data.data);
+        return;
+      }
+
+      // v6 streamed plaintext (decrypt with streamPlainOutput)
+      if (data.type === 'plaintextChunk') {
+        if (__plaintextSink) __plaintextSink.push(data.data);
+        return;
+      }
+      if (data.type === 'plaintextMeta') {
+        if (__plaintextSink) __plaintextSink.meta = { filename: data.filename, isBinary: data.isBinary };
         return;
       }
 
@@ -891,8 +906,23 @@ async function callWorker(taskName, taskData, onProgress = () => {}, extraProgre
 
     worker.onmessage = (event) => {
       const data = event.data;
-      
-      // Handle progress updates
+
+      // v6 streaming messages (one-shot fallback mirrors the persistent-worker router)
+      if (data.type === 'cipherChunk') {
+        if (__cipherChunkSink) __cipherChunkSink.push(data.data);
+        else __pendingCipherChunks.push(data.data);
+        return;
+      }
+      if (data.type === 'plaintextChunk') {
+        if (__plaintextSink) __plaintextSink.push(data.data);
+        return;
+      }
+      if (data.type === 'plaintextMeta') {
+        if (__plaintextSink) __plaintextSink.meta = { filename: data.filename, isBinary: data.isBinary };
+        return;
+      }
+
+      // Handle progress updates (one-shot worker fallback)
       if (data.type === 'progress') {
         // Pass any extra info such as compressionInfo to the progress handler
         onProgress(data.task, data.progress, data.subtask, data);
@@ -968,25 +998,115 @@ async function callWorker(taskName, taskData, onProgress = () => {}, extraProgre
  * @returns {Promise<string>} The final encrypted emoji string.
  */
 /**
- * Encryption entry point (envelope v4).
+ * Encryption entry point (envelope v6).
  * @param {object} input Content to encrypt { filename, isBinary, text?, bytes?, base64? }
  * @param {string} password User password (may be empty)
  * @param {object} options UI options
  * @param {function(number):void} [onProgress] Progress callback
  * @returns {Promise<string|object>} Ciphertext string (chunked object for very large inputs)
  */
+// v6 streaming encrypt/decrypt share one stateful session on the persistent worker
+// (Init -> Feed(s) -> Final). Glyph chunks produced mid-stream arrive as separate
+// 'cipherChunk' messages; while a session is open they are routed to this sink instead of
+// the legacy per-task buffer, so multiple feed calls can accumulate into one output.
+let __cipherChunkSink = null;
+
+// v6 streamed decrypt output: when streamPlainOutput is requested, the worker posts plaintext
+// byte chunks ('plaintextChunk') and the container meta ('plaintextMeta') instead of returning
+// one giant result. The active session's sink collects them here.
+let __plaintextSink = null;
+
+// Blob-backed chunk sink for streamed outputs (cipher glyph strings, plaintext byte arrays).
+// Why this exists: multi-GB outputs cannot stay resident as JS strings/typed arrays — the
+// per-tab JS heap ceiling is a few GB REGARDLESS of free system RAM (V8 isolate limit), so a
+// ~2.3-billion-char ciphertext string pile (~4.6GB) reliably killed the tab around 78% even on
+// a 128GB machine. Blob parts are managed by the browser outside the JS heap (disk-backed when
+// large), and Blob -> download/copy never needs the data on the heap again.
+class BlobbedChunkSink {
+    constructor(flushBytes) {
+        this._mimeType = 'application/octet-stream';
+        this._strs = [];          // pending strings (cipher mode) or [str] wrappers
+        this._bytes = [];         // pending Uint8Arrays (plaintext mode)
+        this._parts = [];         // finished Blob parts (once blobifying started)
+        this._pending = 0;        // bytes accumulated in the current pending batch
+        this._total = 0;          // total bytes/chars ever pushed
+        this._flushLimit = flushBytes;
+    }
+    // Router-compatible: both routers call sink.push(chunk). Strings and Uint8Arrays are
+    // kept in separate lanes so the finished Blob parts always have a coherent type.
+    push(chunk) {
+        this._total += chunk.length;
+        if (typeof chunk === 'string') {
+            this._strs.push(chunk);
+            this._pending += chunk.length * 2; // UTF-16 estimate
+        } else {
+            this._bytes.push(chunk);
+            this._pending += chunk.length;
+        }
+        if (this._pending >= this._flushLimit) this._flush();
+    }
+    _flush() {
+        if (this._strs.length) {
+            this._mimeType = 'text/plain;charset=utf-8';
+            this._parts.push(new Blob(this._strs, { type: this._mimeType }));
+            this._strs = [];
+        }
+        if (this._bytes.length) {
+            this._parts.push(new Blob(this._bytes, { type: this._mimeType }));
+            this._bytes = [];
+        }
+        this._pending = 0;
+    }
+    get blobified() { return this._parts.length > 0; }
+    get total() { return this._total; }
+    // Remaining non-blobified items (strings first, then byte arrays) — only valid when
+    // blobified is false (at most one lane was ever used, and nothing was flushed).
+    pendingList() { return this._strs.length ? this._strs.slice() : this._bytes.slice(); }
+    // Final Blob: header prefix (optional) + all parts, in order. Cheap: no data copies.
+    toBlob(headerString) {
+        this._flush();
+        const pieces = [];
+        if (headerString) pieces.push(new Blob([headerString], { type: 'text/plain;charset=utf-8' }));
+        for (const p of this._parts) pieces.push(p);
+        return new Blob(pieces, { type: this._mimeType });
+    }
+}
+
+// 10M ciphertext chars (~20MB UTF-16): at or below this the full ciphertext is joined into a
+// single string for preview/copy/download; above it only the chunk array is kept (UI behaviour
+// unchanged: simplified preview, chunked Blob download). Interface/perf policy only — the value
+// never enters the ciphertext format.
+const JOIN_CIPHER_CHARS = 10 * 1000 * 1000;
+
+function encodeUtf8Local(str) {
+  return new TextEncoder().encode(str);
+}
+
+// base64 -> bytes (chunked atob so a giant intermediate binary string never exists)
+function decodeBase64ToBytesLocal(base64) {
+  const clean = base64.replace(/\s+/g, '');
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4) + 3);
+  const CHUNK = 4 * 1024 * 1024;
+  let written = 0;
+  for (let i = 0; i < clean.length; i += CHUNK) {
+    const part = clean.slice(i, Math.min(i + CHUNK, clean.length));
+    const bin = atob(part);
+    for (let j = 0; j < bin.length; j++) out[written++] = bin.charCodeAt(j);
+  }
+  return out.subarray(0, written);
+}
+
 async function encrypt(input, password, options, onProgress = () => {}) {
+    const __encT0 = performance.now();
     onProgress(0);
 
     // Unified progress mapping: each stage is weighted by real cost (total 100), monotonically increasing
     let overallProgress = 0;
     const STAGE_WEIGHTS = [
         ['setup', 2],
-        ['pbkdf2', 16],
-        ['hkdf', 6],
-        ['compress', 12],
-        ['encrypt', 12],
-        ['baseN', 48],
+        ['pbkdf2', 18],
+        ['hkdf', 8],
+        ['stream', 68],
         ['finalize', 4]
     ];
     const STAGE_OFFSETS = {};
@@ -1000,7 +1120,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
             onProgress(100);
             return;
         }
-        const range = STAGE_OFFSETS[task];
+        const range = STAGE_OFFSETS[task === 'encrypt' ? 'stream' : task];
         if (!range) return;
         const p = Math.min(100, Math.max(0, Number(progress) || 0));
         const overall = Math.min(99, Math.floor(((range[0] + (range[1] - range[0]) * (p / 100)) / TOTAL_WEIGHT) * 100));
@@ -1027,8 +1147,14 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         kdfSalt[20] = params.kdfIndex;
         updateProgress('setup', 100);
 
-        if (!persistentWorker) {
+        // v6 streaming needs one worker for the whole session; a per-task fallback worker cannot
+        // hold session state. Persistent init itself uses the same compat loader, so there is no
+        // second path to degrade to.
+        if (!persistentWorker || !workerReady) {
             await initializePersistentWorker();
+        }
+        if (!persistentWorker || !workerReady) {
+            throw new Error('Worker unavailable (streaming pipeline needs the persistent worker)');
         }
 
         // Empty password = not confidential: use a public constant (About explains this)
@@ -1046,27 +1172,87 @@ async function encrypt(input, password, options, onProgress = () => {}) {
             emojiLibrary: params.emojiLibrary
         }, updateProgress, ['hkdf']);
 
-        // The payload (filename/type/raw bytes) is packed, compressed and encrypted inside the worker
-        const payloadBytes = (input && input.bytes instanceof Uint8Array) ? input.bytes : null;
-        const encryptResult = await callWorker('encrypt', {
-            payload: {
-                filename: (input && input.filename) || 'content.txt',
+        // Payload source, in order of preference:
+        //  - input.file (streamed upload): the File/Blob handle — read slice by slice during
+        //    Feed, so multi-GB originals NEVER enter the JS heap (V8's per-isolate ceiling is a
+        //    few GB no matter how much RAM the machine has; whole-file copies killed big jobs).
+        //  - bytes: raw bytes (small uploaded files, text -> UTF-8, legacy base64 -> decoded).
+        let payloadBytes = null;
+        let payloadFile = (input && input.file instanceof Blob && input.streamFromFile) ? input.file : null;
+        if (!payloadFile) {
+            if (input && input.bytes instanceof Uint8Array) {
+                payloadBytes = input.bytes;
+            } else if (input && typeof input.text === 'string') {
+                payloadBytes = encodeUtf8Local(input.text);
+            } else if (input && typeof input.base64 === 'string' && input.base64.length > 0) {
+                payloadBytes = decodeBase64ToBytesLocal(input.base64);
+            } else {
+                payloadBytes = new Uint8Array(0);
+            }
+        }
+        const payloadSize = payloadFile ? payloadFile.size : payloadBytes.length;
+
+        // method: 2 = deflate (blind pick), 0 = none. The extension whitelist policy lives in the
+        // UI layer (index.js) and arrives as input.compressionMethod; the ciphertext records the
+        // choice and the decryptor honours only that byte, never the extension.
+        const method = (input && input.compressionMethod === 0) ? 0 : 2;
+
+        const FEED_BYTES = 4 * 1024 * 1024;
+        // Long jobs stream glyph chunks out as they are produced (never one giant postMessage of a
+        // ~GB result); short jobs let the worker collect chunks into the final result instead.
+        const streamToMain = payloadSize > 4 * 1024 * 1024;
+
+        // GB-scale outputs must not sit in the JS heap as strings: past this size each pending
+        // batch is converted to a Blob part (browser-managed, disk-backed when large). Small jobs
+        // stay plain strings (joined into one for the single-string path below).
+        const chunkSink = new BlobbedChunkSink(128 * 1024 * 1024);
+        __cipherChunkSink = chunkSink;
+        let info;
+        try {
+            await callWorker('encryptStreamInit', {
+                key: derivedKeysAndSeeds.cipherKey,
+                algorithmName: params.algorithm,
+                method,
+                baseN: params.baseN,
+                realIndices: derivedKeysAndSeeds.emojiSeedRealIndices,
+                libraryKey: params.emojiVersionKey,
+                emojiLibrary: params.emojiLibrary,
+                filename: (input && input.filename) || 'Text.txt',
                 isBinary: !!(input && input.isBinary),
-                text: input ? input.text : undefined,
-                base64: input ? input.base64 : undefined
-            },
-            payloadBytesBuffer: payloadBytes ? payloadBytes.buffer : null,
-            key: derivedKeysAndSeeds.cipherKey,
-            algorithmName: params.algorithm
-        }, updateProgress, ['compress']);
+                streamToMain
+            }, updateProgress, ['encrypt']);
 
-        const iv = new Uint8Array(encryptResult.iv);
-        const ciphertext = new Uint8Array(encryptResult.ciphertext);
-        const body = new Uint8Array(iv.length + ciphertext.length);
-        body.set(iv, 0);
-        body.set(ciphertext, iv.length);
+            const totalFeeds = Math.max(1, Math.ceil(payloadSize / FEED_BYTES));
+            let feedIdx = 0;
+            if (payloadFile) {
+                // Slice-by-slice: exactly one FEED_BYTES window is resident at any moment.
+                for (let off = 0; off < payloadSize; off += FEED_BYTES) {
+                    const buf = await payloadFile.slice(off, Math.min(off + FEED_BYTES, payloadSize)).arrayBuffer();
+                    feedIdx++;
+                    await callWorker('encryptStreamFeed', {
+                        chunk: new Uint8Array(buf),
+                        pct: Math.floor((feedIdx / totalFeeds) * 100)
+                    }, updateProgress, ['encrypt']);
+                }
+            } else {
+                for (let off = 0; off < payloadBytes.length; off += FEED_BYTES) {
+                    const chunk = payloadBytes.subarray(off, Math.min(off + FEED_BYTES, payloadBytes.length));
+                    feedIdx++;
+                    await callWorker('encryptStreamFeed', {
+                        chunk,
+                        pct: Math.floor((feedIdx / totalFeeds) * 100)
+                    }, updateProgress, ['encrypt']);
+                }
+            }
 
-        // Public header: 30 bytes -> 24 glyphs (Base1024, frozen 1024-glyph alphabet)
+            info = await callWorker('encryptStreamFinal', {}, updateProgress, ['encrypt']);
+        } finally {
+            __cipherChunkSink = null;
+        }
+
+        // Public header: 30 bytes -> 24 glyphs (Base1024, frozen alphabet).
+        // v6 bodyLength = total plaintext payload length; segment count (and therefore ciphertext
+        // length) is derived by both sides from the version-implied 1 MiB segment size.
         const headerBytes = buildEnvelopeHeaderBytes({
             hasPassword,
             salt,
@@ -1075,19 +1261,42 @@ async function encrypt(input, password, options, onProgress = () => {}) {
             baseIndex: params.baseIndex,
             versionIndex: params.versionIndex,
             kdfIndex: params.kdfIndex,
-            bodyLength: body.length
+            bodyLength: info.bodyLength
         });
         const headerAlphabet = await getEnvelopeHeaderAlphabet();
         const headerChars = encodeEnvelopeHeader(headerBytes, headerAlphabet);
 
-        const finalResult = await callWorker('combineBaseN', {
-            headerString: headerChars,
-            dataUint8ArrayBuffer: body.buffer,
-            baseN: params.baseN,
-            libraryKey: params.emojiVersionKey,
-            emojiLibrary: params.emojiLibrary,
-            emojiSeedRealIndices: derivedKeysAndSeeds.emojiSeedRealIndices
-        }, updateProgress, ['baseN']);
+        // Merge streamed chunks (sink) or collected chunks (result) and prepend the header glyphs.
+        const totalChars = info.totalChars + headerChars.length;
+
+        let finalResult;
+        if (chunkSink.blobified) {
+            // Huge output: header + all parts live in a Blob (heap-independent), never a string.
+            finalResult = { blob: chunkSink.toBlob(headerChars), length: totalChars, isChunked: true, blobified: true };
+        } else {
+            const pending = chunkSink.pendingList();
+            const chunks = pending.length ? pending : (info.chunks || []).slice();
+            if (chunks.length === 0) {
+                throw new Error('Worker returned no ciphertext chunks');
+            }
+            chunks[0] = headerChars + (chunks[0] || '');
+            if (!info.streamed && totalChars <= JOIN_CIPHER_CHARS) {
+                finalResult = chunks.join('');
+            } else {
+                finalResult = { chunks, length: totalChars, isChunked: true };
+            }
+        }
+
+        // Wall time of this real run (setup included): index.js feeds it back into the
+        // duration-calibration cache, so after one genuine encryption the predictions
+        // for similar sizes use measured throughput instead of the micro-benchmark.
+        // (Kept off the return value: callers rely on string | chunked | blob shapes.)
+        try {
+            if (typeof window !== 'undefined') {
+                window.__lastEncryptDurationMs = performance.now() - __encT0;
+                window.__lastEncryptPayloadBytes = payloadSize;
+            }
+        } catch (e) { /* non-fatal */ }
 
         onProgress(100);
         // Small delay so the UI can render the 100% state
@@ -1100,8 +1309,77 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         throw error;
     }
 }
+// Streaming gzip inflate for .gz ciphertext files (compressed downloads). The decrypt loop
+// reads raw gz slices from disk and pushes them through one continuous DecompressionStream;
+// the decoded UTF-8 bytes are handed onward as text (the worker skips its 24 header glyphs
+// and cuts segments from the stream as always). Bounded memory: the pump queue is drained
+// into text after every write and only grows past a high-water mark if the readable side
+// stalls, so a 2.4GB .gz never piles its 5.4GB inflated form into the JS heap.
+function makeGzTextInflater() {
+    const ds = new DecompressionStream('gzip');
+    const writer = ds.writable.getWriter();
+    const reader = ds.readable.getReader();
+    const q = [];
+    const waiters = [];
+    let err = null, ended = false;
+    (async () => {
+        try {
+            for (;;) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                q.push(value);
+                while (waiters.length) waiters.shift()();
+            }
+        } catch (e) {
+            err = e;
+        } finally {
+            ended = true;
+            while (waiters.length) waiters.shift()();
+        }
+    })();
+    const td = new TextDecoder('utf-8');
+    const drainText = (final) => {
+        // decode(chunk, {stream:true}) keeps partial codepoints inside the decoder across
+        // slice boundaries; only the final drain after close() flushes with stream:false.
+        let text = '';
+        while (q.length) text += td.decode(q.shift(), { stream: !final });
+        return text;
+    };
+    return {
+        // Feed one gz slice; returns all text decodable so far. Never blocks on "output
+        // appearing" (deflate may buffer a whole write without emitting — waiting for it
+        // here deadlocks until the NEXT write, which would never come): backpressure is
+        // driven only by the pump QUEUE growing past a high-water mark.
+        async feed(bytes) {
+            if (err) throw err;
+            await writer.ready;
+            await writer.write(bytes);
+            for (;;) {
+                const text = drainText(false);
+                if (q.length <= 64 || ended || err) {
+                    if (err) throw err;
+                    return text;
+                }
+                await new Promise((r) => waiters.push(r));
+            }
+        },
+        // Close the gz input and return every remaining decoded byte as text.
+        async finish() {
+            try { await writer.close(); } catch (e) { /* already errored: surfaced below */ }
+            while (!ended) await new Promise((r) => waiters.push(r));
+            if (err) throw err;
+            // Keep {stream:true} for every chunk (partials live inside the decoder);
+            // the final bare decode() flushes any dangling codepoint. A truncated gz's
+            // incomplete tail then surfaces as a length/AEAD failure, never silently eaten.
+            let text = drainText(false);
+            text += td.decode();
+            return text;
+        }
+    };
+}
+
 /**
- * Decryption entry point (envelope v4).
+ * Decryption entry point (envelope v6).
  * @param {string|null} finalEmojiString Full ciphertext (null for streaming decryption)
  * @param {string} password User password (may be empty)
  * @param {object} options UI options (fallback display only; the header is authoritative)
@@ -1128,13 +1406,11 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
         header: [0, 4],
         pbkdf2: [4, 18],
         hkdf: [18, 26],
-        decode: [26, 62],
-        baseNDecode: [26, 62],
-        decrypt: [62, 96],
+        decrypt: [26, 96],
         finalize: [96, 100]
     };
     const report = (task, progress, subtask, extraInfo) => {
-        const range = DECRYPT_RANGES[task];
+        const range = DECRYPT_RANGES[task === 'baseNDecode' ? 'decrypt' : task];
         if (!range) return;
         const p = Math.min(100, Math.max(0, Number(progress) || 0));
         const overall = Math.min(100, Math.floor(range[0] + (range[1] - range[0]) * (p / 100)));
@@ -1193,70 +1469,105 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
         }, ['hkdf']);
         onProgress(26);
 
-        // 5. Decode + decrypt
+        // 5. Decode + decrypt — one v6 pipeline for every size.
+        // Both sources feed glyph text into the same session: a whole string is sliced into
+        // text chunks locally; a large file is read from disk slice by slice. The worker
+        // decoder skips the 24 header glyphs and cuts segments by the predicted lengths.
+        // Plaintext streams back (Blob-ready parts for binary) once the compressed payload
+        // is big enough that a single in-memory copy is pointless; small results come back
+        // in the final task result for simplicity (and the regression harness).
+        const STREAM_PLAIN_BODY_BYTES = 8 * 1024 * 1024;
+        const streamPlainOutput = (header.bodyLength || 0) > STREAM_PLAIN_BODY_BYTES;
         let result;
-        if (streamSource) {
-            // Streaming: skip the leading 24 glyphs (header) and truncate by the recorded byte length
+        // Blob-backed sink again (see BlobbedChunkSink): GB plaintext must not pile up as
+        // heap parts on the main thread either — past the batch limit parts become Blob parts.
+        const plainSink = streamPlainOutput ? new BlobbedChunkSink(128 * 1024 * 1024) : null;
+        plainSink && (plainSink.meta = null); // meta lives on the sink (set by plaintextMeta router)
+        __plaintextSink = plainSink;
+        try {
             await callWorker('decryptStreamInit', {
+                key: derivedKeysAndSeeds.cipherKey,
+                algorithmName: header.algorithm,
                 baseN: header.baseN,
                 libraryKey: header.versionKey,
                 emojiLibrary,
                 realIndices: derivedKeysAndSeeds.emojiSeedRealIndices,
                 skipChars: ENVELOPE_HEADER_CHARS,
-                byteLimit: header.bodyLength
+                bodyLength: header.bodyLength,
+                streamPlainOutput
             }, () => {});
 
-            const chunkBytes = 8 * 1024 * 1024; // 8MB of raw text per chunk
-            const decoder = new TextDecoder('utf-8');
-            let offset = 0;
-            const totalBytes = streamSource.totalBytes || 0;
-            while (offset < totalBytes) {
-                const end = Math.min(offset + chunkBytes, totalBytes);
-                const arrayBuf = await new Promise((res, rej) => {
-                    const fr = new FileReader();
-                    fr.onload = () => res(fr.result);
-                    fr.onerror = () => rej(fr.error || new Error('Failed to read chunk'));
-                    fr.readAsArrayBuffer(streamSource.file.slice(offset, end));
-                });
-                const isLast = end >= totalBytes;
-                const text = decoder.decode(new Uint8Array(arrayBuf), { stream: !isLast });
-                if (text) await callWorker('decryptStreamChunk', { chunk: text });
-                offset = end;
-                report('decode', Math.floor((offset / totalBytes) * 100), 'streamDecoding');
+            const TEXT_CHUNK_CHARS = 8 * 1024 * 1024;
+            if (streamSource) {
+                const gzInflator = streamSource.decompressGzip ? makeGzTextInflater() : null;
+                const chunkBytes = gzInflator ? 2 * 1024 * 1024 : 8 * 1024 * 1024; // 8MB text or 2MB gz raw per disk slice
+                const decoder = gzInflator ? null : new TextDecoder('utf-8');
+                let offset = 0;
+                const totalBytes = streamSource.totalBytes || 0;
+                const pushText = async (text) => {
+                    if (!text) return;
+                    const r = await callWorker('decryptStreamChunk', { chunk: text }, () => {});
+                    if (r && typeof r.pct === 'number') report('decrypt', r.pct, 'streamDecrypting');
+                };
+                while (offset < totalBytes) {
+                    const end = Math.min(offset + chunkBytes, totalBytes);
+                    const arrayBuf = await new Promise((res, rej) => {
+                        const fr = new FileReader();
+                        fr.onload = () => res(fr.result);
+                        fr.onerror = () => rej(fr.error || new Error('Failed to read chunk'));
+                        fr.readAsArrayBuffer(streamSource.file.slice(offset, end));
+                    });
+                    if (gzInflator) {
+                        await pushText(await gzInflator.feed(new Uint8Array(arrayBuf)));
+                    } else {
+                        const isLast = end >= totalBytes;
+                        await pushText(decoder.decode(new Uint8Array(arrayBuf), { stream: !isLast }));
+                    }
+                    offset = end;
+                }
+                if (gzInflator) await pushText(await gzInflator.finish());
+                // Flush a dangling partial codepoint: impossible for legal UTF-8 text files, but
+                // a truncated file must fail on the length check, not silently drop the tail.
+            } else {
+                const src = finalEmojiString || '';
+                for (let off = 0; off < src.length; off += TEXT_CHUNK_CHARS) {
+                    const r = await callWorker('decryptStreamChunk', {
+                        chunk: src.slice(off, Math.min(off + TEXT_CHUNK_CHARS, src.length))
+                    }, () => {});
+                    if (r && typeof r.pct === 'number') report('decrypt', r.pct, 'streamDecrypting');
+                }
             }
 
-            result = await callWorker('decryptStreamFinal', {
-                key: derivedKeysAndSeeds.cipherKey,
-                algorithm: header.algorithm,
-                baseN: header.baseN
-            }, (task, progress, subtask, extraInfo) => {
-                report(task === 'baseNDecode' ? 'baseNDecode' : 'decrypt', progress, subtask, extraInfo);
-            }, ['baseNDecode']);
-        } else {
-            result = await callWorker('decrypt', {
-                encryptedEmojiString: finalEmojiString,
-                key: derivedKeysAndSeeds.cipherKey,
-                algorithm: header.algorithm,
-                baseN: header.baseN,
-                libraryKey: header.versionKey,
-                emojiLibrary,
-                realIndices: derivedKeysAndSeeds.emojiSeedRealIndices,
-                skipChars: ENVELOPE_HEADER_CHARS,
-                bodyLength: header.bodyLength
-            }, (task, progress, subtask, extraInfo) => {
-                report(task === 'baseNDecode' ? 'baseNDecode' : 'decrypt', progress, subtask, extraInfo);
-            }, ['baseNDecode']);
+            result = await callWorker('decryptStreamFinal', {}, (task, progress, subtask, extraInfo) => {
+                report(task, progress, subtask, extraInfo);
+            }, ['decrypt']);
+        } finally {
+            __plaintextSink = null;
         }
 
         // 6. Report 100% only after the result is actually produced
         report('finalize', 50);
         onProgress(100);
 
+        if (streamPlainOutput && result.streamed) {
+            return {
+                streamed: true,
+                bytesParts: plainSink.blobified ? null : plainSink.pendingList(),
+                bytesBlob: plainSink.blobified ? plainSink.toBlob() : null,
+                bytesTotal: result.bytes || 0,
+                filename: result.filename,
+                isBase64Binary: !!result.isBinary,
+                compressionInfo: result.compressionInfo || null,
+                passwordIgnored: !header.hasPassword && !!password && password.length > 0
+            };
+        }
+
         return {
             content: result.content,
             bytes: result.contentBytes || null,
             filename: result.filename,
             isBase64Binary: !!result.isBinary,
+            compressionInfo: result.compressionInfo || null,
             // Ciphertext has no password but the user entered one: a public constant is used, so it changes nothing.
             // Return a flag so the UI can clearly state the password was ignored.
             passwordIgnored: !header.hasPassword && !!password && password.length > 0
