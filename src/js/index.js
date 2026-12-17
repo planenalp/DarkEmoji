@@ -2323,6 +2323,7 @@ async function downloadCiphertextAsGzip(source) {
     let displayedPct = 0;             // what the bar shows (chases targetPct)
     let animTimer = null;
     let frozen = false;               // pause button: bar stops moving, job keeps its state
+    let barFailed = false;            // stop/failure: discard late progress (parity with __progressFailed)
     const PROGRESS_TICK_MS = 60;      // same cadence/step as the encrypt/decrypt bars
     const PROGRESS_MAX_STEP = 4;
     const renderBar = () => {
@@ -2333,7 +2334,7 @@ async function downloadCiphertextAsGzip(source) {
         if (text) text.textContent = `${Math.floor(displayedPct)}%`;
     };
     const animateBar = () => {
-        if (animTimer || frozen || cancelRequested) return;
+        if (animTimer || frozen || cancelRequested || barFailed) return;
         animTimer = setInterval(() => {
             const target = Math.min(100, Math.max(0, targetPct));
             if (displayedPct >= target) { clearInterval(animTimer); animTimer = null; return; }
@@ -2346,6 +2347,7 @@ async function downloadCiphertextAsGzip(source) {
     // The bar's target, from the phase state. Monotonic (never walks back) exactly
     // like updateProgress() in the encrypt/decrypt path.
     const setTargetFromPhase = () => {
+        if (barFailed) return;   // a stopped/failed job must not push the walking-down bar back up
         let v = 0;
         if (barPhase === 'feed') v = fedFrac * 99.5;
         else if (barPhase === 'drain') {
@@ -2388,8 +2390,11 @@ async function downloadCiphertextAsGzip(source) {
                     animateBar();
                 } else if (action === 'stop') {
                     if (animTimer) { clearInterval(animTimer); animTimer = null; }
-                    frozen = true;
-                    cancelRequested = true;   // the loops check it at the next chunk
+                    // Start the walk back to 0% AT THE CLICK INSTANT. Setting only
+                    // cancelRequested would leave the bar parked at its last value
+                    // until the feed loop notices the cancel at the next chunk
+                    // boundary (~1s for a 4 MiB chunk), which reads as a dead bar.
+                    resetBarToZero();
                 }
             });
         });
@@ -2405,24 +2410,52 @@ async function downloadCiphertextAsGzip(source) {
     // instants, i.e. after all the work the user could see was already finished.
     showBar();
     // Stop/failure path: drop the green state and animate back to 0%, then remove.
+    // CRITICAL: the animation draws against the element it was handed (`el`), NOT
+    // against the `barEl` closure variable. The callers detach `barEl` (set it to null)
+    // right after calling this, and renderBar() bails with `if (!barEl) return` — so a
+    // reset that routed through renderBar() painted zero frames and the bar visibly
+    // froze in place, then faded out. That is the "no walk-back-to-zero" symptom: the
+    // code existed all along and was silently neutralized by its own guard.
     const resetBarToZero = () => {
+        // Idempotent: the stop button and the catch block both call it. When the walk
+        // down is already running, restarting it would add a fresh 500ms in the middle.
+        if (barFailed && animTimer) return;
         if (animTimer) { clearInterval(animTimer); animTimer = null; }
+        barFailed = true;             // late progress must not revive the bar
         frozen = false;
+        cancelRequested = true;       // stop == cancel (parity with the encrypt bar's stop)
         targetPct = 0;
-        if (!barEl) return;
-        barEl.querySelector('.progress-bar-fill')?.classList.remove('completed');
-        barEl.querySelector('.progress-text')?.classList.remove('completed');
+        const el = barEl;
+        if (!el) return;
+        el.querySelector('.progress-bar-fill')?.classList.remove('completed');
+        el.querySelector('.progress-text')?.classList.remove('completed');
         const start = displayedPct;
-        if (start <= 0) { renderBar(); return; }
+        const paint = (v) => {
+            const fill = el.querySelector('.progress-bar-fill');
+            const text = el.querySelector('.progress-text');
+            if (fill) fill.style.width = `${v}%`;
+            if (text) text.textContent = `${Math.floor(v)}%`;
+        };
+        if (start <= 0) { paint(0); return; }
         const startTime = Date.now();
-        const DURATION = 500;
+        const DURATION = 500;         // same 500ms ease-out as resetProgressToZero()
         animTimer = setInterval(() => {
             const k = Math.min(1, (Date.now() - startTime) / DURATION);
             const eased = 1 - Math.pow(1 - k, 2);
+            // ceil so the ease-out tail does not show 0% early; 0% lands at the 500ms end
             displayedPct = Math.ceil(start * (1 - eased));
-            renderBar();
+            paint(displayedPct);
             if (k >= 1) { clearInterval(animTimer); animTimer = null; }
         }, 30);
+    };
+    // Fade the bar out and remove it, N ms after a reset animation was started.
+    const dismissBarAfterReset = (delay) => {
+        const el = barEl; barEl = null;
+        if (!el) return;
+        setTimeout(() => {
+            el.classList.remove('visible');
+            setTimeout(() => el.remove(), 300);
+        }, delay);
     };
     const finishBar = (ok) => {
         if (!barEl) return;
@@ -2624,14 +2657,12 @@ async function downloadCiphertextAsGzip(source) {
         }, 100);
     } catch (e) {
         // The stop button: not a failure the user has to be warned about, and the bar
-        // walks back down to 0% (same convention as a stopped encryption).
+        // walks back down to 0% (same convention as a stopped encryption). The walk
+        // usually already started at the click (see the stop handler); resetBarToZero
+        // is idempotent and the removal below keeps its full 500ms window.
         if (cancelRequested || String(e && e.message).includes('GZIP_CANCELLED')) {
             resetBarToZero();
-            const el = barEl; barEl = null;
-            if (el) setTimeout(() => {
-                el.classList.remove('visible');
-                setTimeout(() => el.remove(), 300);
-            }, 600);
+            dismissBarAfterReset(600);
             downloadFileArea.classList.remove('is-processing');
             finishDownloadUI();
             return;
@@ -2640,11 +2671,7 @@ async function downloadCiphertextAsGzip(source) {
         // Same as failProgress() in the encrypt/decrypt path: the bar is animated back
         // to 0% (never left at a half-way value, never turned green) and only then removed.
         resetBarToZero();
-        const el = barEl; barEl = null;
-        if (el) setTimeout(() => {
-            el.classList.remove('visible');
-            setTimeout(() => el.remove(), 300);
-        }, 700);
+        dismissBarAfterReset(700);
         downloadFileArea.classList.remove('is-processing');
         alert(window.getTranslation('alertDownloadFailed'));
     }
