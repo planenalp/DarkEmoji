@@ -1153,6 +1153,20 @@ function invalidateDecryptResult() {
     try { outputCache.clearCache(); } catch (e) { /* ignore */ }
 }
 
+// Does the CURRENT input have a real completed encrypt/decrypt result behind it?
+// The live text preview counts: it runs the FULL pipeline with the real params and
+// a fresh salt, so its ciphertext is exactly what a Encrypt click would produce.
+// Size/time PREDICTIONS never count — they are read-only notes and must not be
+// downloadable (the user rule: never download the Output box's prediction text).
+function hasRealResultForCurrentInput() {
+    if (isEncryptMode) {
+        return !!(encryptState.outputBlob
+            || (encryptState.outputChunks && encryptState.outputChunks.length)
+            || encryptState.fullEncryptedOutput);
+    }
+    return !!(decryptState.cachedOutputData || decryptState.outputBytes || decryptState.fullEncryptedOutput);
+}
+
 async function settleLivePreview() {
     if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
     __livePreviewToken++;      // the in-flight preview discards its result because the token expired
@@ -1913,6 +1927,10 @@ password.addEventListener('input', () => {
         }
     } else {
         decryptState.password = password.value;
+        // The password participates in key derivation: a result made with the old
+        // password must no longer be downloadable (applyPasswordValue dispatches
+        // 'input', so paste/generate paths land here too)
+        invalidateDecryptResult();
     }
 });
 
@@ -1952,6 +1970,10 @@ async function handleFileDrop(e) {
         const fileExtension = fileName.split('.').pop().toLowerCase();
         const currentState = isEncryptMode ? encryptState : decryptState;
         currentState.cachedInputData = null; // Clear cache initially
+        // The chosen file is the input from this moment on (read succeeds or fails):
+        // any previous encrypt/decrypt result belongs to the OLD input — drop it now
+        if (isEncryptMode) { invalidateEncryptResult(); __livePreviewActive = false; }
+        else invalidateDecryptResult();
 
         if (isEncryptMode) {
             try {
@@ -1985,20 +2007,14 @@ async function handleFileDrop(e) {
                     try {
                     const processedData = await readFileInChunks(file);
                     currentState.cachedInputData = processedData;
-                    if (isEncryptMode) {
-                        invalidateEncryptResult();
-                        __livePreviewActive = false;
-                        scheduleEncryptedSizePrediction();
-                    }
                     inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
                     inputText.readOnly = true;
                     inputText.classList.add('filename-display');
                     // Read-only header prediction (never writes an option): the Output box
                     // shows the expected restore time/size as soon as the file is in.
-                    // A NEW file makes the previous DECRYPT result stale — drop it (state +
-                    // cache + any in-flight prediction) so the Output-box "finished decrypt
-                    // owns the box" guard no longer blocks the new file's prediction.
-                    invalidateDecryptResult();
+                    // (The previous DECRYPT result was already dropped at the top of this
+                    // handler, so the Output-box "finished decrypt owns the box" guard
+                    // no longer blocks the new file's prediction.)
                     scheduleDecryptTimePrediction();
                     } catch (error) {
                     console.error('Error processing file:', error);
@@ -2826,7 +2842,10 @@ if (downloadOptGzip) downloadOptGzip.addEventListener('click', (e) => {
     closeDownloadMenu();
     const src = getCipherSourceForGzip();
     if (!src) {
-        alert(window.getTranslation('alertNoContentToDownload'));
+        // Same rule as the raw path: input changed and nothing was re-encrypted.
+        // The menu only opens above a real ciphertext, so reaching here means the
+        // result went stale after the menu opened — say so precisely.
+        showToast(window.getTranslation('alertNeedEncrypt'), 'warning');
         return;
     }
     if (typeof CompressionStream === 'undefined') {
@@ -2874,9 +2893,24 @@ function performDownloadRaw() {
     
     // Process download logic in a microtask to avoid freezing the UI
     setTimeout(async () => {
+        // settleLivePreview() below cancels any queued preview update; remember whether
+        // one was coming so the stale-block path can re-arm it (otherwise "type text,
+        // click download too early" would toast forever — the preview got eaten).
+        const hadPendingPreview = !!__livePreviewTimer || __livePreviewBusy;
         try {
             // Let the live preview settle first: what is exported must match what is displayed
             await settleLivePreview();
+
+            // User-approved rule: the Output box may hold stale content (the previous
+            // result) or just the read-only prediction note after an input change. Only a
+            // completed Encrypt/Decrypt run for the CURRENT input may be downloaded —
+            // otherwise toast + stop, never auto-run the job the user did not click.
+            if (!hasRealResultForCurrentInput()) {
+                showToast(window.getTranslation(isEncryptMode ? 'alertNeedEncrypt' : 'alertNeedDecrypt'), 'warning');
+                if (hadPendingPreview && isEncryptMode && !encryptState.cachedInputData) scheduleLiveEmojiPreview();
+                downloadFileArea.classList.remove('is-processing');
+                return;
+            }
 
             // Try to get the full content from several sources
             let contentToDownload = null;
