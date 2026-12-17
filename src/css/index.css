@@ -1456,11 +1456,14 @@ input[type="text"]:focus {
        Adjacent rows therefore both draw the shared divider, which is what lets a
        hovered row light up its whole frame (see the :hover rule).
        Because box-shadow follows the element's border-radius, every line curves with
-       the rounded corner - a border on the container ran straight past the curve. */
-    box-shadow: 0 -1px 0 0 var(--input-border),
-                1px 0 0 0 var(--input-border),
-                0 1px 0 0 var(--input-border),
-                -1px 0 0 0 var(--input-border);
+       the rounded corner - a border on the container ran straight past the curve.
+       The colour comes from --ob-frame so the rows switch on and off in lockstep with
+       the output box's own border highlight (see "Output box highlight stays ON TOP"
+       below); it falls back to the normal line colour when the box is not highlighted. */
+    box-shadow: 0 -1px 0 0 var(--ob-frame, var(--input-border)),
+                1px 0 0 0 var(--ob-frame, var(--input-border)),
+                0 1px 0 0 var(--ob-frame, var(--input-border)),
+                -1px 0 0 0 var(--ob-frame, var(--input-border));
     cursor: pointer;
     font-size: 14px;
     font-family: inherit;
@@ -1525,6 +1528,61 @@ input[type="text"]:focus {
         background: var(--button-active-hover-bg);
         color: var(--button-active-hover-color);
         transition-duration: 0s;
+    }
+}
+
+/* ============ Output box highlight stays ON TOP of the download menu ============
+   The option rows draw their own frame lines as box-shadows OUTSIDE their box, and two
+   of those lines land exactly on the output box's own border pixels:
+     - the option's RIGHT line sits on the textarea's right border column;
+     - option 2's BOTTOM line sits on the button group's top border row.
+   The menu paints at z-index 1000, above both boxes, so while the output box was
+   highlighted (pointer inside the section, or the textarea focused) those gray menu
+   lines painted over the highlight - the box's right edge and the download button's
+   top edge lost their yellow.
+
+   The box's own lines are therefore re-drawn ABOVE the menu, driven by the SAME two
+   conditions that turn its border yellow (the .focused rules and the any-hover block),
+   so the highlight can never be occluded:
+     - the button group is lifted to z-index 1001 - it meets the menu on that single
+       border row only, so nothing else changes;
+     - the textarea's right border is re-drawn by a 1px overlay covering exactly the
+       menu's two rows (lifting the textarea itself would hide the menu behind its
+       background).
+   The state travels in --ob-z / --ob-line / --ob-frame, so the consumers below never
+   repeat the conditions and cannot drift out of sync with the box's own border. */
+.output-section .button-group {
+    z-index: var(--ob-z, auto);
+}
+
+.output-section::after {
+    content: '';
+    position: absolute;
+    right: 0;                            /* the textarea's right border column */
+    bottom: var(--btn-group-h);           /* = the group's top edge = the menu's bottom edge */
+    height: calc(var(--btn-row-h) * 2);   /* exactly the menu's two rows */
+    width: 1px;
+    background-color: var(--ob-line, transparent);
+    z-index: 1001;
+    pointer-events: none;
+    transition: background-color 0.3s ease; /* fades together with the border it re-draws */
+}
+
+/* Highlighted state: the exact conditions that turn the output box's own border
+   yellow. The two download choices read --ob-frame, so they switch on and off in
+   lockstep with the box - pointer inside the section or textarea focused = all
+   yellow, pointer outside and not focused = all gray. */
+.output-section.focused {
+    --ob-z: 1001;
+    --ob-line: var(--button-hover);
+    --ob-frame: var(--button-hover);
+}
+
+@media (any-hover: hover) {
+    .output-section:hover {
+        --ob-z: 1001;
+        --ob-line: var(--button-hover);
+        --ob-frame: var(--button-hover);
     }
 }
 
