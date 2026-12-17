@@ -228,5 +228,101 @@
     <script src="src/js/emojiCipher.js"></script>
     <script src="src/js/language.js"></script>
     <script src="src/js/index.js"></script>
+
+    <!-- TEMPORARY debug logger (local bug hunt only). REMOVE this block before any push to production. -->
+    <script>
+    (function () {
+        'use strict';
+        var KEY = '__darkemoji_buglog_v1';
+        var MAX = 400;
+        var log = [];
+        try { var old = JSON.parse(localStorage.getItem(KEY) || '[]'); if (Array.isArray(old)) log = old; } catch (e) {}
+
+        function persist() {
+            try { localStorage.setItem(KEY, JSON.stringify(log)); } catch (e) {}
+        }
+        function stack() {
+            return (new Error().stack || '').split('\n').slice(2, 9).map(function (s) { return s.trim(); }).join(' <- ');
+        }
+        function push(o) {
+            o.t = Date.now();
+            log.push(o);
+            if (log.length > MAX) log.splice(0, log.length - MAX);
+            persist();
+        }
+
+        // Observe the moment a box is cleared while delegating reads/writes to the native
+        // implementation (page behaviour is unchanged). Only clears of the three real boxes
+        // are recorded; other textareas/inputs pass through untouched.
+        function wrapValue(proto, ids) {
+            var d = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (!d || !d.set) return;
+            Object.defineProperty(proto, 'value', {
+                configurable: true, enumerable: true,
+                get: function () { return d.get.call(this); },
+                set: function (v) {
+                    var id = this && this.id, prev = d.get.call(this);
+                    var cleared = (v === '' || v == null) && prev != null && String(prev).length > 0;
+                    d.set.call(this, v);
+                    if (cleared && ids.indexOf(id) >= 0) {
+                        push({ type: 'clear', id: id, prev: String(prev).slice(0, 60), stack: stack() });
+                        console.log('[buglog] CLEAR', id, 'prev="' + String(prev).slice(0, 40) + '"', stack());
+                    }
+                }
+            });
+        }
+        function wrapReadOnly(proto) {
+            var d = Object.getOwnPropertyDescriptor(proto, 'readOnly');
+            if (!d || !d.set) return;
+            Object.defineProperty(proto, 'readOnly', {
+                configurable: true, enumerable: true,
+                get: function () { return d.get.call(this); },
+                set: function (v) {
+                    var id = this && this.id, prev = d.get.call(this);
+                    d.set.call(this, v);
+                    if (id === 'inputText' && prev === true && v === false && this.value && String(this.value).length) {
+                        push({ type: 'readOnly-off', id: id, value: String(this.value).slice(0, 60), stack: stack() });
+                        console.log('[buglog] readOnly-off', id, stack());
+                    }
+                }
+            });
+        }
+
+        wrapValue(HTMLTextAreaElement.prototype, ['inputText', 'outputText']);
+        wrapValue(HTMLInputElement.prototype, ['password']);
+        wrapReadOnly(HTMLTextAreaElement.prototype);
+        wrapReadOnly(HTMLInputElement.prototype);
+
+        // Observe mode switches (encrypt <-> decrypt).
+        if (typeof window.switchMode === 'function') {
+            var _sm = window.switchMode;
+            window.switchMode = function (m, s) { push({ type: 'switchMode', mode: m, save: s, stack: stack() }); return _sm(m, s); };
+        }
+        // Observe file drops / file picks (best-effort context).
+        if (typeof window.handleFileDrop === 'function') {
+            var _hfd = window.handleFileDrop;
+            window.handleFileDrop = function (e) { push({ type: 'drop', stack: stack() }); return _hfd(e); };
+        }
+        if (typeof window.onFileInputChange === 'function') {
+            var _ofic = window.onFileInputChange;
+            window.onFileInputChange = function (e) { push({ type: 'filePick', stack: stack() }); return _ofic(e); };
+        }
+
+        var _alert = window.alert;
+        window.alert = function (m) { push({ type: 'alert', msg: String(m).slice(0, 80) }); return _alert(m); };
+        window.addEventListener('error', function (e) { push({ type: 'error', msg: String(e.message) }); });
+        window.addEventListener('unhandledrejection', function (e) { push({ type: 'rejection', msg: String(e.reason && e.reason.message || e.reason) }); });
+        window.addEventListener('beforeunload', function () { push({ type: 'beforeunload' }); });
+
+        window.__dumpBuglog = function () {
+            console.log('===== DarkEmoji buglog (' + log.length + ' entries) =====');
+            for (var i = 0; i < log.length; i++) console.log(JSON.stringify(log[i]));
+            console.log('===== end =====');
+            return log;
+        };
+        window.__clearBuglog = function () { log = []; persist(); console.log('[buglog] cleared'); };
+        console.log('[buglog] logger installed (' + log.length + ' previous entries). Reproduce, then run __dumpBuglog()');
+    })();
+    </script>
 </body>
 </html> 
