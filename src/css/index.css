@@ -1417,27 +1417,28 @@ input[type="text"]:focus {
        border) and grows UPWARD, so the window's top edge travels up on open and
        down on close = the two choices slide OUT upward out of the download cell and
        slide back IN downward into it.
-       align-content: end is what makes the direction read right. Grid rows are laid
-       out from the box TOP by default, so a growing box would drag the rows upward
-       with its top edge and reveal the FAR row first (measured: rows travelled
-       76px, top row revealed first). Bottom-aligning the row tracks pins them to the
-       fixed bottom edge, so the rows never move at all (their boxes are identical in
-       every frame) and the growing window uncovers them from the cell side: the row
-       touching the download cell appears first, the far row last. Closing runs the
-       same window down: the far row is clipped first and the cell-side row is the
-       last to go, i.e. the menu sinks into the download cell.
+       The pair is laid out from the box TOP (the grid default), which is what makes
+       the two choices travel as ONE RIGID BLOCK riding the box's leading edge: the
+       group's leading edge IS the window's leading edge, so every row enters fully
+       formed and nothing is ever cut mid-row — the sections' kinematics (their
+       content stacks from the box's growing edge too) and the "whole group slides
+       out together" they read as.
+       align-content must therefore stay at its default. Bottom-aligning the row
+       tracks was tried and reads as the opposite: it pins the pair to the fixed
+       bottom edge (the rows stand still in their final place, measured: boxes
+       identical in every frame) while the window's travelling top edge sweeps
+       ACROSS them, so each row's leading edge is painted at the clip edge and seems
+       to be born mid-height = the head-not-fully-visible effect this replaces.
        padding-top (0 closed -> 1px open, transitioned exactly like the sections'
        padding) is clip headroom for row 1's TOP frame line: that line is a box-shadow
-       drawn 1px ABOVE the row box, so a 2-row window would cut it off. With the
-       tracks bottom-aligned the padding sits above them, so it costs the rows no
-       position. max-height is border-box and this box has no vertical border, so the
+       drawn 1px ABOVE the row box, so a 2-row window would cut it off. 
+       max-height is border-box and this box has no vertical border, so the
        open value = the two rows + this 1px.
-       Row 2's own bottom frame line lands below the window and is clipped: that
+       The group's bottom frame line lands below the window and is clipped: that
        divider is already drawn by the download cell's own top border (lifted to
        z-index 1001, see "Output box highlight stays ON TOP"), so the seam is
        unchanged. No track, width, frame line, rounded corner or z-index moves. */
     overflow: hidden;
-    align-content: end;
     padding-top: 0;
     max-height: 0;
     opacity: 0;
