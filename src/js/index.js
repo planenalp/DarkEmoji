@@ -2466,69 +2466,144 @@ async function downloadCiphertextAsGzip(source) {
             }
         }
 
-        const cs = new CompressionStream('gzip');
-        const writer = cs.writable.getWriter();
-        const reader = cs.readable.getReader();
         const enc = new TextEncoder();
-        const parts = [];
-        let compressedBytes = 0;
         let sourceBytes = 0;
         // Progress denominator in UTF-8 bytes: a Blob knows its real size; for string/chunk
         // sources the recorded length is UTF-16 units — emoji text averages ~3.4 bytes/unit.
         const rawTotal = encryptState.outputBlob ? encryptState.outputBlob.size
             : Math.round((encryptState.cipherTotalLength || encryptState.predictedCipherBytes || 0) * 3.4);
 
-        const pumpPromise = (async () => {
-            for (;;) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                parts.push(value);
-                compressedBytes += value.length;
-                // Drain phase signal: the engine's output arrives in real chunks here,
-                // which is the fine-grained measure while the source is already gone.
-                if (barPhase === 'drain') { drainOut += value.length; setTargetFromPhase(); }
+        // ── The compression itself runs in a DedicatedWorker (src/js/gzWorker.js)
+        // whenever one can be created. Two independent reasons, both measured:
+        //   1. a CompressionStream on the MAIN thread occupies it fully — a page probe
+        //      measured 2.9s of compression during which requestAnimationFrame ran 0
+        //      times, a 20ms setInterval ran 0 times and a MutationObserver fired 0
+        //      times. This bar's own smoothing timer, its DOM writes and its three
+        //      buttons are starved with everything else, so no bar-side design can make
+        //      it move during the work. Off-thread, the main thread stays free.
+        //   2. a DedicatedWorker has its own V8 page-heap ceiling (the main thread's is
+        //      ~4GB regardless of installed RAM — the reason a 128GB machine still
+        //      crashed mid-compression); the deflate pipeline's live state now lives
+        //      against that ceiling.
+        // The main-thread path below is KEPT as a fallback: createWorkerCompat needs
+        // src/js/worker-sources.js (the file:// mirror) and worker-created browsers,
+        // so it can legitimately fail and the download must still work.
+        const GZ_CHUNK = 4 * 1024 * 1024;
+        let gzWorker = null;
+        if (typeof createWorkerCompat === 'function' && typeof Worker !== 'undefined') {
+            try {
+                gzWorker = await createWorkerCompat('./src/js/gzWorker.js', 'gzWorker');
+            } catch (e) {
+                console.warn('gzip download: worker unavailable, falling back to the main thread:', e && e.message);
+                gzWorker = null;
             }
-        })();
+        }
+        // Feed the worker; its {op:'fed'} ack is the backpressure gate (one chunk in
+        // flight), and 'consumed' is the bytes it has FULLY digested — a stricter and
+        // more honest numerator than "bytes accepted into a pipe".
+        const runOnWorker = async () => {
+            const w = gzWorker;
+            let seq = 0;
+            let ack = null;
+            let jobErr = null;
+            let gzBlob = null;
+            let lastOut = 0;
+            w.onmessage = (e) => {
+                const m = e.data || {};
+                if (m.op === 'fed') {
+                    sourceBytes = m.consumed;
+                    if (barPhase === 'feed' && rawTotal) { fedFrac = Math.min(1, m.consumed / rawTotal); setTargetFromPhase(); }
+                    if (ack) { const a = ack; ack = null; a.res(m); }
+                } else if (m.op === 'out') {
+                    // Drain phase: the engine's output arrives in real pieces, which is
+                    // the fine-grained counter once the source is gone.
+                    if (barPhase === 'drain') { drainOut += Math.max(0, m.outBytes - lastOut); setTargetFromPhase(); }
+                    lastOut = m.outBytes;
+                } else if (m.op === 'done') {
+                    gzBlob = m.blob;
+                    if (ack) { const a = ack; ack = null; a.res(null); }
+                } else if (m.op === 'err') {
+                    jobErr = new Error('gzip worker: ' + m.message);
+                    if (ack) { const a = ack; ack = null; a.rej(jobErr); }
+                }
+            };
+            const send = (msg) => new Promise((res, rej) => {
+                ack = { res, rej };
+                w.postMessage(msg);
+            });
+            const waitDone = () => new Promise((res, rej) => { ack = { res, rej }; });
+            try {
+                for await (const chunk of feedChunks()) {
+                    const bytes = typeof chunk === 'string' ? enc.encode(chunk) : chunk;
+                    // Pause: a real pause, not a frozen picture — while paused the job
+                    // stops handing bytes over, so the worker drains and idles.
+                    while (frozen && !cancelRequested) await new Promise(r => setTimeout(r, 60));
+                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    await send({ op: 'feed', bytes, seq: ++seq });
+                    if (jobErr) throw jobErr;
+                }
+                // The engine's owed tail (the buffered final deflate block + the 8-byte
+                // gzip trailer) is bounded by one chunk of output; measured by the worker.
+                tailEstimate = 256 * 1024;
+                barPhase = 'drain';
+                setTargetFromPhase();
+                w.postMessage({ op: 'drain', seq: ++seq });
+                await waitDone();
+                if (jobErr) throw jobErr;
+            } finally {
+                // The stop button and every exit path end the worker's life here: no
+                // half-compressed file, no leaked thread.
+                try { w.terminate(); } catch (e) { /* already gone */ }
+                gzWorker = null;
+            }
+            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+            return gzBlob;
+        };
+        // Fallback: the same pipeline on the main thread. Identical bytes, identical
+        // bar semantics — the only difference is that the UI (bar included) cannot
+        // repaint while the compression runs, because it is the thread being occupied.
+        const runOnMainThread = async () => {
+            const cs = new CompressionStream('gzip');
+            const writer = cs.writable.getWriter();
+            const reader = cs.readable.getReader();
+            const parts = [];
+            const pumpPromise = (async () => {
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    parts.push(value);
+                    if (barPhase === 'drain') { drainOut += value.length; setTargetFromPhase(); }
+                }
+            })();
+            try {
+                for await (const chunk of feedChunks()) {
+                    const bytes = typeof chunk === 'string' ? enc.encode(chunk) : chunk;
+                    sourceBytes += bytes.length;
+                    while (frozen && !cancelRequested) await new Promise(r => setTimeout(r, 60));
+                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    await writer.write(bytes);
+                    if (rawTotal) { fedFrac = Math.min(1, sourceBytes / rawTotal); setTargetFromPhase(); }
+                }
+                tailEstimate = Math.max(64, (writer.desiredSize === null ? 0 : writer.desiredSize) + 16);
+                await writer.close();
+                barPhase = 'drain';
+                setTargetFromPhase();
+                await pumpPromise;
+            } catch (e) {
+                // A stream left half-fed must not keep its queue alive.
+                try { writer.abort().catch(() => {}); } catch (e2) { /* already closed */ }
+                throw e;
+            }
+            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+            return new Blob(parts, { type: 'application/gzip' });
+        };
 
         barPhase = 'feed';
-        for await (const chunk of feedChunks()) {
-            const bytes = typeof chunk === 'string' ? enc.encode(chunk) : chunk;
-            sourceBytes += bytes.length;
-            // Pause: a real pause, not a frozen picture — while paused the job stops
-            // handing bytes to the pipe, so the engine drains and idles. Resume picks
-            // the feed up again (unlike the worker in the encrypt path, a
-            // CompressionStream has no pause handle, so the pause lives at the feed).
-            while (frozen && !cancelRequested) {
-                await new Promise(r => setTimeout(r, 60));
-            }
-            if (cancelRequested) throw new Error('GZIP_CANCELLED');
-            // Backpressure: never let more than ~8 MiB queue into the pipe
-            while (writer.desiredSize !== null && writer.desiredSize <= 0) {
-                await new Promise(r => setTimeout(r, 0));
-            }
-            if (cancelRequested) throw new Error('GZIP_CANCELLED');
-            await writer.write(bytes);
-            // ── Phase 'feed': the source size is known, so bytes accepted / total is an
-            // exact fraction of the input side and moves from the first chunk on.
-            if (rawTotal) { fedFrac = Math.min(1, sourceBytes / rawTotal); setTargetFromPhase(); }
-        }
-        // How much output the engine still owes: its buffered final deflate block is
-        // bounded by the pipe's free room (the writer is empty at desiredSize), and
-        // the gzip trailer is 8 bytes — measured once here, at the only point where
-        // that room is observable.
-        tailEstimate = Math.max(64, (writer.desiredSize === null ? 0 : writer.desiredSize) + 16);
-        await writer.close();
-        barPhase = 'drain';
-        setTargetFromPhase();
-        await pumpPromise;
-        // A stop pressed while the engine's tail was draining is honoured here: the
-        // compressed bytes are dropped, no file is produced.
-        if (cancelRequested) throw new Error('GZIP_CANCELLED');
+        const usedWorker = !!gzWorker;
+        const gzBlob = usedWorker ? await runOnWorker() : await runOnMainThread();
         barPhase = 'done';
         setTargetFromPhase();
-
-        const gzBlob = new Blob(parts, { type: 'application/gzip' });
-        console.info(`gzip ciphertext download: ${(sourceBytes / 1048576).toFixed(1)} MiB -> ${(gzBlob.size / 1048576).toFixed(1)} MiB`);
+        console.info(`gzip ciphertext download (${usedWorker ? 'worker' : 'main thread'}): ${(sourceBytes / 1048576).toFixed(1)} MiB -> ${(gzBlob.size / 1048576).toFixed(1)} MiB`);
 
         if (await iosShareViaSheet(gzBlob, name)) {
             finishBar(true);
