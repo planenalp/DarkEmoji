@@ -2453,13 +2453,20 @@ if (downloadOptGzip) downloadOptGzip.addEventListener('click', (e) => {
     }
     downloadCiphertextAsGzip(src);
 });
+// Dismiss the menu on any click outside it. Registered in the CAPTURE phase on
+// document: many handlers on the page call e.stopPropagation() (the three mode
+// buttons' presets, the cipher-menu row, the language link, the section toggles,
+// the theme title...), and a bubble-phase document listener never runs for those
+// clicks - the menu stayed open over all of them. Capture runs before any target
+// handler, so no stopPropagation() on the page can suppress it, and "click
+// anywhere outside the menu closes it" finally holds for every position.
 document.addEventListener('click', (e) => {
-    // The menu sits OUTSIDE the download cell (clipping) — clicks inside it must not close it
-    if (downloadMenu && downloadMenu.classList.contains('show')
-        && !downloadFileArea.contains(e.target) && !downloadMenu.contains(e.target)) {
-        closeDownloadMenu();
-    }
-});
+    if (!downloadMenu || !downloadMenu.classList.contains('show')) return;
+    // Clicks inside the download cell (re-open / toggle) and inside the menu's own
+    // rows are handled by their own listeners; do not act on them here.
+    if (downloadFileArea.contains(e.target) || downloadMenu.contains(e.target)) return;
+    closeDownloadMenu();
+}, true);
 document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeDownloadMenu();
 });
