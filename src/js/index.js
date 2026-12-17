@@ -1137,6 +1137,22 @@ function onInputCleared() {
     outputButtons.copy.classList.remove('is-success');
 }
 
+// Decrypt twin of invalidateEncryptResult(): a NEW ciphertext arrived, so the previous
+// DECRYPT result is stale — drop it (state + cache) so the Output box is free for the new
+// file's read-only prediction. Without this, a finished decrypt keeps the Output-box
+// guard (updateDecryptTimePrediction's "a finished decryption already owns the box")
+// latched and the new upload shows no prediction until the input is cleared by hand.
+// The Output box is NOT blanked here: the prediction replaces the stale text as soon
+// as it is ready, so the swap is seamless.
+function invalidateDecryptResult() {
+    __decPredictSeq++;                       // retire any in-flight prediction
+    decryptState.cachedOutputData = null;
+    decryptState.outputBytes = null;
+    decryptState.fullEncryptedOutput = null;
+    decryptState.output = '';
+    try { outputCache.clearCache(); } catch (e) { /* ignore */ }
+}
+
 async function settleLivePreview() {
     if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
     __livePreviewToken++;      // the in-flight preview discards its result because the token expired
@@ -1826,6 +1842,9 @@ inputText.addEventListener('input', () => {
         // Typed/pasted ciphertext: read-only header prediction in the Output box.
         // No option is written here — parameters keep being auto-applied by the
         // decrypt run itself (the click-time extraction).
+        // A new ciphertext in the box makes the previous DECRYPT result stale; drop it
+        // (and any in-flight prediction) so the box is free for the new file's prediction.
+        invalidateDecryptResult();
         scheduleDecryptTimePrediction();
     }
 });
@@ -1976,6 +1995,10 @@ async function handleFileDrop(e) {
                     inputText.classList.add('filename-display');
                     // Read-only header prediction (never writes an option): the Output box
                     // shows the expected restore time/size as soon as the file is in.
+                    // A NEW file makes the previous DECRYPT result stale — drop it (state +
+                    // cache + any in-flight prediction) so the Output-box "finished decrypt
+                    // owns the box" guard no longer blocks the new file's prediction.
+                    invalidateDecryptResult();
                     scheduleDecryptTimePrediction();
                     } catch (error) {
                     console.error('Error processing file:', error);
@@ -2057,6 +2080,10 @@ async function onFileInputChange(e) {
                     inputText.classList.add('filename-display');
                     // Read-only header prediction (never writes an option): the Output box
                     // shows the expected restore time/size as soon as the file is in.
+                    // A NEW file makes the previous DECRYPT result stale — drop it (state +
+                    // cache + any in-flight prediction) so the Output-box "finished decrypt
+                    // owns the box" guard no longer blocks the new file's prediction.
+                    invalidateDecryptResult();
                     scheduleDecryptTimePrediction();
                     } catch (error) {
                     console.error('Error processing file:', error);
@@ -3849,7 +3876,9 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 if (String(error && error.message || '').includes('PASSWORD_REQUIRED')) {
                     alert(window.getTranslation('alertPasswordRequired'));
                     if (startingMode === 'decrypt' && !isEncryptMode) {
-                        outputText.value = '';
+                        // The prediction stays (see restoreDecryptPrediction): a missing
+                        // password does not change the public header it is read from.
+                        restoreDecryptPrediction();
                     }
                     actionBtn.disabled = false;
                     actionBtn.classList.remove('is-loading');
@@ -3871,7 +3900,10 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 }
                 alert(`${window.getTranslation('alertDecryptError')}: ${friendlyMessage}`);
             if (startingMode === 'decrypt' && !isEncryptMode) {
-                    outputText.value = ''; // clear output only if still in decrypt mode
+                    // A wrong password (or invalid ciphertext) does not change the public
+                    // header, so the read-only prediction is just as true after the failure:
+                    // keep it (restoreDecryptPrediction re-schedules it) instead of blanking.
+                    restoreDecryptPrediction();
             }
                 // Wrong password / invalid ciphertext: also a failure; after the dialog, back to 0%
                 failProgress();
@@ -4658,7 +4690,28 @@ passwordButtons.generate.addEventListener('click', () => {
 // Prevent password form submission
 document.getElementById('passwordForm').addEventListener('submit', function(e) {
     e.preventDefault();
+    // Chrome keeps the "Save password?" bubble alive through a preventDefault'ed submit
+    // when the field has a name + autocomplete hint, and its OK/Cancel then RELOADS the
+    // page. Blur drops the field out of the autofill capture so the prompt is not raised.
+    try { password.blur(); } catch (e2) { /* ignore */ }
 });
+
+// Belt and braces for the same reload path: a bare Enter inside the password field is
+// the only thing that can submit this form (the form's own submit button is type=button
+// and hidden), and it has no behaviour of its own here — swallow it.
+password.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') e.preventDefault();
+});
+
+// A FAILED decrypt (wrong password / missing password / invalid input) used to blank the
+// Output box. For a prediction that is exactly wrong — the header is public, so the
+// prediction is just as true after a failed attempt as before it. The box keeps its text;
+// re-scheduling the read-only prediction rewrites it only if something genuinely moved.
+function restoreDecryptPrediction() {
+    if (isEncryptMode) return;
+    if (decryptState.cachedOutputData || decryptState.outputBytes || decryptState.fullEncryptedOutput) return;
+    scheduleDecryptTimePrediction();
+}
 
 // Make cipherMenu globally accessible for language.js toggle/close functions
 window.cipherMenu = cipherMenu;

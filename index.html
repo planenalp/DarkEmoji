@@ -145,9 +145,14 @@
         </div>
 
         <div class="password-section">
-            <form id="passwordForm" autocomplete="on">
+            <form id="passwordForm" autocomplete="on" onsubmit="return false">
                 <input type="password" id="password" name="password" placeholder="Password (optional)" autocomplete="current-password" data-translate-key="passwordPlaceholder">
-                <input type="submit" style="display: none;">
+                <!-- type MUST stay "button": a "submit" input here is triggered by a bare
+                     Enter keypress in the password field (the form's submit handler runs
+                     preventDefault, but Chrome's "Save password?" prompt survives it and its
+                     OK/Cancel still RELOADS the page — observed as all three boxes emptying
+                     "randomly" after a decrypt failure with the password field focused). -->
+                <input type="button" style="display: none;">
             </form>
             <div class="button-group">
                 <button class="action-btn" id="passwordCopy">
