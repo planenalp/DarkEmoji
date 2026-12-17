@@ -1980,7 +1980,7 @@ async function handleFileDrop(e) {
                         fileDropArea.classList.remove('is-processing');
             }
         } else {
-            // Decrypt Mode: Only allow .txt files
+            // Decrypt Mode: only .txt and .gz ciphertext containers are accepted
             if (fileExtension === 'txt' || fileExtension === 'gz') {
                     try {
                     const processedData = await readFileInChunks(file);
@@ -2012,7 +2012,7 @@ async function handleFileDrop(e) {
                         fileDropArea.classList.remove('is-processing');
                     }
             } else {
-                // Show error for non-.txt files in decrypt mode
+                // Show the "unsupported file type" error for anything that is not .txt / .gz
                 alert(window.getTranslation('alertFileTypeNotTxt'));
                 inputText.value = '';
                 inputText.readOnly = false;
@@ -2065,7 +2065,7 @@ async function onFileInputChange(e) {
                         fileDropArea.classList.remove('is-processing');
                     }
             } else {
-            // Decrypt Mode: Only allow .txt files
+            // Decrypt Mode: only .txt and .gz ciphertext containers are accepted
             if (fileExtension === 'txt' || fileExtension === 'gz') {
                     try {
                     const processedData = await readFileInChunks(file);
@@ -2097,7 +2097,7 @@ async function onFileInputChange(e) {
                         fileDropArea.classList.remove('is-processing');
             }
         } else {
-                // Show error for non-.txt files in decrypt mode
+                // Show the "unsupported file type" error for anything that is not .txt / .gz
                 alert(window.getTranslation('alertFileTypeNotTxt'));
                 inputText.value = '';
                         inputText.readOnly = false;
