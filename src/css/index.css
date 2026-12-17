@@ -1416,9 +1416,16 @@ input[type="text"]:focus {
 
 .download-dropdown.show {
     opacity: 1;
-    pointer-events: auto;
     visibility: visible;
     transition-delay: 0s;
+}
+
+/* Only the two buttons take pointer input. The container itself stays
+   pointer-events:none even while shown, so the empty area to the LEFT of the two
+   rows does not swallow clicks - it falls through to the output textarea behind the
+   menu, exactly like any other part of the output box. */
+.download-dropdown.show .download-option {
+    pointer-events: auto;
 }
 
 /* Fills columns 1-3 so the option rows can be placed in column 4. It draws nothing:
@@ -1443,15 +1450,17 @@ input[type="text"]:focus {
     border: none;
     border-radius: 0;
     background: var(--button-bg);
-    /* The three frame lines are drawn OUTSIDE the box (zero blur, zero spread) so the
-       box keeps the full track width and height: the line above the row (stack top edge
-       for row 1, the divider for row 2), plus the left and right frame lines. Because
-       box-shadow follows the element's border-radius, all three curve with the rounded
-       top corners - a border on the container ran straight past the curve and stuck out
-       beside it. */
+    /* Each row draws its OWN four frame lines, all OUTSIDE the box (zero blur, zero
+       spread) so the box keeps the full track width and height. Top = the stack's top
+       edge for row 1 / the divider for row 2; bottom = this row's own lower edge.
+       Adjacent rows therefore both draw the shared divider, which is what lets a
+       hovered row light up its whole frame (see the :hover rule).
+       Because box-shadow follows the element's border-radius, every line curves with
+       the rounded corner - a border on the container ran straight past the curve. */
     box-shadow: 0 -1px 0 0 var(--input-border),
-                -1px 0 0 0 var(--input-border),
-                1px 0 0 0 var(--input-border);
+                1px 0 0 0 var(--input-border),
+                0 1px 0 0 var(--input-border),
+                -1px 0 0 0 var(--input-border);
     cursor: pointer;
     font-size: 14px;
     font-family: inherit;
@@ -1500,6 +1509,14 @@ input[type="text"]:focus {
     .download-option:hover {
         background: var(--button-hover-bg);
         color: var(--button-hover-color);
+        /* This row's own frame lights up in the same colour the input box uses when
+           it is focused (--button-hover). z-index lifts the row above its neighbour so
+           its bottom/top line wins at the shared divider, which both rows draw. */
+        box-shadow: 0 -1px 0 0 var(--button-hover),
+                    1px 0 0 0 var(--button-hover),
+                    0 1px 0 0 var(--button-hover),
+                    -1px 0 0 0 var(--button-hover);
+        z-index: 2;
     }
 
     /* Press must beat hover on menu rows too (same order rule as the cell) */
