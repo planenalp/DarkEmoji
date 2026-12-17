@@ -2292,7 +2292,10 @@ document.addEventListener('pointerup', () => {
 // Memory stays flat at any size: reads stream in ~4 MiB slices, compressed output streams
 // into Blob parts, and a bounded queue keeps the pipe under backpressure.
 async function downloadCiphertextAsGzip(source) {
-    const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE).replace(/\.txt$/i, '') + '.txt.gz';
+    // The gzip container replaces the .txt suffix outright (DarkEmoji-<ts>.gz, not
+    // DarkEmoji-<ts>.txt.gz): the payload is a ciphertext either way, so keeping .txt
+    // in front of .gz states a format that is not there.
+    const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE).replace(/\.txt$/i, '') + '.gz';
     downloadFileArea.classList.remove('is-processing');
     downloadFileArea.classList.add('is-processing');
     let cancelRequested = false;
@@ -4591,7 +4594,7 @@ function isStopError(error) {
 
 
 // Function to read a file in segments
-// Async wrapper: transparently inflates gzipped ciphertext (.txt.gz downloads, detected by
+// Async wrapper: transparently inflates gzipped ciphertext (.gz downloads, detected by
 // extension OR the 1F 8B magic) before the decrypt pipeline sees it. Encrypt mode never touches this.
 async function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
     if (!isEncryptMode) {
