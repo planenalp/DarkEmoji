@@ -1137,6 +1137,22 @@ function onInputCleared() {
     outputButtons.copy.classList.remove('is-success');
 }
 
+// Decrypt twin of invalidateEncryptResult(): a NEW ciphertext arrived, so the previous
+// DECRYPT result is stale — drop it (state + cache) so the Output box is free for the new
+// file's read-only prediction. Without this, a finished decrypt keeps the Output-box
+// guard (updateDecryptTimePrediction's "a finished decryption already owns the box")
+// latched and the new upload shows no prediction until the input is cleared by hand.
+// The Output box is NOT blanked here: the prediction replaces the stale text as soon
+// as it is ready, so the swap is seamless.
+function invalidateDecryptResult() {
+    __decPredictSeq++;                       // retire any in-flight prediction
+    decryptState.cachedOutputData = null;
+    decryptState.outputBytes = null;
+    decryptState.fullEncryptedOutput = null;
+    decryptState.output = '';
+    try { outputCache.clearCache(); } catch (e) { /* ignore */ }
+}
+
 async function settleLivePreview() {
     if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
     __livePreviewToken++;      // the in-flight preview discards its result because the token expired
@@ -1826,6 +1842,9 @@ inputText.addEventListener('input', () => {
         // Typed/pasted ciphertext: read-only header prediction in the Output box.
         // No option is written here — parameters keep being auto-applied by the
         // decrypt run itself (the click-time extraction).
+        // A new ciphertext in the box makes the previous DECRYPT result stale; drop it
+        // (and any in-flight prediction) so the box is free for the new file's prediction.
+        invalidateDecryptResult();
         scheduleDecryptTimePrediction();
     }
 });
@@ -1976,6 +1995,10 @@ async function handleFileDrop(e) {
                     inputText.classList.add('filename-display');
                     // Read-only header prediction (never writes an option): the Output box
                     // shows the expected restore time/size as soon as the file is in.
+                    // A NEW file makes the previous DECRYPT result stale — drop it (state +
+                    // cache + any in-flight prediction) so the Output-box "finished decrypt
+                    // owns the box" guard no longer blocks the new file's prediction.
+                    invalidateDecryptResult();
                     scheduleDecryptTimePrediction();
                     } catch (error) {
                     console.error('Error processing file:', error);
@@ -2057,6 +2080,10 @@ async function onFileInputChange(e) {
                     inputText.classList.add('filename-display');
                     // Read-only header prediction (never writes an option): the Output box
                     // shows the expected restore time/size as soon as the file is in.
+                    // A NEW file makes the previous DECRYPT result stale — drop it (state +
+                    // cache + any in-flight prediction) so the Output-box "finished decrypt
+                    // owns the box" guard no longer blocks the new file's prediction.
+                    invalidateDecryptResult();
                     scheduleDecryptTimePrediction();
                     } catch (error) {
                     console.error('Error processing file:', error);
