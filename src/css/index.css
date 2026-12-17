@@ -1408,15 +1408,48 @@ input[type="text"]:focus {
     border-left: 1px solid transparent;
     border-right: 1px solid transparent;
     background: transparent;
-    opacity: 0;
     pointer-events: none;
     visibility: hidden;
-    transition: opacity 0.18s ease, visibility 0s linear 0.18s;
+    /* SLIDE, not fade — the same feel as the text boxes' expand/collapse (see
+       .input-section / .output-section: a height clip animated over 0.3s ease with
+       the visibility delay on the hiding side, plus the padding term). The box is
+       anchored by its BOTTOM edge (bottom: --btn-group-h = the download cell's top
+       border) and grows UPWARD, so the window's top edge travels up on open and
+       down on close = the two choices slide OUT upward out of the download cell and
+       slide back IN downward into it.
+       align-content: end is what makes the direction read right. Grid rows are laid
+       out from the box TOP by default, so a growing box would drag the rows upward
+       with its top edge and reveal the FAR row first (measured: rows travelled
+       76px, top row revealed first). Bottom-aligning the row tracks pins them to the
+       fixed bottom edge, so the rows never move at all (their boxes are identical in
+       every frame) and the growing window uncovers them from the cell side: the row
+       touching the download cell appears first, the far row last. Closing runs the
+       same window down: the far row is clipped first and the cell-side row is the
+       last to go, i.e. the menu sinks into the download cell.
+       padding-top (0 closed -> 1px open, transitioned exactly like the sections'
+       padding) is clip headroom for row 1's TOP frame line: that line is a box-shadow
+       drawn 1px ABOVE the row box, so a 2-row window would cut it off. With the
+       tracks bottom-aligned the padding sits above them, so it costs the rows no
+       position. max-height is border-box and this box has no vertical border, so the
+       open value = the two rows + this 1px.
+       Row 2's own bottom frame line lands below the window and is clipped: that
+       divider is already drawn by the download cell's own top border (lifted to
+       z-index 1001, see "Output box highlight stays ON TOP"), so the seam is
+       unchanged. No track, width, frame line, rounded corner or z-index moves. */
+    overflow: hidden;
+    align-content: end;
+    padding-top: 0;
+    max-height: 0;
+    opacity: 0;
+    transition: opacity 0.3s ease, max-height 0.3s ease, padding 0.3s ease, visibility 0s linear 0.3s;
 }
 
 .download-dropdown.show {
     opacity: 1;
     visibility: visible;
+    /* the two rows + the 1px clip headroom of row 1's top frame line */
+    padding-top: 1px;
+    max-height: calc(var(--btn-row-h) * 2 + 1px);
     transition-delay: 0s;
 }
 
@@ -1566,13 +1599,29 @@ input[type="text"]:focus {
     content: '';
     position: absolute;
     right: 0;                            /* the textarea's right border column */
+    /* Bottom-anchored exactly like the menu, and grown by the SAME 0.3s ease on the
+       same bottom line, so this overlay's y-window equals the menu's clip window at
+       every frame (menu: box bottom fixed at the group's top edge, window = [bottom,
+       bottom + max-height]). Mirroring it from the top (a fixed top edge with an
+       animated height) would run the overlay in the opposite direction and paint the
+       highlight over plain textarea for the whole 0.3s. The open height carries the
+       menu's 1px clip headroom too, so the two windows share both edges. */
     bottom: var(--btn-group-h);           /* = the group's top edge = the menu's bottom edge */
-    height: calc(var(--btn-row-h) * 2);   /* exactly the menu's two rows */
+    height: 0;
     width: 1px;
     background-color: var(--ob-line, transparent);
     z-index: 1001;
     pointer-events: none;
-    transition: background-color 0.3s ease; /* fades together with the border it re-draws */
+    /* fades together with the border it re-draws; the height term keeps it glued
+       to the sliding menu */
+    transition: background-color 0.3s ease, height 0.3s ease;
+}
+
+/* The menu is a descendant of the section, so :has() is the only pure-CSS way to
+   drive this overlay from the menu's own state (no JS, no new class to keep in
+   sync — the menu's .show is the single source of truth). */
+.output-section:has(.download-dropdown.show)::after {
+    height: calc(var(--btn-row-h) * 2);   /* exactly the menu's two rows */
 }
 
 /* Highlighted state: the exact conditions that turn the output box's own border
