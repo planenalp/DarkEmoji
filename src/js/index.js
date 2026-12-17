@@ -680,6 +680,9 @@ function switchMode(mode, saveState = true) {
     updateInputButtonState();
     updatePasswordButtonState();
     updatePasswordVisibilityState();
+    // Entering decrypt mode with a ciphertext already in the box (switching back, a
+    // restored session): the prediction is read-only, so refreshing it here is free.
+    if (!isEncryptMode) scheduleDecryptTimePrediction();
 }
 
 
@@ -749,6 +752,7 @@ const CALIB_TTL_MS = 7 * 24 * 3600 * 1000;
 const CALIB_BENCH_BYTES = 4 * 1024 * 1024;
 const __calib = {
     encBps: 6 * 1024 * 1024,          // streaming encrypt bytes/s (measured replaces this)
+    decBps: 5 * 1024 * 1024,          // streaming decrypt bytes/s (measured replaces this)
     gzBps: 40 * 1024 * 1024,          // gzip bytes/s
     fixedMs: {},                      // per KDF-config key -> measured fixed cost
     benchKey: null,                   // which config encBps was measured under (session info)
@@ -786,8 +790,9 @@ const __calibReruns = new Set();
         if (!raw) return;
         const c = JSON.parse(raw);
         if (!c || Date.now() - (c.ts || 0) > CALIB_TTL_MS) return;
-        const enc = Number(c.encBps), gz = Number(c.gzBps);
+        const enc = Number(c.encBps), gz = Number(c.gzBps), dec = Number(c.decBps);
         if (enc > 0.5 * 1024 * 1024 && enc < 50 * 1024 * 1024) { __calib.encBps = enc; __calib.source = 'stored'; }
+        if (dec > 0.5 * 1024 * 1024 && dec < 50 * 1024 * 1024) __calib.decBps = dec;
         if (gz > 4 * 1024 * 1024 && gz < 800 * 1024 * 1024) __calib.gzBps = gz;
         if (c.fixedMs && typeof c.fixedMs === 'object') {
             for (const [k, v] of Object.entries(c.fixedMs)) {
@@ -799,7 +804,7 @@ const __calibReruns = new Set();
 function saveCalib() {
     try {
         localStorage.setItem(CALIB_STORE_KEY, JSON.stringify({
-            encBps: __calib.encBps, gzBps: __calib.gzBps, fixedMs: __calib.fixedMs, ts: Date.now(),
+            encBps: __calib.encBps, decBps: __calib.decBps, gzBps: __calib.gzBps, fixedMs: __calib.fixedMs, ts: Date.now(),
         }));
     } catch (e) { /* ignore */ }
 }
@@ -812,6 +817,19 @@ window.__applyRealEncryptRun = function (payloadBytes, ms, kdfKey) {
     if (encBps > 0.5 * 1024 * 1024 && encBps < 50 * 1024 * 1024) {
         __calib.encBps = encBps;
         __calib.source = 'real';
+        saveCalib();
+    }
+};
+
+// Same convention as __applyRealEncryptRun, on the decrypt side: a real decryption of a
+// large ciphertext gives this device's true decode rate (baseN bit-stream + segmented
+// AEAD), which is what the decrypt-side duration prediction divides bodyLength by.
+// The KDF fixed cost is NOT subtracted: at this size it is noise.
+window.__applyRealDecryptRun = function (cipherBytes, ms) {
+    if (!(cipherBytes > 2 * 1024 * 1024) || !(ms > 1000)) return;
+    const decBps = cipherBytes / Math.max(0.25, ms / 1000);
+    if (decBps > 0.5 * 1024 * 1024 && decBps < 50 * 1024 * 1024) {
+        __calib.decBps = decBps;
         saveCalib();
     }
 };
@@ -981,9 +999,84 @@ let __livePreviewActive = false;
 let __livePreviewBusy = false;     // run one preview at a time to avoid flooding the worker queue
 let __livePreviewPending = false;  // input changed while running -> re-run once after it ends
 
+// === Decrypt-side prediction (read-only: it NEVER writes any option) ===
+// The public envelope header carries every parameter the decrypt run costs time with
+// (KDF tier / iterations / base / version / bodyLength) and is decoded with the salt only,
+// so a password-protected ciphertext is just as predictable at upload time as an
+// unprotected one — the password decides which key is derived, never how long deriving
+// it takes. Only the compression method is NOT public (it is the first plaintext byte of
+// segment 0, inside the authenticated body), which is why the restored size is offered as
+// a two-state band while the duration stays a real measurement.
+let __decPredictTimer = null;
+let __decPredictSeq = 0;
+// Typical deflate ratio on ciphertext-like payloads; the inverse gives the "compressed"
+// arm of the size band. Mirrors the encrypt side's single-ratio convention.
+const DECRYPT_ASSUMED_RATIO = 0.55;
+
+// Read the glyphs that make up the public header (24 of them) from whatever shape the
+// current input has: streamed file head, in-memory text, or the live textarea.
+function getCipherHeadText(maxChars = 2000) {
+    const cached = decryptState.cachedInputData;
+    if (cached) {
+        if (cached.isStreamedFile) return String(cached.headText || '');
+        if (cached.isPlainText && typeof cached.data === 'string') return cached.data.slice(0, maxChars);
+        return '';
+    }
+    return String(inputText.value || '').slice(0, maxChars);
+}
+
+async function updateDecryptTimePrediction() {
+    if (isEncryptMode) return;
+    // A finished decryption already owns the Output box — never overwrite it
+    if (decryptState.fullEncryptedOutput || decryptState.cachedOutputData || decryptState.outputBytes) return;
+    const head = getCipherHeadText();
+    if (head.trim().length < 64) return;                       // nothing to read yet
+    const seq = ++__decPredictSeq;
+    const params = await window.extractEncryptionParametersInWorker(head, () => {});
+    if (seq !== __decPredictSeq) return;                       // input moved on, drop it
+    const header = params && params.header;
+    // Fail-closed: not a valid v6 envelope (or an unsupported version/index) => no line,
+    // no alert. A plain .txt upload therefore stays completely silent.
+    if (!header || !(header.bodyLength > 0)) return;
+
+    const kdfKey = header.kdfKey;                              // 'Argon2id-256' | 'PBKDF2|Iterations-1M'
+    const kdfMs = fixedCostEstimateMs(kdfKey);
+    const streamMs = (header.bodyLength / __calib.decBps) * 1000;
+    // The inflate arm is unknowable pre-decrypt (the method byte is encrypted) and its
+    // ceiling is a few percent of the stream term, so it is folded into the band.
+    let ms = kdfMs + streamMs;
+    if (ms > 3000) ms *= 1.10;                                 // widen only when the digits are read as precise
+    const maxMs = Math.max(ms, kdfMs + streamMs);
+
+    const fmtMB = (b) => {
+        const mb = b / (1024 * 1024);
+        return mb >= 0.1 ? mb.toFixed(1) : mb.toFixed(2);
+    };
+    const lo = header.bodyLength;                              // uncompressed envelope: body == plaintext
+    const hi = header.bodyLength / DECRYPT_ASSUMED_RATIO;      // compressed envelope: plaintext ≈ body / ratio
+    const timeText = maxMs > ms ? `${formatDurationShort(ms)}–${formatDurationShort(maxMs)}` : formatDurationShort(ms);
+    const lines = [
+        window.getTranslation('decPredTitle'),
+        window.getTranslation('decPredLine', fmtMB(lo), fmtMB(hi), timeText),
+    ];
+    if (header.hasPassword) lines.push(window.getTranslation('decPredNeedsPassword'));
+    // A password the user has not typed yet cannot change these numbers (see above).
+    const text = lines.join('\n');
+    if (outputText.value === text) return;
+    outputText.value = text;
+}
+
+function scheduleDecryptTimePrediction() {
+    if (__decPredictTimer) clearTimeout(__decPredictTimer);
+    __decPredictTimer = setTimeout(() => {
+        updateDecryptTimePrediction().catch((e) => console.warn('Decrypt prediction failed:', e));
+    }, PREDICT_DEBOUNCE_MS);
+}
+
 // Preview/prediction text depends on the language: language.js calls this after a language switch
 window.refreshPredictionText = function () {
     if (typeof scheduleEncryptedSizePrediction === 'function') scheduleEncryptedSizePrediction();
+    if (typeof scheduleDecryptTimePrediction === 'function') scheduleDecryptTimePrediction();
 };
 
 function invalidateEncryptResult() {
@@ -1729,6 +1822,11 @@ inputText.addEventListener('input', () => {
         invalidateEncryptResult();
         __livePreviewActive = false;
         scheduleLiveEmojiPreview();
+    } else {
+        // Typed/pasted ciphertext: read-only header prediction in the Output box.
+        // No option is written here — parameters keep being auto-applied by the
+        // decrypt run itself (the click-time extraction).
+        scheduleDecryptTimePrediction();
     }
 });
 
@@ -1876,6 +1974,9 @@ async function handleFileDrop(e) {
                     inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
                     inputText.readOnly = true;
                     inputText.classList.add('filename-display');
+                    // Read-only header prediction (never writes an option): the Output box
+                    // shows the expected restore time/size as soon as the file is in.
+                    scheduleDecryptTimePrediction();
                     } catch (error) {
                     console.error('Error processing file:', error);
                     if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
@@ -1954,6 +2055,9 @@ async function onFileInputChange(e) {
                     inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
                     inputText.readOnly = true;
                     inputText.classList.add('filename-display');
+                    // Read-only header prediction (never writes an option): the Output box
+                    // shows the expected restore time/size as soon as the file is in.
+                    scheduleDecryptTimePrediction();
                     } catch (error) {
                     console.error('Error processing file:', error);
                          if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
@@ -3627,9 +3731,18 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 // Ensure encryptionParams is defined (it may not exist in some cases)
                 // Parameter extraction may have set encryptionParams to null, so guard here
                 // Declare this as a local so it is accessible in this scope
+                // Calibration feed for the decrypt-side duration prediction: the byte count
+                // this run actually consumed (the uploaded file, else the header's body).
+                const __decRunT0 = performance.now();
+                const __decRunBytes = (decryptState.cachedInputData && decryptState.cachedInputData.file
+                    && decryptState.cachedInputData.file.size)
+                    ? decryptState.cachedInputData.file.size
+                    : ((parsedEnvelopeForAction && parsedEnvelopeForAction.bodyLength) || 0);
                 const decryptResult = streamSourceForDecrypt
                     ? await decrypt(null, password.value, decryptionOptions, updateProgress, parsedEnvelopeForAction, streamSourceForDecrypt)
                     : await decrypt(inputToDecrypt, password.value, decryptionOptions, updateProgress, parsedEnvelopeForAction);
+                // Reached only on success (a failure throws above): record the real rate
+                window.__applyRealDecryptRun(__decRunBytes, performance.now() - __decRunT0);
                 // A result was actually produced: now allow the green completed state
                 markProgressCompleted(getProgressElement());
 
