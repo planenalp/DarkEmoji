@@ -39,5 +39,5 @@ git-local.bat
 _pp_*/
 _chrome_profile_probe/
 
-# 探针脚本的工作目录与无头浏览器 profile（_tmp_* 前缀，纯工具副产物）
-_tmp_*/
+# 探针脚本的工作目录、临时文件与无头浏览器 profile（_tmp_* 前缀，纯工具副产物）
+_tmp_*

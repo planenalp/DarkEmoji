@@ -231,135 +231,322 @@
 
     <!-- TEMPORARY debug logger (local bug hunt only). REMOVE this block before any push to production. -->
     <script>
-    (function () {
-        'use strict';
-        var KEY = '__darkemoji_buglog_v1';
-        var MAX = 400;
-        var log = [];
-        try { var old = JSON.parse(localStorage.getItem(KEY) || '[]'); if (Array.isArray(old)) log = old; } catch (e) {}
+/* TEMPORARY debug logger v2 (local bug hunt only). REMOVE this block before any push to production.
+   Everything captured in one shot:
+   - page lifecycle + navigation type (reload vs navigate vs back_forward) per page load
+   - every click on buttons/links (capture phase, before page handlers)
+   - keydown with modifiers (catches Ctrl+R / Ctrl+Shift+R / F5 / F12), mouse back/forward buttons
+   - input / paste on the three real boxes (coalesced, length only)
+   - mode switches, file drops/picks, alerts, window errors, unhandled rejections
+   - wrappers around every possible navigation entry point:
+     location.reload/assign/replace, history.pushState/replaceState, form.submit/requestSubmit,
+     anchor.click, window.open/print/close, navigator.sendBeacon
+   - a 250ms state sampler (mode, box lengths, action button disabled, progress text, tab hidden,
+     JS heap MB) recorded ONLY on change, so the timeline shows how far a running decrypt got
+   - synchronous localStorage flush on beforeunload/pagehide/unload so the last instant is never lost
+*/
+(function () {
+    'use strict';
+    var VERSION = 2;
+    var KEY = '__darkemoji_buglog_v1';
+    var SESS_KEY = '__darkemoji_buglog_sess';
+    var MAX = 4000;
+    var log = [];
+    try { var old = JSON.parse(localStorage.getItem(KEY) || '[]'); if (Array.isArray(old)) log = old; } catch (e) {}
 
-        function persist() {
+    var sess = 1;
+    try {
+        sess = (parseInt(sessionStorage.getItem(SESS_KEY) || '0', 10) || 0) + 1;
+        sessionStorage.setItem(SESS_KEY, String(sess));
+    } catch (e) {}
+    window.__buglog_version = VERSION;
+
+    var dirty = false, flushTimer = null;
+    function persist(immediate) {
+        dirty = true;
+        if (immediate) {
             try { localStorage.setItem(KEY, JSON.stringify(log)); } catch (e) {}
+            dirty = false;
+            return;
         }
-        function stack() {
-            return (new Error().stack || '').split('\n').slice(2, 9).map(function (s) { return s.trim(); }).join(' <- ');
-        }
-        function push(o) {
-            o.t = Date.now();
-            log.push(o);
-            if (log.length > MAX) log.splice(0, log.length - MAX);
-            persist();
-        }
-
-        // Observe the moment a box is cleared while delegating reads/writes to the native
-        // implementation (page behaviour is unchanged). Only clears of the three real boxes
-        // are recorded; other textareas/inputs pass through untouched.
-        function wrapValue(proto, ids) {
-            var d = Object.getOwnPropertyDescriptor(proto, 'value');
-            if (!d || !d.set) return;
-            Object.defineProperty(proto, 'value', {
-                configurable: true, enumerable: true,
-                get: function () { return d.get.call(this); },
-                set: function (v) {
-                    var id = this && this.id, prev = d.get.call(this);
-                    var cleared = (v === '' || v == null) && prev != null && String(prev).length > 0;
-                    d.set.call(this, v);
-                    if (cleared && ids.indexOf(id) >= 0) {
-                        push({ type: 'clear', id: id, prev: String(prev).slice(0, 60), stack: stack() });
-                        console.log('[buglog] CLEAR', id, 'prev="' + String(prev).slice(0, 40) + '"', stack());
-                    }
-                }
-            });
-        }
-        function wrapReadOnly(proto) {
-            var d = Object.getOwnPropertyDescriptor(proto, 'readOnly');
-            if (!d || !d.set) return;
-            Object.defineProperty(proto, 'readOnly', {
-                configurable: true, enumerable: true,
-                get: function () { return d.get.call(this); },
-                set: function (v) {
-                    var id = this && this.id, prev = d.get.call(this);
-                    d.set.call(this, v);
-                    if (id === 'inputText' && prev === true && v === false && this.value && String(this.value).length) {
-                        push({ type: 'readOnly-off', id: id, value: String(this.value).slice(0, 60), stack: stack() });
-                        console.log('[buglog] readOnly-off', id, stack());
-                    }
-                }
-            });
-        }
-
-        wrapValue(HTMLTextAreaElement.prototype, ['inputText', 'outputText']);
-        wrapValue(HTMLInputElement.prototype, ['password']);
-        wrapReadOnly(HTMLTextAreaElement.prototype);
-        wrapReadOnly(HTMLInputElement.prototype);
-
-        // Snapshot of the MODE THE USER CAN SEE right now (what the UI shows).
-        function uiSnapshot() {
-            var inp = document.getElementById('inputText');
-            var eb = document.getElementById('encryptBtn');
-            var db = document.getElementById('decryptBtn');
-            return {
-                ph: inp && inp.getAttribute ? inp.getAttribute('data-translate-key') : '?',
-                actE: !!(eb && eb.classList.contains('active')),
-                actD: !!(db && db.classList.contains('active'))
-            };
-        }
-        // Observe mode-button clicks at CAPTURE phase, i.e. BEFORE the page's own handler runs.
-        // Records the id of the button the user clicked and the mode/UI state at that instant.
-        window.addEventListener('click', function (e) {
-            var t = e.target && e.target.closest ? e.target.closest('#encryptBtn, #decryptBtn') : null;
-            if (t) {
-                var s = uiSnapshot();
-                push({ type: 'modeBtnClick', btn: t.id, modeBefore: !!window.isEncryptMode,
-                       ph: s.ph, actE: s.actE, actD: s.actD, stack: stack() });
+        if (flushTimer) return;
+        flushTimer = setTimeout(function () {
+            flushTimer = null;
+            if (!dirty) return;
+            dirty = false;
+            try { localStorage.setItem(KEY, JSON.stringify(log)); } catch (e) {}
+        }, 150);
+    }
+    function stack() {
+        return (new Error().stack || '').split('\n').slice(2, 9).map(function (s) { return s.trim(); }).join(' <- ');
+    }
+    function push(o, immediate) {
+        o.t = Date.now();
+        o.s = sess;
+        log.push(o);
+        if (log.length > MAX) log.splice(0, log.length - MAX);
+        persist(immediate === true);
+    }
+    function memMB() {
+        try {
+            if (window.performance && performance.memory) {
+                return Math.round(performance.memory.usedJSHeapSize / 1048576);
             }
-        }, true);
-
-        // Observe mode switches (encrypt <-> decrypt), including the mode we came from.
-        if (typeof window.switchMode === 'function') {
-            var _sm = window.switchMode;
-            window.switchMode = function (m, s) {
-                var u = uiSnapshot();
-                push({ type: 'switchMode', mode: m, save: s, from: (window.isEncryptMode ? 'encrypt' : 'decrypt'),
-                       ph: u.ph, actE: u.actE, actD: u.actD, stack: stack() });
-                return _sm(m, s);
-            };
-        }
-        // Observe file drops / file picks (best-effort context), with the internal mode at that instant.
-        if (typeof window.handleFileDrop === 'function') {
-            var _hfd = window.handleFileDrop;
-            window.handleFileDrop = function (e) {
-                var u = uiSnapshot();
-                push({ type: 'drop', mode: (window.isEncryptMode ? 'encrypt' : 'decrypt'),
-                       ph: u.ph, actE: u.actE, actD: u.actD, stack: stack() });
-                return _hfd(e);
-            };
-        }
-        if (typeof window.onFileInputChange === 'function') {
-            var _ofic = window.onFileInputChange;
-            window.onFileInputChange = function (e) {
-                var u = uiSnapshot();
-                push({ type: 'filePick', mode: (window.isEncryptMode ? 'encrypt' : 'decrypt'),
-                       ph: u.ph, actE: u.actE, actD: u.actD, stack: stack() });
-                return _ofic(e);
-            };
-        }
-
-        var _alert = window.alert;
-        window.alert = function (m) { push({ type: 'alert', msg: String(m).slice(0, 80) }); return _alert(m); };
-        window.addEventListener('error', function (e) { push({ type: 'error', msg: String(e.message) }); });
-        window.addEventListener('unhandledrejection', function (e) { push({ type: 'rejection', msg: String(e.reason && e.reason.message || e.reason) }); });
-        window.addEventListener('beforeunload', function () { push({ type: 'beforeunload' }); });
-
-        window.__dumpBuglog = function () {
-            console.log('===== DarkEmoji buglog (' + log.length + ' entries) =====');
-            for (var i = 0; i < log.length; i++) console.log(JSON.stringify(log[i]));
-            console.log('===== end =====');
-            return log;
+        } catch (e) {}
+        return -1;
+    }
+    function byId(id) { return document.getElementById(id); }
+    function uiSnapshot() {
+        var inp = byId('inputText');
+        var eb = byId('encryptBtn');
+        var db = byId('decryptBtn');
+        return {
+            ph: inp && inp.getAttribute ? inp.getAttribute('data-translate-key') : '?',
+            actE: !!(eb && eb.classList.contains('active')),
+            actD: !!(db && db.classList.contains('active'))
         };
-        window.__clearBuglog = function () { log = []; persist(); console.log('[buglog] cleared'); };
-        console.log('[buglog] logger installed (' + log.length + ' previous entries). Reproduce, then run __dumpBuglog()');
-    })();
+    }
+
+    // Visible-state signature for the sampler: only a change in this signature creates an entry.
+    function probe() {
+        var inp = byId('inputText'), out = byId('outputText'), ab = byId('actionBtn');
+        var pts = document.querySelectorAll('.progress-text');
+        var ptext = pts.length ? pts[pts.length - 1] : null;
+        return {
+            m: (window.isEncryptMode ? 'e' : 'd'),
+            in: inp ? (inp.value || '').length : -1,
+            out: out ? (out.value || '').length : -1,
+            dis: !!(ab && ab.disabled),
+            prog: ptext ? String(ptext.textContent || '').slice(0, 40) : '',
+            hidden: !!document.hidden
+        };
+    }
+    function sameProbe(a, b) {
+        return a.m === b.m && a.in === b.in && a.out === b.out && a.dis === b.dis &&
+               a.prog === b.prog && a.hidden === b.hidden && a.memBucket === b.memBucket;
+    }
+
+    // ---- page load context (tells us reload vs navigate AFTER the fact) ----
+    var navType = '?';
+    try {
+        var ents = performance.getEntriesByType('navigation');
+        if (ents && ents.length) navType = ents[0].type || '?';
+        else if (performance.navigation) navType = ['navigate', 'reload', 'back_forward', '?'][performance.navigation.type] || '?';
+    } catch (e) {}
+    push({
+        type: 'pageLoad', ver: VERSION, nav: navType, proto: location.protocol,
+        ua: String(navigator.userAgent || '').slice(0, 110),
+        devMem: (navigator.deviceMemory != null ? navigator.deviceMemory : '?'),
+        cores: navigator.hardwareConcurrency || '?',
+        origin: Math.round((performance.timeOrigin || 0)), mem: memMB()
+    }, true);
+
+    // ---- value wrappers (unchanged behaviour, logs clears) ----
+    function wrapValue(proto, ids) {
+        var d = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (!d || !d.set) return;
+        Object.defineProperty(proto, 'value', {
+            configurable: true, enumerable: true,
+            get: function () { return d.get.call(this); },
+            set: function (v) {
+                var id = this && this.id, prev = d.get.call(this);
+                var cleared = (v === '' || v == null) && prev != null && String(prev).length > 0;
+                d.set.call(this, v);
+                if (cleared && ids.indexOf(id) >= 0) {
+                    push({ type: 'clear', id: id, prev: String(prev).slice(0, 60), stack: stack() });
+                    console.log('[buglog] CLEAR', id, 'prev="' + String(prev).slice(0, 40) + '"', stack());
+                }
+            }
+        });
+    }
+    function wrapReadOnly(proto) {
+        var d = Object.getOwnPropertyDescriptor(proto, 'readOnly');
+        if (!d || !d.set) return;
+        Object.defineProperty(proto, 'readOnly', {
+            configurable: true, enumerable: true,
+            get: function () { return d.get.call(this); },
+            set: function (v) {
+                var id = this && this.id, prev = d.get.call(this);
+                d.set.call(this, v);
+                if (id === 'inputText' && prev === true && v === false && this.value && String(this.value).length) {
+                    push({ type: 'readOnly-off', id: id, value: String(this.value).slice(0, 60), stack: stack() });
+                    console.log('[buglog] readOnly-off', id, stack());
+                }
+            }
+        });
+    }
+    wrapValue(HTMLTextAreaElement.prototype, ['inputText', 'outputText']);
+    wrapValue(HTMLInputElement.prototype, ['password']);
+    wrapReadOnly(HTMLTextAreaElement.prototype);
+    wrapReadOnly(HTMLInputElement.prototype);
+
+    // ---- clicks (capture phase, before page handlers) ----
+    window.addEventListener('click', function (e) {
+        var t = e.target && e.target.closest ? e.target.closest('button, a[href], [role="button"]') : null;
+        if (!t) return;
+        if (t.id === 'encryptBtn' || t.id === 'decryptBtn') {
+            var s = uiSnapshot();
+            push({ type: 'modeBtnClick', btn: t.id, modeBefore: !!window.isEncryptMode,
+                   ph: s.ph, actE: s.actE, actD: s.actD, stack: stack() });
+            return;
+        }
+        var rec = { type: 'click', id: t.id || '?', tag: t.tagName, cls: String(t.className || '').slice(0, 30) };
+        if (t.tagName === 'A' && t.getAttribute) rec.href = String(t.getAttribute('href') || '').slice(0, 80);
+        push(rec);
+    }, true);
+
+    // ---- keyboard: any Ctrl/Meta combo or function key (catches Ctrl+R / F5 / DevTools) ----
+    window.addEventListener('keydown', function (e) {
+        if (e.ctrlKey || e.metaKey || e.key === 'F5' || e.key === 'F11' || e.key === 'F12' || e.key === 'Escape') {
+            push({ type: 'key', key: String(e.key).slice(0, 20), ctrl: !!e.ctrlKey, meta: !!e.metaKey,
+                   shift: !!e.shiftKey, alt: !!e.altKey,
+                   target: (e.target && (e.target.id || e.target.tagName)) || '?' });
+        }
+    }, true);
+    // Mouse back/forward buttons can navigate without any key.
+    window.addEventListener('auxclick', function (e) {
+        if (e.button === 3 || e.button === 4) push({ type: 'mouseBtn', button: e.button, stack: stack() });
+    }, true);
+
+    // ---- edits on the three real boxes (length only, coalesced within 500ms) ----
+    document.addEventListener('input', function (e) {
+        var t = e.target, id = t && t.id;
+        if (id !== 'inputText' && id !== 'outputText' && id !== 'password') return;
+        var len = t.value ? t.value.length : 0;
+        var last = log[log.length - 1];
+        if (last && last.type === 'input' && last.id === id && last.s === sess && (Date.now() - last.t) < 500) {
+            last.len = len; last.t = Date.now(); persist();
+        } else {
+            push({ type: 'input', id: id, len: len });
+        }
+    }, true);
+    document.addEventListener('paste', function (e) {
+        var t = e.target, id = t && t.id;
+        push({ type: 'paste', id: id || (t && t.tagName) || '?' });
+    }, true);
+    document.addEventListener('submit', function (e) {
+        push({ type: 'submit', id: (e.target && e.target.id) || '?', stack: stack() });
+    }, true);
+
+    // ---- lifecycle ----
+    document.addEventListener('DOMContentLoaded', function () { push({ type: 'domready', rs: document.readyState }); });
+    window.addEventListener('load', function () { push({ type: 'load', rs: document.readyState }); });
+    window.addEventListener('pageshow', function (e) { push({ type: 'pageshow', persisted: !!e.persisted }); });
+    window.addEventListener('pagehide', function (e) {
+        var p = probe();
+        push({ type: 'pagehide', persisted: !!e.persisted, m: p.m, in: p.in, out: p.out, dis: p.dis,
+               prog: p.prog, hidden: p.hidden, vis: document.visibilityState, mem: memMB() }, true);
+    });
+    window.addEventListener('beforeunload', function (e) {
+        var p = probe();
+        push({ type: 'beforeunload', trusted: !!e.isTrusted, m: p.m, in: p.in, out: p.out, dis: p.dis,
+               prog: p.prog, hidden: p.hidden, vis: document.visibilityState,
+               ae: (document.activeElement && document.activeElement.id) || '?', mem: memMB() }, true);
+    });
+    window.addEventListener('unload', function () { push({ type: 'unload', mem: memMB() }, true); });
+    document.addEventListener('visibilitychange', function () {
+        push({ type: 'vis', state: document.visibilityState, hidden: !!document.hidden });
+    });
+    document.addEventListener('freeze', function () { push({ type: 'freeze' }); });
+    document.addEventListener('resume', function () { push({ type: 'resume' }); });
+
+    // ---- mode switch / drops / picks ----
+    if (typeof window.switchMode === 'function') {
+        var _sm = window.switchMode;
+        window.switchMode = function (m, s) {
+            var u = uiSnapshot();
+            push({ type: 'switchMode', mode: m, save: s, from: (window.isEncryptMode ? 'encrypt' : 'decrypt'),
+                   ph: u.ph, actE: u.actE, actD: u.actD, stack: stack() });
+            return _sm(m, s);
+        };
+    }
+    if (typeof window.handleFileDrop === 'function') {
+        var _hfd = window.handleFileDrop;
+        window.handleFileDrop = function (e) {
+            var u = uiSnapshot();
+            push({ type: 'drop', mode: (window.isEncryptMode ? 'encrypt' : 'decrypt'),
+                   ph: u.ph, actE: u.actE, actD: u.actD, stack: stack() });
+            return _hfd(e);
+        };
+    }
+    if (typeof window.onFileInputChange === 'function') {
+        var _ofic = window.onFileInputChange;
+        window.onFileInputChange = function (e) {
+            var u = uiSnapshot();
+            push({ type: 'filePick', mode: (window.isEncryptMode ? 'encrypt' : 'decrypt'),
+                   ph: u.ph, actE: u.actE, actD: u.actD, stack: stack() });
+            return _ofic(e);
+        };
+    }
+
+    // ---- navigation entry points (any hit here explains a reload) ----
+    function tryWrap(obj, name, label) {
+        try {
+            if (!obj || typeof obj[name] !== 'function') return;
+            var orig = obj[name];
+            obj[name] = function () {
+                var rec = { type: 'call', fn: label || name, stack: stack() };
+                try {
+                    rec.args = Array.prototype.slice.call(arguments, 0, 2).map(function (x) { return String(x).slice(0, 60); });
+                } catch (e) {}
+                push(rec);
+                return orig.apply(this, arguments);
+            };
+        } catch (e) {}
+    }
+    tryWrap(window, 'open');
+    tryWrap(window, 'print');
+    tryWrap(window, 'close');
+    tryWrap(history, 'pushState', 'history.pushState');
+    tryWrap(history, 'replaceState', 'history.replaceState');
+    tryWrap(HTMLFormElement.prototype, 'submit', 'form.submit');
+    tryWrap(HTMLFormElement.prototype, 'requestSubmit', 'form.requestSubmit');
+    tryWrap(HTMLAnchorElement.prototype, 'click', 'a.click');
+    tryWrap(navigator, 'sendBeacon', 'sendBeacon');
+    try { tryWrap(Location.prototype, 'reload', 'location.reload'); } catch (e) {}
+    try { tryWrap(Location.prototype, 'assign', 'location.assign'); } catch (e) {}
+    try { tryWrap(Location.prototype, 'replace', 'location.replace'); } catch (e) {}
+
+    // ---- errors / alerts ----
+    var _alert = window.alert;
+    window.alert = function (m) { push({ type: 'alert', msg: String(m).slice(0, 80) }); return _alert(m); };
+    window.addEventListener('error', function (e) {
+        push({ type: 'error', msg: String(e.message).slice(0, 120),
+               where: (String(e.filename || '').split('/').slice(-1)[0] + ':' + e.lineno + ':' + e.colno) });
+    }, true);
+    window.addEventListener('unhandledrejection', function (e) {
+        push({ type: 'rejection', msg: String((e.reason && e.reason.message) || e.reason).slice(0, 120) });
+    });
+
+    // ---- 250ms state sampler: records only when the visible state changes ----
+    var lastSig = null;
+    function sample() {
+        try {
+            var p = probe();
+            var mv = memMB();
+            p.memBucket = mv >= 0 ? Math.round(mv / 64) : -1;
+            if (lastSig && sameProbe(lastSig, p)) return;
+            lastSig = p;
+            push({ type: 'state', m: p.m, in: p.in, out: p.out, dis: p.dis, prog: p.prog,
+                   hidden: p.hidden, mem: mv });
+        } catch (e) {}
+    }
+
+    // ---- public API ----
+    window.__dumpBuglog = function () {
+        console.log('===== DarkEmoji buglog v' + VERSION + ' (' + log.length + ' entries, session ' + sess + ') =====');
+        for (var i = 0; i < log.length; i++) console.log(JSON.stringify(log[i]));
+        console.log('===== end =====');
+        return log;
+    };
+    window.__dumpBuglogRaw = function () { return JSON.stringify(log); };
+    window.__clearBuglog = function () { log = []; lastSig = null; persist(true); console.log('[buglog] cleared'); };
+
+    console.log('[buglog] logger v' + VERSION + ' installed (sess ' + sess + ', nav=' + navType + ', ' +
+                (log.length - 1) + ' previous entries). Reproduce, then run __dumpBuglog()');
+    sample();
+    setInterval(sample, 250);
+})();
     </script>
 </body>
 </html> 
