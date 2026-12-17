@@ -1400,12 +1400,13 @@ input[type="text"]:focus {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     grid-template-rows: var(--btn-row-h) var(--btn-row-h);
-    /* The left border is transparent but still occupies 1px: it keeps this box's
+    /* BOTH side borders are transparent but still occupy 1px: they keep this box's
        content box IDENTICAL to .button-group's (1px left + 1px right border), so all
-       four column tracks match to the sub-pixel. The right border is the stack's
-       right frame, at the same pixel as the group's own. */
+       four column tracks match to the sub-pixel. The visible frame lines are drawn by
+       the option rows themselves (box-shadow) so they follow the rounded corners -
+       a border here would run straight past the curve and stick out beside it. */
     border-left: 1px solid transparent;
-    border-right: 1px solid var(--input-border);
+    border-right: 1px solid transparent;
     background: transparent;
     opacity: 0;
     pointer-events: none;
@@ -1420,12 +1421,12 @@ input[type="text"]:focus {
     transition-delay: 0s;
 }
 
-/* Fills columns 1-3 so the col3|col4 divider continues upward, exactly the way the
-   group's own third button draws it (border-right on the item before the last). */
+/* Fills columns 1-3 so the option rows can be placed in column 4. It draws nothing:
+   the col3|col4 frame line belongs to the option rows (their left box-shadow), so it
+   follows the rounded top corner instead of running straight past it. */
 .download-menu-spacer {
     grid-column: 1 / 4;
     grid-row: 1 / 3;
-    border-right: 1px solid var(--input-border);
     background: transparent;
 }
 
@@ -1442,11 +1443,15 @@ input[type="text"]:focus {
     border: none;
     border-radius: 0;
     background: var(--button-bg);
-    /* The 1px line above each row is drawn OUTSIDE the box (zero blur, zero spread) so
-       the box keeps the full track height: row 1's line is the stack's top edge, row
-       2's is the divider between the two options. A real border-top would have eaten
-       1px of row 1 and shifted its text up - the exact defect reported earlier. */
-    box-shadow: 0 -1px 0 0 var(--input-border);
+    /* The three frame lines are drawn OUTSIDE the box (zero blur, zero spread) so the
+       box keeps the full track width and height: the line above the row (stack top edge
+       for row 1, the divider for row 2), plus the left and right frame lines. Because
+       box-shadow follows the element's border-radius, all three curve with the rounded
+       top corners - a border on the container ran straight past the curve and stuck out
+       beside it. */
+    box-shadow: 0 -1px 0 0 var(--input-border),
+                -1px 0 0 0 var(--input-border),
+                1px 0 0 0 var(--input-border);
     cursor: pointer;
     font-size: 14px;
     font-family: inherit;
@@ -1465,13 +1470,20 @@ input[type="text"]:focus {
     outline: none !important;
 }
 
-/* Rounded top corners of the stack. Costs NO row height: the 1px line above each row
-   is a box-shadow, and box-shadow follows the element's border-radius, so the line
-   curves with the corner. (A real border-top would have eaten 1px of this row and
-   shifted its text up - measured: height 38 -> 37, text centre 741.09 -> 740.59.) */
+/* Rounded top-LEFT corner only. Costs NO row height: the 1px line above each row is a
+   box-shadow, and box-shadow follows the element's border-radius, so the line curves
+   with the corner. (A real border-top would have eaten 1px of this row and shifted its
+   text up - measured: height 38 -> 37, text centre 741.09 -> 740.59.)
+
+   The top-RIGHT corner stays square on purpose: the option's right edge coincides with
+   the textarea's own right border (the download cell is the last grid column, so its
+   right edge IS the section's right edge). With a rounded corner there, the curve pulls
+   away and the textarea's border behind it shows as a straight line running past the
+   corner - measured: line-coloured pixels at x = option.right + 0.5 for every row from
+   dy=-8 to dy=14. A square corner lets the option's right line start at dy=0 and join
+   the textarea's border above it, so it reads as one continuous line. */
 .download-menu-spacer + .download-option {
     border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
 }
 
 /* Press feedback: instant (the 0.3s ease transition made the flash invisible
