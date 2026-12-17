@@ -232,6 +232,7 @@ html.theme-bypass *::after {
 
 .dropdown-menu {
     position: absolute;
+    /* z-index comes from the shared open-menu layer at the end of this file. */
     top: 100%;
     left: 50%;
     transform: translateX(-50%) scale(0.8);
@@ -240,7 +241,6 @@ html.theme-bypass *::after {
     border-radius: 6px;
     box-shadow: 0 4px 6px var(--shadow-color);
     padding: 15px;
-    z-index: 1000;
     /* Restore opacity/pointer-events for transition */
     opacity: 0;
     pointer-events: none;
@@ -1312,7 +1312,7 @@ input[type="text"]:focus {
     border-radius: 6px;
     box-shadow: 0 4px 6px var(--shadow-color);
     padding: 10px; /* Match dropdown-menu padding */
-    z-index: 1000; /* Match dropdown-menu z-index */
+    /* z-index comes from the shared open-menu layer at the end of this file. */
     opacity: 0;
     pointer-events: none;
     visibility: hidden; /* out of tab order when closed */
@@ -1591,6 +1591,55 @@ input[type="text"]:focus {
         --ob-line: var(--button-hover);
         --ob-frame: var(--button-hover);
     }
+}
+
+/* ============ Open menus (language / cipher) live ABOVE the output box ============
+   The output box, while highlighted, deliberately lifts its bottom button row and
+   its right border to z-index 1001 (see the block above) so the download choices -
+   which are anchored to those very border pixels and paint at 1000 - can never cut
+   through the highlight.
+   The language menu (footer, opens upward) and the cipher menu (subtitle, opens
+   downward) also paint at 1000, and the footer / subtitle / .container create no
+   stacking context of their own - so all three boxes sit in the page-root layer
+   order. That made the raised output row (1001) paint OVER an open language menu
+   the moment the pointer entered the output section, because a :hover rule has
+   exactly the specificity the language menu's own .show rule has, and the output
+   section comes first in the file: the language menu lost the source-order tie
+   (mouse out of the menu -> output painted over it, mouse back into the menu ->
+   menu painted over the output = the flicker reported).
+
+   Fix: one shared open-menu layer so the layer values cannot drift apart:
+     - The base layer is 1000 and is what every open menu paints at. The download
+       choices keep a plain 1000 on purpose (they are not part of the var system
+       below): they must stay BELOW the box's highlight lines, which is exactly the
+       relationship the 1001 lift above was built to create.
+     - --menu-z-lift (default 1000) is raised to 1002 by the page root while one of
+       the two page-level menus is open, which puts THAT menu above the box's 1001
+       lines. It can never collide with the download menu's geometry: the lift is
+       keyed to the language / cipher menu's own .show class, and the download menu
+       is guaranteed closed while either of them is open - the language link and the
+       cipher title both stopPropagation(), so the ONLY listener that still sees
+       those clicks is the capture-phase dismiss listener in index.js (capture runs
+       before the target's own handler), and it closes the download menu. The two
+       page-level menus also close each other (toggleLanguageDropdown, closeDropdowns).
+   The lift lives on :root (the html element), which is never :hovered - so the
+   condition is evaluated once per state change, inherits to every subtree, and
+   costs no page-wide recalculation (only the two menu boxes re-resolve the var).
+   It is also pure CSS: the menus already carry their own open-state class, so no
+   script has to know about the layering at all. */
+:root {
+    --menu-z-lift: 1000;
+}
+
+:root:has(.language-dropdown.show),
+:root:has(.dropdown-menu.show) {
+    --menu-z-lift: 1002;
+}
+
+.language-dropdown,
+.dropdown-menu {
+    /* Reads the lift; the download menu deliberately does not (see above). */
+    z-index: var(--menu-z-lift, 1000);
 }
 
 /* all hover effects, applied only on devices that support hovering */
