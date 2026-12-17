@@ -2211,15 +2211,19 @@ const downloadOptGzip = document.getElementById('downloadOptGzip');
 function positionDownloadMenu() {
     if (!downloadMenu) return false;
     const rect = downloadFileArea.getBoundingClientRect();
-    // Two rows + border need ~82px; if the cell hugs the viewport top there is
-    // no room above — keep the button as a plain direct download instead.
-    if (rect.width < 2 || rect.height < 2 || rect.top < 92) { closeDownloadMenu(); return false; }
-    // Rows replicate the live download cell metrics (height follows zoom/DPI)
-    downloadMenu.style.setProperty('--download-cell-h', `${rect.height}px`);
-    downloadMenu.style.left = `${rect.left}px`;
-    downloadMenu.style.width = `${rect.width}px`;
-    // Bottom edge sits flush on the group's own top border (menu has no bottom border)
-    downloadMenu.style.bottom = `${Math.max(0, window.innerHeight - rect.top)}px`;
+    const group = downloadFileArea.parentElement;
+    const sec = downloadFileArea.closest('.output-section');
+    // The menu is a pure CSS overlay now: it sets NO coordinates at all, so it can
+    // never drift from the cell at any DPR, browser zoom or iOS pinch zoom (the old
+    // fixed+JS version measured once at open time and went stale under zoom).
+    // The only thing left to decide is whether the section is tall enough to show it:
+    // .output-section keeps overflow:hidden for the collapse animation, so a menu that
+    // would poke above the section gets clipped. In that case keep the button a plain
+    // direct download - never a dead button.
+    const groupH = group ? group.getBoundingClientRect().height : rect.height + 2;
+    const menuH = rect.height * 2 + 1; // two rows + the 1px line above the first one
+    const room = sec ? sec.clientHeight - groupH : 0;
+    if (rect.width < 2 || rect.height < 2 || room < menuH) { closeDownloadMenu(); return false; }
     // Long translations in a narrow column: shrink the font instead of ellipsizing
     for (const opt of [downloadOptRaw, downloadOptGzip]) {
         if (!opt) continue;

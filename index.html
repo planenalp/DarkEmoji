@@ -196,9 +196,11 @@
                     <input type="file" id="saveFileInput" class="file-input" style="display: none;">
                 </div>
             </div>
-            <!-- Download choices live OUTSIDE .button-group (its overflow:hidden would
-                 clip an upward popup). JS aligns this menu onto the download cell. -->
+            <!-- Download choices: a grid overlay that replicates .button-group's own
+                 columns, so both option rows land on exactly the download cell's
+                 column track. No JS coordinates: see .download-dropdown in the CSS. -->
             <div class="download-dropdown" id="downloadMenu">
+                <div class="download-menu-spacer"></div>
                 <button class="download-option" id="downloadOptRaw" data-translate-key="downloadOptRaw">Download (.txt)</button>
                 <button class="download-option" id="downloadOptGzip" data-translate-key="downloadOptGzip">Download compressed (.gz)</button>
             </div>

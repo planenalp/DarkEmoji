@@ -3,6 +3,13 @@
     /* The page supports both themes: the browser picks its own canvas /
        form-control colors per active theme (see per-theme color-scheme below). */
     color-scheme: light dark;
+
+    /* Single source of truth for the button-row geometry that the download menu
+       has to match. The menu is a grid overlay that replicates .button-group's
+       column tracks, so it must sit exactly one group-height above the group's
+       top border and its rows must be exactly the cell's height. */
+    --btn-group-h: 40px;
+    --btn-row-h: calc(var(--btn-group-h) - 2px); /* group content box: 40 - 1px top - 1px bottom border */
 }
 
 [data-theme="light"] {
@@ -860,7 +867,7 @@ input[type="text"]:focus {
     bottom: 0;
     left: 0;
     right: 0;
-    height: 40px;
+    height: var(--btn-group-h);
     background: var(--input-bg);
     border-left: 1px solid var(--input-border);
     border-right: 1px solid var(--input-border);
@@ -1370,34 +1377,40 @@ input[type="text"]:focus {
     color: var(--button-active-hover-color);
 }
 
-/* ============ Download popup menu (ciphertext: raw / compressed .gz) ============
-   The menu pops up directly above the download cell and is sized to match it:
-   two option rows with the EXACT width/height/style of the cell itself, so with
-   the cell below they read as one continuous 3-row button stack at any zoom or
-   screen size. Two structural decisions:
-   1. It is positioned with position:fixed by JS (getBoundingClientRect of the
-      cell). An absolutely positioned child inside the section used to be CLIPPED
-      by .output-section's overflow:hidden (needed by the collapse animation) —
-      the popup was invisible on short screens, which looked like a dead button.
-   2. It lives outside .button-group for the same clipping reason. */
+/* ============ Download choices: a grid overlay that replicates .button-group ============
+   The menu is NOT positioned by JS. It is an absolutely positioned overlay inside
+   .output-section that replicates the button group's own grid: same containing block
+   (left:0; right:0), same 1px side borders (so its content box is byte-identical),
+   same `repeat(4, 1fr)` template. Only column 4 holds content, so both option rows
+   land on EXACTLY the download cell's column track - width and position come from the
+   same grid math the cell itself uses, at any DPR, browser zoom or pinch zoom.
+
+   This replaces two approaches that were proven wrong:
+   1. position:fixed + JS-computed left/width could not track the cell (1px overhang,
+      iOS pinch-zoom drift) because the coordinates were measured at open time only.
+   2. A menu placed INSIDE the group's grid deformed the group: its top border jumped
+      78px and the button row lost its own top line.
+   An overlay leaves the group completely untouched. */
 .download-dropdown {
-    position: fixed;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: var(--btn-group-h); /* exactly the group's top border: that border stays visible as the divider */
     z-index: 1000;
-    display: flex;
-    flex-direction: column;
-    background: var(--button-bg);
-    /* border only on top/left/right: the bottom edge abuts the button group's
-       own top border, so a bottom border would double the dividing line */
-    border: 1px solid var(--input-border);
-    border-bottom: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    box-shadow: 0 -2px 6px var(--shadow-color);
-    overflow: hidden;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    grid-template-rows: var(--btn-row-h) var(--btn-row-h);
+    /* The left border is transparent but still occupies 1px: it keeps this box's
+       content box IDENTICAL to .button-group's (1px left + 1px right border), so all
+       four column tracks match to the sub-pixel. The right border is the stack's
+       right frame, at the same pixel as the group's own. */
+    border-left: 1px solid transparent;
+    border-right: 1px solid var(--input-border);
+    background: transparent;
     opacity: 0;
     pointer-events: none;
     visibility: hidden;
-    transition: opacity 0.18s ease, background-color 0.3s ease, box-shadow 0.3s ease, visibility 0s linear 0.18s;
+    transition: opacity 0.18s ease, visibility 0s linear 0.18s;
 }
 
 .download-dropdown.show {
@@ -1407,19 +1420,33 @@ input[type="text"]:focus {
     transition-delay: 0s;
 }
 
+/* Fills columns 1-3 so the col3|col4 divider continues upward, exactly the way the
+   group's own third button draws it (border-right on the item before the last). */
+.download-menu-spacer {
+    grid-column: 1 / 4;
+    grid-row: 1 / 3;
+    border-right: 1px solid var(--input-border);
+    background: transparent;
+}
+
 .download-option {
-    /* height comes from JS (--download-cell-h = live height of the download
-       cell) so every row matches the cell exactly at any zoom */
-    flex: 0 0 auto;
-    height: var(--download-cell-h, 40px);
+    grid-column: 4;
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 100%;
     padding: 0 5px;
+    /* NO border: the box is exactly the column track = the download cell's box, so the
+       three rows share identical left/right edges and identical widths. The old 1px
+       side borders made the options 2px narrower than the cell (measured: 182.5 vs
+       184.5) which read as "the menu is narrower than the button". */
     border: none;
     border-radius: 0;
     background: var(--button-bg);
+    /* The 1px line above each row is drawn OUTSIDE the box (zero blur, zero spread) so
+       the box keeps the full track height: row 1's line is the stack's top edge, row
+       2's is the divider between the two options. A real border-top would have eaten
+       1px of row 1 and shifted its text up - the exact defect reported earlier. */
+    box-shadow: 0 -1px 0 0 var(--input-border);
     cursor: pointer;
     font-size: 14px;
     font-family: inherit;
@@ -1436,10 +1463,6 @@ input[type="text"]:focus {
     -webkit-tap-highlight-color: transparent;
     -webkit-touch-callout: none;
     outline: none !important;
-}
-
-.download-option + .download-option {
-    border-top: 1px solid var(--input-border); /* divider, like the group's column dividers */
 }
 
 /* Press feedback: instant (the 0.3s ease transition made the flash invisible
