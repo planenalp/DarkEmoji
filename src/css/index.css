@@ -1465,6 +1465,15 @@ input[type="text"]:focus {
     outline: none !important;
 }
 
+/* Rounded top corners of the stack. Costs NO row height: the 1px line above each row
+   is a box-shadow, and box-shadow follows the element's border-radius, so the line
+   curves with the corner. (A real border-top would have eaten 1px of this row and
+   shifted its text up - measured: height 38 -> 37, text centre 741.09 -> 740.59.) */
+.download-menu-spacer + .download-option {
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+}
+
 /* Press feedback: instant (the 0.3s ease transition made the flash invisible
    on quick taps — the action completed before the color started moving).
    .is-pressed is the JS pointerdown fallback for platforms with flaky :active. */
