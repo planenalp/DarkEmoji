@@ -3876,7 +3876,9 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 if (String(error && error.message || '').includes('PASSWORD_REQUIRED')) {
                     alert(window.getTranslation('alertPasswordRequired'));
                     if (startingMode === 'decrypt' && !isEncryptMode) {
-                        outputText.value = '';
+                        // The prediction stays (see restoreDecryptPrediction): a missing
+                        // password does not change the public header it is read from.
+                        restoreDecryptPrediction();
                     }
                     actionBtn.disabled = false;
                     actionBtn.classList.remove('is-loading');
@@ -3898,7 +3900,10 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 }
                 alert(`${window.getTranslation('alertDecryptError')}: ${friendlyMessage}`);
             if (startingMode === 'decrypt' && !isEncryptMode) {
-                    outputText.value = ''; // clear output only if still in decrypt mode
+                    // A wrong password (or invalid ciphertext) does not change the public
+                    // header, so the read-only prediction is just as true after the failure:
+                    // keep it (restoreDecryptPrediction re-schedules it) instead of blanking.
+                    restoreDecryptPrediction();
             }
                 // Wrong password / invalid ciphertext: also a failure; after the dialog, back to 0%
                 failProgress();
@@ -4686,6 +4691,16 @@ passwordButtons.generate.addEventListener('click', () => {
 document.getElementById('passwordForm').addEventListener('submit', function(e) {
     e.preventDefault();
 });
+
+// A FAILED decrypt (wrong password / missing password / invalid input) used to blank the
+// Output box. For a prediction that is exactly wrong - the header is public, so the
+// prediction is just as true after a failed attempt as before it. The box keeps its text;
+// re-scheduling the read-only prediction rewrites it only if something genuinely moved.
+function restoreDecryptPrediction() {
+    if (isEncryptMode) return;
+    if (decryptState.cachedOutputData || decryptState.outputBytes || decryptState.fullEncryptedOutput) return;
+    scheduleDecryptTimePrediction();
+}
 
 // Make cipherMenu globally accessible for language.js toggle/close functions
 window.cipherMenu = cipherMenu;
