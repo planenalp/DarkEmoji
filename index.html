@@ -146,7 +146,10 @@
 
         <div class="password-section">
             <form id="passwordForm" autocomplete="on" onsubmit="return false">
-                <input type="password" id="password" name="password" placeholder="Password (optional)" autocomplete="current-password" data-translate-key="passwordPlaceholder">
+                <!-- autocomplete="new-password": Chrome does NOT offer "Save password?"
+                     for a field marked as a new-password creation, which closes the
+                     autofill-save -> OK/Cancel -> RELOAD path at its source (see below). -->
+                <input type="password" id="password" name="password" placeholder="Password (optional)" autocomplete="new-password" data-translate-key="passwordPlaceholder">
                 <!-- type MUST stay "button": a "submit" input here is triggered by a bare
                      Enter keypress in the password field (the form's submit handler runs
                      preventDefault, but Chrome's "Save password?" prompt survives it and its
