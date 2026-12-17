@@ -293,19 +293,56 @@
         wrapReadOnly(HTMLTextAreaElement.prototype);
         wrapReadOnly(HTMLInputElement.prototype);
 
-        // Observe mode switches (encrypt <-> decrypt).
+        // Snapshot of the MODE THE USER CAN SEE right now (what the UI shows).
+        function uiSnapshot() {
+            var inp = document.getElementById('inputText');
+            var eb = document.getElementById('encryptBtn');
+            var db = document.getElementById('decryptBtn');
+            return {
+                ph: inp && inp.getAttribute ? inp.getAttribute('data-translate-key') : '?',
+                actE: !!(eb && eb.classList.contains('active')),
+                actD: !!(db && db.classList.contains('active'))
+            };
+        }
+        // Observe mode-button clicks at CAPTURE phase, i.e. BEFORE the page's own handler runs.
+        // Records the id of the button the user clicked and the mode/UI state at that instant.
+        window.addEventListener('click', function (e) {
+            var t = e.target && e.target.closest ? e.target.closest('#encryptBtn, #decryptBtn') : null;
+            if (t) {
+                var s = uiSnapshot();
+                push({ type: 'modeBtnClick', btn: t.id, modeBefore: !!window.isEncryptMode,
+                       ph: s.ph, actE: s.actE, actD: s.actD, stack: stack() });
+            }
+        }, true);
+
+        // Observe mode switches (encrypt <-> decrypt), including the mode we came from.
         if (typeof window.switchMode === 'function') {
             var _sm = window.switchMode;
-            window.switchMode = function (m, s) { push({ type: 'switchMode', mode: m, save: s, stack: stack() }); return _sm(m, s); };
+            window.switchMode = function (m, s) {
+                var u = uiSnapshot();
+                push({ type: 'switchMode', mode: m, save: s, from: (window.isEncryptMode ? 'encrypt' : 'decrypt'),
+                       ph: u.ph, actE: u.actE, actD: u.actD, stack: stack() });
+                return _sm(m, s);
+            };
         }
-        // Observe file drops / file picks (best-effort context).
+        // Observe file drops / file picks (best-effort context), with the internal mode at that instant.
         if (typeof window.handleFileDrop === 'function') {
             var _hfd = window.handleFileDrop;
-            window.handleFileDrop = function (e) { push({ type: 'drop', stack: stack() }); return _hfd(e); };
+            window.handleFileDrop = function (e) {
+                var u = uiSnapshot();
+                push({ type: 'drop', mode: (window.isEncryptMode ? 'encrypt' : 'decrypt'),
+                       ph: u.ph, actE: u.actE, actD: u.actD, stack: stack() });
+                return _hfd(e);
+            };
         }
         if (typeof window.onFileInputChange === 'function') {
             var _ofic = window.onFileInputChange;
-            window.onFileInputChange = function (e) { push({ type: 'filePick', stack: stack() }); return _ofic(e); };
+            window.onFileInputChange = function (e) {
+                var u = uiSnapshot();
+                push({ type: 'filePick', mode: (window.isEncryptMode ? 'encrypt' : 'decrypt'),
+                       ph: u.ph, actE: u.actE, actD: u.actD, stack: stack() });
+                return _ofic(e);
+            };
         }
 
         var _alert = window.alert;
