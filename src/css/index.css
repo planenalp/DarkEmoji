@@ -1439,6 +1439,14 @@ input[type="text"]:focus {
 
 .download-option {
     grid-column: 4;
+    /* The frame lines are box-shadow COLOUR changes (see the box-shadow below), so they
+       need box-shadow in the transition list with the very curve the output box's own
+       border uses (`border-color 0.3s ease` on the textarea / .button-group). Without it
+       the lines jumped straight to the next colour on every pointer move while the box
+       faded over 300ms - the menu looked like it reacted much faster than the box.
+       The duration and easing are deliberately byte-identical to the box's so the two
+       light up and fade out at the same rate in both directions. */
+    transition: background-color 0.3s ease, color 0.3s ease, box-shadow 0.3s ease;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1471,7 +1479,6 @@ input[type="text"]:focus {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    transition: background-color 0.3s ease, color 0.3s ease;
     color: var(--button-text);
     text-align: center;
     user-select: none;
