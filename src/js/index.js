@@ -284,6 +284,12 @@ const hideTextSpan = passwordCopyBtn.querySelector('.hide-text');
 function closeDropdowns() {
     if (cipherMenu) cipherMenu.classList.remove('show');
     if (window.languageDropdown.classList.contains('show')) window.languageDropdown.classList.remove('show'); // Call global language dropdown if exists
+    // The download choices menu belongs to the same family. Its dismiss path is the
+    // document-level click listener, but the expand / show-hide toggles call
+    // e.stopPropagation(), so that listener never fires for them and the menu stayed
+    // open while the section they sit in reflowed. Closing it here gives those buttons
+    // the same "click anywhere else ends the menu" behaviour as the rest of the page.
+    closeDownloadMenu();
 }
 
 // Function to update the combined input button state (Paste/Copy)
