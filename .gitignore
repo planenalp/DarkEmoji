@@ -27,3 +27,10 @@ Thumbs.db
 desktop.ini
 *.tmp
 *.log
+
+# === 本地双仓结构与本地专用工具（仅本地，不上公网）===
+# .git-local = 本地专用伴生仓（跟踪全目录，永无 remote）
+# 两个包装脚本是本地开发工具，不属于站点产物，故不入库
+.git-local/
+git-local.sh
+git-local.bat
