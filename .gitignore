@@ -38,3 +38,6 @@ git-local.bat
 # 无头浏览器探针的临时 profile（体积十几 MB，纯工具副产物，永不入库）
 _pp_*/
 _chrome_profile_probe/
+
+# 探针脚本的工作目录与无头浏览器 profile（_tmp_* 前缀，纯工具副产物）
+_tmp_*/
