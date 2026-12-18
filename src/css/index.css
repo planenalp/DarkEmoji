@@ -523,6 +523,38 @@ html.theme-bypass *::after {
     max-width: 800px;
     text-align: center;
     margin-top: 20px; /* Add some space above the footer */
+    /* Layout of the three footer links (About | language | GitHub).
+       Why: the language label (and About: 关于/關於/情報/정보/О программе)
+       changes width with the selected language. In the old inline-centred row
+       the middle item was dragged off the page centre for every locale
+       (measured drift -17px..+16px) and the dropdown anchored on it drifted
+       with it.
+       Now: a symmetric grid `1fr auto 1fr`. The two outer tracks are equal,
+       so the middle track's centre is the row centre = page centre for EVERY
+       label width at EVERY viewport. justify-self only ALIGNES each link
+       inside its track (end / center / start) — the links keep their natural
+       content width, so their pill boxes never stretch. The flanking links
+       hug the centre cell with the ~4px gap they always had and slide
+       outward/inward automatically as labels change length. */
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    column-gap: 4px; /* matches the old inline whitespace gap (~4.4px) */
+}
+.footer > a:first-child {
+    justify-self: end;    /* natural width, hugs the centre cell on its left */
+    min-width: 0;
+}
+.footer > a:last-child {
+    justify-self: start;  /* natural width, hugs the centre cell on its right */
+    min-width: 0;
+}
+.footer .language-selector {
+    justify-self: center; /* exact page centre, natural label width */
+    min-width: 0;
+}
+.footer a {
+    white-space: nowrap; /* labels never fold into two lines on phones */
 }
 
 .footer a {
