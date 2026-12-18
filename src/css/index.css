@@ -297,8 +297,7 @@ html.theme-bypass *::after {
 #optionIterations,
 #optionArgon2Mem,
 #optionBase,
-#optionEmojiVersion,
-#optionDummyEmoji {
+#optionEmojiVersion {
     max-width: 100%; /* Limit width to container */
     overflow-x: auto; /* Enable horizontal scroll */
     white-space: nowrap; /* Prevent button wrapping */
@@ -314,7 +313,7 @@ html.theme-bypass *::after {
 /* #optionBase { */ /* REMOVED this rule */
 /*    margin-bottom: 0; */
 /* } */
-#optionEmojiVersion, #optionDummyEmoji { /* EXTENDED selector */
+#optionEmojiVersion { /* EXTENDED selector */
     display: grid;
     grid-template-columns: repeat(15, 1fr); /* 15 tracks: rows 1-2 = 5 buttons spanning 3 tracks; last row = remaining buttons spanning 5 tracks each (spread evenly) */
     gap: 0; /* No gap between grid cells */
@@ -329,8 +328,7 @@ html.theme-bypass *::after {
 }
 
 /* Style buttons within the grid */
-#optionEmojiVersion .mode-btn-menu,
-#optionDummyEmoji .mode-btn-menu { /* EXTENDED selector */
+#optionEmojiVersion .mode-btn-menu { /* EXTENDED selector */
     border: none;
     border-radius: 0;
     border-right: 1px solid var(--input-border);
@@ -359,39 +357,32 @@ html.theme-bypass *::after {
 
 /* drop right border: last button of each row (5th and 10th in the first rows; last row ends at last-child) */
 #optionEmojiVersion .mode-btn-menu:nth-child(5n),
-#optionEmojiVersion .mode-btn-menu:last-child,
-#optionDummyEmoji .mode-btn-menu:nth-child(5n),
-#optionDummyEmoji .mode-btn-menu:last-child { /* EXTENDED selector */
+#optionEmojiVersion .mode-btn-menu:last-child { /* EXTENDED selector */
     border-right: none;
 }
 
 /* drop bottom border: the last row (from the 11th button on) */
-#optionEmojiVersion .mode-btn-menu:nth-child(n+11),
-#optionDummyEmoji .mode-btn-menu:nth-child(n+11) { /* EXTENDED selector */
+#optionEmojiVersion .mode-btn-menu:nth-child(n+11) { /* EXTENDED selector */
     border-bottom: none;
 }
 
 /* Apply top-left border radius to the very first button */
-#optionEmojiVersion .mode-btn-menu:first-child,
-#optionDummyEmoji .mode-btn-menu:first-child { /* EXTENDED selector */
+#optionEmojiVersion .mode-btn-menu:first-child { /* EXTENDED selector */
     border-top-left-radius: 6px;
 }
 
 /* Apply top-right border radius to the 5th button (end of first row) */
-#optionEmojiVersion .mode-btn-menu:nth-child(5),
-#optionDummyEmoji .mode-btn-menu:nth-child(5) { /* EXTENDED selector */
+#optionEmojiVersion .mode-btn-menu:nth-child(5) { /* EXTENDED selector */
     border-top-right-radius: 6px;
 }
 
 /* Apply bottom-left border radius to the 11th button (start of last row) */
-#optionEmojiVersion .mode-btn-menu:nth-child(11),
-#optionDummyEmoji .mode-btn-menu:nth-child(11) { /* EXTENDED selector */
+#optionEmojiVersion .mode-btn-menu:nth-child(11) { /* EXTENDED selector */
     border-bottom-left-radius: 6px;
 }
 
 /* Apply bottom-right border radius to the very last button */
-#optionEmojiVersion .mode-btn-menu:last-child,
-#optionDummyEmoji .mode-btn-menu:last-child { /* EXTENDED selector */
+#optionEmojiVersion .mode-btn-menu:last-child { /* EXTENDED selector */
     border-bottom-right-radius: 6px;
 }
 
@@ -401,8 +392,7 @@ html.theme-bypass *::after {
 #optionKdf,
 #optionIterations,
 #optionArgon2Mem,
-#optionBase
-/* .emoji-option-row */ /* Removed */ {
+#optionBase {
     border: 1px solid var(--input-border);
     border-radius: 6px;
     padding: 0; /* Remove internal padding */
@@ -429,8 +419,7 @@ html.theme-bypass *::after {
 #optionKdf .mode-btn-menu,
 #optionIterations .mode-btn-menu,
 #optionArgon2Mem .mode-btn-menu,
-#optionBase .mode-btn-menu
-/* .emoji-option-row .mode-btn-menu */ /* Removed */ {
+#optionBase .mode-btn-menu {
     /* flex: 1; */ /* REMOVED: Let JS handle width */
     border: none; /* Remove individual borders */
     border-radius: 0; /* Remove individual radius */
@@ -442,8 +431,7 @@ html.theme-bypass *::after {
 #optionKdf .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
 #optionArgon2Mem .mode-btn-menu:last-child,
-#optionBase .mode-btn-menu:last-child
-/* .emoji-option-row .mode-btn-menu:last-child */ /* Removed */ {
+#optionBase .mode-btn-menu:last-child {
     border-right: none;
 }
 
@@ -452,8 +440,7 @@ html.theme-bypass *::after {
 #optionKdf .mode-btn-menu:first-child,
 #optionIterations .mode-btn-menu:first-child,
 #optionArgon2Mem .mode-btn-menu:first-child,
-#optionBase .mode-btn-menu:first-child
-/* .emoji-option-row .mode-btn-menu:first-child */ /* Removed */ {
+#optionBase .mode-btn-menu:first-child {
     border-top-left-radius: 5px; /* Slightly less than container radius */
     border-bottom-left-radius: 5px;
 }
@@ -463,8 +450,7 @@ html.theme-bypass *::after {
 #optionKdf .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
 #optionArgon2Mem .mode-btn-menu:last-child,
-#optionBase .mode-btn-menu:last-child
-/* .emoji-option-row .mode-btn-menu:last-child */ /* Removed */ {
+#optionBase .mode-btn-menu:last-child {
     border-top-right-radius: 5px;
     border-bottom-right-radius: 5px;
 }
@@ -474,8 +460,7 @@ html.theme-bypass *::after {
 #optionKdf .mode-btn-menu:active,
 #optionIterations .mode-btn-menu:active,
 #optionArgon2Mem .mode-btn-menu:active,
-#optionBase .mode-btn-menu:active
-/* .emoji-option-row .mode-btn-menu:active */ /* Removed */ {
+#optionBase .mode-btn-menu:active {
     transform: none; /* Override scaling effect */
     /* Ensure active background/color is still applied if needed */
     background-color: var(--button-active-hover-bg); /* Use var */
@@ -1121,9 +1106,7 @@ input[type="text"]:focus {
 #optionKdf,
 #optionIterations,
 #optionArgon2Mem,
-#optionBase,
-/* Remove #optionEmojiVersion from this group, handled by .emoji-option-row */
-.emoji-option-row {
+#optionBase {
     border: 1px solid var(--input-border);
     border-radius: 6px;
     padding: 0; /* Remove internal padding */
@@ -1146,9 +1129,7 @@ input[type="text"]:focus {
 #optionKdf .mode-btn-menu,
 #optionIterations .mode-btn-menu,
 #optionArgon2Mem .mode-btn-menu,
-#optionBase .mode-btn-menu,
-/* #optionEmojiVersion .mode-btn-menu, */ /* Replace with .emoji-option-row */
-.emoji-option-row .mode-btn-menu {
+#optionBase .mode-btn-menu {
     /* flex: 1; */ /* REMOVED: Let JS handle width */
     border: none; /* Remove individual borders */
     border-radius: 0; /* Remove individual radius */
@@ -1160,9 +1141,7 @@ input[type="text"]:focus {
 #optionKdf .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
 #optionArgon2Mem .mode-btn-menu:last-child,
-#optionBase .mode-btn-menu:last-child,
-/* #optionEmojiVersion .mode-btn-menu:last-child, */ /* Replace with .emoji-option-row */
-.emoji-option-row .mode-btn-menu:last-child {
+#optionBase .mode-btn-menu:last-child {
     border-right: none;
 }
 
@@ -1171,9 +1150,7 @@ input[type="text"]:focus {
 #optionKdf .mode-btn-menu:first-child,
 #optionIterations .mode-btn-menu:first-child,
 #optionArgon2Mem .mode-btn-menu:first-child,
-#optionBase .mode-btn-menu:first-child,
-/* #optionEmojiVersion .mode-btn-menu:first-child, */ /* Replace with .emoji-option-row */
-.emoji-option-row .mode-btn-menu:first-child {
+#optionBase .mode-btn-menu:first-child {
     border-top-left-radius: 5px; /* Slightly less than container radius */
     border-bottom-left-radius: 5px;
 }
@@ -1183,9 +1160,7 @@ input[type="text"]:focus {
 #optionKdf .mode-btn-menu:last-child,
 #optionIterations .mode-btn-menu:last-child,
 #optionArgon2Mem .mode-btn-menu:last-child,
-#optionBase .mode-btn-menu:last-child,
-/* #optionEmojiVersion .mode-btn-menu:last-child, */ /* Replace with .emoji-option-row */
-.emoji-option-row .mode-btn-menu:last-child {
+#optionBase .mode-btn-menu:last-child {
     border-top-right-radius: 5px;
     border-bottom-right-radius: 5px;
 }
@@ -1196,9 +1171,7 @@ input[type="text"]:focus {
 #optionIterations .mode-btn-menu:active,
 #optionArgon2Mem .mode-btn-menu:active,
 #optionBase .mode-btn-menu:active,
-#optionEmojiVersion .mode-btn-menu:active,
-#optionDummyEmoji .mode-btn-menu:active
-/* .emoji-option-row .mode-btn-menu:active */ /* Removed */ {
+#optionEmojiVersion .mode-btn-menu:active {
     transform: none; /* Override scaling effect */
     /* Ensure active background/color is still applied if needed */
     background-color: var(--button-active-hover-bg); /* Use var */
@@ -1950,7 +1923,7 @@ input[type="text"]:focus {
     /*    display: none; */
     /* } */
 
-    #optionEmojiVersion, #optionDummyEmoji {
+    #optionEmojiVersion {
         /* Apply horizontal scroll like other options */
         max-width: 100%; /* Prevent overflow of dropdown */
         overflow-x: auto;
@@ -1985,9 +1958,8 @@ input[type="text"]:focus {
         font-size: 13px;
     }
 
-    /* emoji-version / dummy grid buttons have height:30px via ID selectors on desktop; override them to the touch height as well */
-    #optionEmojiVersion .mode-btn-menu,
-    #optionDummyEmoji .mode-btn-menu {
+    /* emoji-version grid buttons have height:30px via ID selectors on desktop; override them to the touch height as well */
+    #optionEmojiVersion .mode-btn-menu {
         height: 36px;
     }
 
@@ -2140,20 +2112,6 @@ input[type="text"]:focus {
 
 
 
-
-/* === Output Base 2048 and Emoji Version v4.0 are mutually exclusive: the
-   unavailable option is shown inverted (still clickable; JS auto-switches
-   the other side when it is clicked).
-   The color uses --bg-color: light theme = #face64 (same as the title),
-   dark theme = #000000 (unchanged).
-   ID + class selectors raise specificity above the per-row
-   #optionXxx .mode-btn-menu rules. */
-#optionBase .mode-btn-menu.option-unavailable,
-#optionBase .mode-btn-menu.option-unavailable span,
-#optionEmojiVersion .mode-btn-menu.option-unavailable,
-#optionEmojiVersion .mode-btn-menu.option-unavailable span {
-    color: var(--bg-color);
-}
 
 /* === small screens (<=480px): tighten title and spacing while keeping buttons tappable === */
 @media (max-width: 480px) {
