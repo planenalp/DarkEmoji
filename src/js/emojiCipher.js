@@ -1024,15 +1024,21 @@ let __plaintextSink = null;
 // a 128GB machine. Blob parts are managed by the browser outside the JS heap (disk-backed when
 // large), and Blob -> download/copy never needs the data on the heap again.
 class BlobbedChunkSink {
-    constructor(flushBytes) {
+    constructor(flushBytes, opts = {}) {
         this._mimeType = 'application/octet-stream';
         this._strs = [];          // pending strings (cipher mode) or [str] wrappers
         this._bytes = [];         // pending Uint8Arrays (plaintext mode)
-        this._parts = [];         // finished Blob parts (once blobifying started)
+        this._parts = [];         // finished parts (Blob or, after the switch, Uint8Array)
         this._pending = 0;        // bytes accumulated in the current pending batch
         this._total = 0;          // total bytes/chars ever pushed
         this._flushLimit = flushBytes;
         this._head = '';          // first few string chars for the preview (a 512 MiB+ Blob is unreadable)
+        // Optional: keep Blob parts below a byte budget, then switch later byte-lane flushes
+        // to Uint8Array parts in memory. Used for streamed plaintext whose final size is not
+        // known up front (compressed payloads can expand hugely).
+        this._memoryAfterBytes = (opts && opts.memoryAfterBytes) || 0;
+        this._memoryMode = false;
+        this._blobBytes = 0;
     }
     // Router-compatible: both routers call sink.push(chunk). Strings and Uint8Arrays are
     // kept in separate lanes so the finished Blob parts always have a coherent type.
@@ -1055,7 +1061,20 @@ class BlobbedChunkSink {
             this._strs = [];
         }
         if (this._bytes.length) {
-            this._parts.push(new Blob(this._bytes, { type: this._mimeType }));
+            let bytesTotal = 0;
+            for (const b of this._bytes) bytesTotal += b.length;
+            if (!this._memoryMode && this._memoryAfterBytes && this._blobBytes + bytesTotal > this._memoryAfterBytes) {
+                this._memoryMode = true;
+            }
+            if (this._memoryMode) {
+                const merged = new Uint8Array(bytesTotal);
+                let off = 0;
+                for (const b of this._bytes) { merged.set(b, off); off += b.length; }
+                this._parts.push(merged);
+            } else {
+                this._parts.push(new Blob(this._bytes, { type: this._mimeType }));
+                this._blobBytes += bytesTotal;
+            }
             this._bytes = [];
         }
         this._pending = 0;
@@ -1094,6 +1113,14 @@ const JOIN_CIPHER_CHARS = 10 * 1000 * 1000;
 // a network error). Keep any assembled Blob below this ceiling; larger outputs stay as
 // an array of small Blob parts and are streamed to disk by the UI layer instead.
 const MAX_SINGLE_BLOB_BYTES = 384 * 1024 * 1024;
+
+// Private/incognito Chromium windows keep page-created Blob storage in memory (2 GB total).
+// Streamed plaintext size is not known up front (compressed ciphertext can expand hugely),
+// so its sink starts Blob-backed (disk-backed in normal windows) and switches to Uint8Array
+// memory parts once the Blob portion would cross this line. Earlier Blob parts stay below
+// the line and remain readable; later parts never touch the Blob store. 1 GiB leaves room
+// for other small Blobs on the page.
+const PLAIN_MEMORY_SWITCH_BYTES = 1024 * 1024 * 1024;
 
 function encodeUtf8Local(str) {
   return new TextEncoder().encode(str);
@@ -1627,7 +1654,7 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
         let result;
         // Blob-backed sink again (see BlobbedChunkSink): GB plaintext must not pile up as
         // heap parts on the main thread either — past the batch limit parts become Blob parts.
-        const plainSink = streamPlainOutput ? new BlobbedChunkSink(128 * 1024 * 1024) : null;
+        const plainSink = streamPlainOutput ? new BlobbedChunkSink(128 * 1024 * 1024, { memoryAfterBytes: PLAIN_MEMORY_SWITCH_BYTES }) : null;
         plainSink && (plainSink.meta = null); // meta lives on the sink (set by plaintextMeta router)
         __plaintextSink = plainSink;
         try {

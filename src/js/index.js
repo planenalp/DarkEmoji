@@ -1150,6 +1150,30 @@ function invalidateDecryptResult() {
     try { outputCache.clearCache(); } catch (e) { /* ignore */ }
 }
 
+// Size of a decrypt output-held object (Blob, Uint8Array, or array of parts).
+function outputBytesSize(ob) {
+    if (!ob) return 0;
+    if (Array.isArray(ob)) return blobPartsBytes(ob);
+    return ob.size || ob.byteLength || 0;
+}
+
+// A new Encrypt/Decrypt click is a fresh operation: drop the current mode's previous
+// result and any large cached result of the other mode. Otherwise stale Blob parts /
+// compact buffers survive mode switches and can stack against the private-mode 2 GB
+// Blob ceiling (or double the compact memory peak). Small string results of the other
+// mode are kept; they cannot threaten the Blob ceiling.
+function releasePreviousResultCaches(startingMode) {
+    if (startingMode === 'encrypt') invalidateEncryptResult(); else invalidateDecryptResult();
+    const other = startingMode === 'encrypt' ? decryptState : encryptState;
+    const otherLarge = !!(other.outputBlob
+        || (other.outputParts && other.outputParts.length)
+        || other.outputCompact
+        || outputBytesSize(other.outputBytes) > 64 * 1024 * 1024);
+    if (otherLarge) {
+        if (startingMode === 'encrypt') invalidateDecryptResult(); else invalidateEncryptResult();
+    }
+}
+
 // Does the CURRENT input have a real completed encrypt/decrypt result behind it?
 // The live text preview counts: it runs the FULL pipeline with the real params and
 // a fresh salt, so its ciphertext is exactly what a Encrypt click would produce.
@@ -2304,10 +2328,16 @@ async function iosShareViaSheet(blob, fileName) {
 
 // ── Huge-output streaming helpers ──────────────────────────────────────────
 // Chromium fails to read/download a single Blob above ~512 MiB. Outputs bigger than
-// SAFE_SINGLE_BLOB_BYTES therefore stay as an array of Blob parts (each ~128 MiB) and
-// are written straight to a user-chosen file through the File System Access API.
+// SAFE_SINGLE_BLOB_BYTES therefore stay as an array of parts (Blob, or Uint8Array once
+// a streamed plaintext sinks switches off Blobs past 1 GiB) and are written straight to a
+// user-chosen file through the File System Access API.
+function isBlobPartItem(part) {
+    return (typeof Blob !== 'undefined' && part instanceof Blob)
+        || part instanceof Uint8Array
+        || part instanceof ArrayBuffer;
+}
 function isBlobParts(parts) {
-    return Array.isArray(parts) && parts.length > 0 && typeof Blob !== 'undefined' && parts[0] instanceof Blob;
+    return Array.isArray(parts) && parts.length > 0 && isBlobPartItem(parts[0]);
 }
 function blobPartsBytes(parts) {
     let n = 0;
@@ -2332,6 +2362,15 @@ async function writeBlobPartsToWritable(writable, parts, chunkBytes = 8 * 1024 *
             for (let off = 0; off < p.size; off += chunkBytes) {
                 const end = Math.min(off + chunkBytes, p.size);
                 await writable.write(new Uint8Array(await p.slice(off, end).arrayBuffer()));
+            }
+        } else if (p instanceof Uint8Array) {
+            for (let off = 0; off < p.length; off += chunkBytes) {
+                await writable.write(p.subarray(off, Math.min(off + chunkBytes, p.length)));
+            }
+        } else if (p instanceof ArrayBuffer) {
+            const view = new Uint8Array(p);
+            for (let off = 0; off < view.length; off += chunkBytes) {
+                await writable.write(view.subarray(off, Math.min(off + chunkBytes, view.length)));
             }
         } else if (typeof p === 'string') {
             await writable.write(p);
@@ -2821,6 +2860,17 @@ async function downloadCiphertextAsGzip(source) {
                         for (let off = 0; off < c.size; off += GZ_CHUNK) {
                             if (cancelRequested) throw new Error('GZIP_CANCELLED');
                             yield new Uint8Array(await c.slice(off, Math.min(off + GZ_CHUNK, c.size)).arrayBuffer());
+                        }
+                    } else if (c instanceof Uint8Array) {
+                        for (let off = 0; off < c.length; off += GZ_CHUNK) {
+                            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                            yield c.subarray(off, Math.min(off + GZ_CHUNK, c.length));
+                        }
+                    } else if (c instanceof ArrayBuffer) {
+                        const view = new Uint8Array(c);
+                        for (let off = 0; off < view.length; off += GZ_CHUNK) {
+                            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                            yield view.subarray(off, Math.min(off + GZ_CHUNK, view.length));
                         }
                     } else {
                         yield c;
@@ -3488,6 +3538,8 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
     
     // Record the starting mode so results are attributed correctly
     const startingMode = isEncryptMode ? 'encrypt' : 'decrypt';
+    // Release stale result caches before this operation starts accumulating new output.
+    releasePreviousResultCaches(startingMode);
     // If the previous progress bar hasn't faded out yet, reset the button highlight to play/resume
     const __staleProgressEl = startingMode === 'encrypt' ? encryptProgressElement : decryptProgressElement;
     if (__staleProgressEl) {
