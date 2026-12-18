@@ -396,23 +396,6 @@ async function callPersistentWorker(taskData, transferables = []) {
   });
 }
 
-// Cryptographically secure random integer in [0, maxExclusive)
-function secureRandomInt(maxExclusive) {
-  const n = maxExclusive >>> 0;
-  if (!n) return 0;
-  const c = getCryptoProvider();
-  if (!c) {
-    // Degrade in extreme environments (no WebCrypto) instead of throwing; modern browsers never reach here
-    return Math.floor(Math.random() * n);
-  }
-  // Rejection sampling to remove modulo bias
-  const limit = Math.floor(0x100000000 / n) * n;
-  const buf = new Uint32Array(1);
-  let v;
-  do { c.getRandomValues(buf); v = buf[0]; } while (v >= limit);
-  return v % n;
-}
-
 function getCryptoProvider() {
   if (typeof crypto !== 'undefined' && crypto && crypto.getRandomValues) return crypto;
   if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.getRandomValues) return globalThis.crypto;
@@ -1648,31 +1631,6 @@ async function base64ToUnicodeInWorker(base64String, onProgress = () => {}) {
 }
 
 /**
- * Asynchronously encode Unicode to Base64 in the Worker
- * @param {string} unicodeString The Unicode string to encode
- * @param {function} [onProgress] Optional progress callback (currently unused, kept for API stability)
- * @returns {Promise<string>} The encoded Base64 string
- */
-async function unicodeToBase64InWorker(unicodeString, onProgress = () => {}) {
-  try {
-    // Ensure the Worker is initialized
-    if (!persistentWorker) {
-      await initializePersistentWorker();
-    }
-    
-    // The persistent Worker generally handles very large strings better
-    // Use the persistent Worker for the task
-    return await callPersistentWorker({
-      task: 'unicodeToBase64Task',
-      unicodeString: unicodeString
-    }, [/* no transferables */]);
-  } catch (error) {
-    console.error("Worker Unicode-to-Base64 encode failed:", error);
-    throw error; // rethrow so upper layers can handle it
-  }
-}
-
-/**
  * Asynchronously extract the salt from an emoji string in the Worker
  * @param {string} emojiString The emoji string
  * @param {number} maxLength Max length; longer strings only process the tail
@@ -1685,7 +1643,6 @@ async function unicodeToBase64InWorker(unicodeString, onProgress = () => {}) {
 // these functions may need to be attached to the window object instead
 if (typeof window !== 'undefined') {
   window.base64ToUnicodeInWorker = base64ToUnicodeInWorker;
-  window.unicodeToBase64InWorker = unicodeToBase64InWorker;
   window.binaryToBase64InWorker = binaryToBase64InWorker;
   window.base64ToBinaryInWorker = base64ToBinaryInWorker;
   window.extractEncryptionParametersInWorker = extractEncryptionParametersInWorker;

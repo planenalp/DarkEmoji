@@ -758,7 +758,6 @@ async function hkdfExpand(ikm, info, length) {
  * ==================================================================== */
 
 const CHACHA_ALGORITHM_NAME = 'ChaCha20-Poly1305';
-const CHACHA_NONCE_LENGTH = 12;
 const CHACHA_KEY_LENGTH = 32;
 
 // undefined = not probed yet; 'raw'/'jwk' = usable native import format; null = native unavailable
@@ -1553,17 +1552,6 @@ self.onmessage = async function(e) {
       });
     }
 
-    // Advanced task: Unicode text to Base64 (UTF-8 encode)
-    else if (data.task === 'unicodeToBase64Task') {
-      const { unicodeString } = data;
-      const base64String = unicodeToBase64Worker(unicodeString);
-      self.postMessage({
-        success: true,
-        type: 'result',
-        task: 'unicodeToBase64Task',
-        result: base64String
-      });
-    }
 
     else {
       throw new Error(`Unknown task type: ${data.task}`);
@@ -1631,26 +1619,3 @@ function base64ToUnicodeWorker(base64) {
   }
 }
 
-/**
- * Advanced function: Unicode text to Base64 (built on the basic function)
- * @param {string} unicodeString The Unicode text
- * @returns {string} The Base64-encoded string
- */
-function unicodeToBase64Worker(unicodeString) {
-  try {
-    // 1. Encode the Unicode text to UTF-8 bytes
-    const encoder = new TextEncoder();
-    const bytes = encoder.encode(unicodeString);
-    
-    // 2. Convert the UTF-8 bytes to a binary string
-    let binaryString = '';
-    for (let i = 0; i < bytes.length; i++) {
-      binaryString += String.fromCharCode(bytes[i]);
-    }
-    
-    // 3. Convert the binary string to Base64
-    return binaryToBase64Worker(binaryString);
-  } catch (error) {
-    throw new Error('Worker: Failed to encode Unicode content to Base64.');
-  }
-} 
