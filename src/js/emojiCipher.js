@@ -755,7 +755,7 @@ async function preloadEmojiLibraryForCurrentVersion(versionKey) {
 /**
  * Derive the master key material for a KDF tier.
  * - PBKDF2: iterations come from the UI/header
- * - Argon2id: take KDF_PARAMS by tier (32..1024 MiB memory, t=3 / p=1)
+ * - Argon2id: take KDF_PARAMS by tier (64..2048 MiB memory, t=3 / p=1)
  * @param {string} password
  * @param {Uint8Array} kdfSalt 21 bytes: 16 salt + 4 tiers + KDF tier
  * @param {object} params Contains kdfIndex; PBKDF2 also needs iterations
