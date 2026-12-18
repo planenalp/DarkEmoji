@@ -109,7 +109,6 @@ body {
     min-height: 100vh;  /* legacy fallback */
     min-height: 100dvh; /* Use dynamic viewport height as minimum */
     /* Remove fixed height to allow body to expand naturally */
-    /* height: 100dvh; */ 
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -246,24 +245,18 @@ html.theme-bypass *::after {
     pointer-events: none;
     /* hidden and out of tab order when closed (0.3s delay to match the transition; restored instantly when open) */
     visibility: hidden;
-    /* Remove display: none */
-    /* display: none; */ 
     min-width: 300px;
     max-width: calc(100vw - 40px);
     /* scroll the menu internally when it is too tall (small screens / landscape) so options stay reachable */
     max-height: calc(100vh - 170px);
     max-height: calc(100dvh - 170px);
     overflow-y: auto;
-    /* Remove margin-top */
-    /* margin-top: 5px; */
     transition: transform 0.3s ease, opacity 0.3s ease, background-color 0.3s ease, box-shadow 0.3s ease, visibility 0s linear 0.3s;
     /* Center inline-block/inline-flex children */
     text-align: center;
 }
 
 .dropdown-menu.show {
-    /* Remove display: block */
-    /* display: block; */ 
     opacity: 1;
     transform: translateX(-50%) scale(1);
     pointer-events: auto;
@@ -310,9 +303,6 @@ html.theme-bypass *::after {
 }
 
 /* Reset margin for the last element (was #optionBase, now #optionEmojiVersion) */
-/* #optionBase { */ /* REMOVED this rule */
-/*    margin-bottom: 0; */
-/* } */
 #optionEmojiVersion { /* EXTENDED selector */
     display: grid;
     grid-template-columns: repeat(15, 1fr); /* 15 tracks: rows 1-2 = 5 buttons spanning 3 tracks; last row = remaining buttons spanning 5 tracks each (spread evenly) */
@@ -342,7 +332,6 @@ html.theme-bypass *::after {
     font-size: 14px; /* Retain original font size */
     text-align: center;
     /* Allow button to grow if needed, but auto width from grid handles sizing */
-    /* flex-grow: 1; */
     min-width: 40px; /* Add minimum width for very short labels */
     margin: 0;
 }
@@ -420,7 +409,6 @@ html.theme-bypass *::after {
 #optionIterations .mode-btn-menu,
 #optionArgon2Mem .mode-btn-menu,
 #optionBase .mode-btn-menu {
-    /* flex: 1; */ /* REMOVED: Let JS handle width */
     border: none; /* Remove individual borders */
     border-radius: 0; /* Remove individual radius */
     border-right: 1px solid var(--input-border); /* Add dividing lines */
@@ -813,7 +801,6 @@ textarea.expanded {
 
 /* Style for displaying filename in input textarea */
 textarea.filename-display {
-    /* text-align: center; */ /* horizontal centering - removed */
   }
 
 input[type="password"],
@@ -1130,7 +1117,6 @@ input[type="text"]:focus {
 #optionIterations .mode-btn-menu,
 #optionArgon2Mem .mode-btn-menu,
 #optionBase .mode-btn-menu {
-    /* flex: 1; */ /* REMOVED: Let JS handle width */
     border: none; /* Remove individual borders */
     border-radius: 0; /* Remove individual radius */
     border-right: 1px solid var(--input-border); /* Add dividing lines */
@@ -1179,11 +1165,6 @@ input[type="text"]:focus {
 }
 
 /* Remove the general :active scaling for .mode-btn-menu as it's handled above or not desired */
-/* .mode-btn-menu:active { */
-/*    background-color: var(--button-active-hover-bg) !important; */
-/*    color: var(--button-active-hover-color); */
-/*    transform: scale(0.95); */
-/* } */
 
 .mode-btn-menu span {
     font-weight: 500;
@@ -1307,7 +1288,6 @@ input[type="text"]:focus {
 }
 
 .language-dropdown {
-    /* display: none; */ /* Hidden by default - REMOVED for transition */
     position: absolute;
     bottom: 100%; /* Position above the link */
     left: 50%;
@@ -1330,7 +1310,6 @@ input[type="text"]:focus {
 }
 
 .language-dropdown.show {
-    /* display: block; */ /* Show when active - REMOVED for transition */
     opacity: 1;
     transform: translateX(-50%) scale(1);
     pointer-events: auto;
@@ -1842,7 +1821,6 @@ input[type="text"]:focus {
     .container {
         padding: 10px;
         margin-bottom: 0; /* Prevent extra space at bottom on mobile */
-        /* min-height: 360px; */
         /* body padding 10px + Title 60px + Subtitle 30px+ Subtitle bottom 10px + container bottom 10px = 120px */
         min-height: calc(100vh - 120px);
         min-height: calc(100dvh - 120px);
@@ -1917,11 +1895,6 @@ input[type="text"]:focus {
         -ms-overflow-style: none; /* Hide scrollbar in IE/Edge */
     }
     /* Optional: Hide WebKit scrollbar */
-    /* #optionAlgorithm::-webkit-scrollbar, */
-    /* #optionIterations::-webkit-scrollbar, */
-    /* #optionBase::-webkit-scrollbar { */
-    /*    display: none; */
-    /* } */
 
     #optionEmojiVersion {
         /* Apply horizontal scroll like other options */
@@ -1931,7 +1904,6 @@ input[type="text"]:focus {
         display: grid; 
         /* Keep grid-template-columns: repeat(15, 1fr); from base style */
         /* Remove width: auto; to allow content to define scrollable width */
-        /* width: auto; */ 
         /* Keep centering and margin */
         margin: 0 auto 10px auto; 
         /* Keep border/radius/etc. from base style */
@@ -1940,9 +1912,6 @@ input[type="text"]:focus {
         -ms-overflow-style: none; /* Hide scrollbar in IE/Edge */
     }
     /* Optional: Hide WebKit scrollbar for emoji grid too */
-    /* #optionEmojiVersion::-webkit-scrollbar { */
-    /*    display: none; */
-    /* } */
 
     #defaultCustomSwitch {
         margin-bottom: 15px;
