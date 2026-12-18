@@ -84,7 +84,6 @@ const passwordButtons = {
 
 // Mode state
 let isEncryptMode = true;
-let isCopying = false; // Flag to prevent expansion during copy
 
 // Smallest Emoji version per base (measured over the 13 libraries: min average bytes of the cheapest baseN glyphs).
 // On ties pick the oldest version (same size, but older = better compatibility):
@@ -259,20 +258,6 @@ const passwordCopyBtn = document.getElementById('passwordCopy');
 const emptyTextSpan = passwordCopyBtn.querySelector('.empty-text');
 const showTextSpan = passwordCopyBtn.querySelector('.show-text');
 const hideTextSpan = passwordCopyBtn.querySelector('.hide-text');
-
-// Language Elements - REMOVED (Moved to language.js)
-// const languageLink = document.getElementById('languageLink');
-// const languageDropdown = document.getElementById('languageDropdown');
-// const languageOptions = languageDropdown.querySelectorAll('.language-option');
-
-// Translations - REMOVED (Moved to language.js)
-// const translations = { ... };
-
-// Language State - REMOVED (Managed in language.js)
-// let currentLanguage = localStorage.getItem('language') || 'en';
-
-// Helper function to get translation - REMOVED (Now global: window.getTranslation)
-// function getTranslation(key, lang = currentLanguage) { ... }
 
 // Function to set the language - REMOVED (Now global: window.setLanguage)
 // function setLanguage(lang) { ... }
@@ -587,10 +572,6 @@ document.addEventListener('click', (e) => {
     }
 
     // Close language menu if click is outside language selector AND not the language link itself
-    // MOVED TO language.js
-    // if (window.languageDropdown && window.languageLink && !target.closest('.language-selector') && !target.isEqualNode(window.languageLink)) {
-    //     window.languageDropdown.classList.remove('show');
-    // }
 });
 
 // Mode switch functionality
@@ -1043,7 +1024,7 @@ async function updateDecryptTimePrediction() {
     const params = await window.extractEncryptionParametersInWorker(head, () => {});
     if (seq !== __decPredictSeq) return;                       // input moved on, drop it
     const header = params && params.header;
-    // Fail-closed: not a valid v6 envelope (or an unsupported version/index) => no line,
+    // Fail-closed: not a valid v7 envelope (or an unsupported version/index) => no line,
     // no alert. A plain .txt upload therefore stays completely silent.
     if (!header || !(header.bodyLength > 0)) return;
 
@@ -1327,10 +1308,6 @@ encryptBtn.addEventListener('click', () => {
         actionBtn.click(); 
         // --- End Modification ---
 
-        // REMOVED: Redundant requestSubmit, handled by actionBtn handler
-        // if (password.value) {
-        //     document.getElementById('passwordForm').requestSubmit();
-        // }
     } else {
         switchMode('encrypt');
     }
@@ -1372,10 +1349,6 @@ decryptBtn.addEventListener('click', () => {
         actionBtn.click(); 
         // --- End Modification ---
 
-        // REMOVED: Redundant requestSubmit, handled by actionBtn handler
-        // if (password.value) {
-        //     document.getElementById('passwordForm').requestSubmit();
-        // }
     } else {
         switchMode('decrypt');
     }
@@ -3620,7 +3593,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     selectedIterations: getSelectedOptionValue('iterations'),
                     selectedBase: getSelectedOptionValue('base'),
                     selectedKdf: getSelectedOptionValue('kdf'),
-        selectedKdf: getSelectedOptionValue('kdf'),
                     selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
                 };
                 // console.log("Using encryption options:", encryptionOptions);
@@ -3804,7 +3776,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     selectedIterations: getSelectedOptionValue('iterations'),
                     selectedBase: getSelectedOptionValue('base'),
                     selectedKdf: getSelectedOptionValue('kdf'),
-        selectedKdf: getSelectedOptionValue('kdf'),
                     selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
                 };
             
@@ -4435,8 +4406,6 @@ function prefersReducedMotion() {
 
 
 
-let scrollTimeoutId = null;
-
 // Store the resize handler reference for removal
 let currentViewportResizeHandler = null;
 let elementWithActiveResizeListener = null;
@@ -4762,27 +4731,6 @@ function restoreDecryptPrediction() {
 window.cipherMenu = cipherMenu;
 
 // --- Helper Functions for Unicode Safe Base64 ---
-// Old synchronous version, kept as a fallback
-function _unicodeToBase64_sync(str) {
-    try {
-        // 1. Encode string to UTF-8 bytes
-        const encoder = new TextEncoder();
-        const uint8Array = encoder.encode(str);
-        // 2. Convert Uint8Array to a binary string (char codes match byte values)
-        let binaryString = '';
-        uint8Array.forEach(byte => {
-            binaryString += String.fromCharCode(byte);
-        });
-        // 3. Encode binary string to Base64
-        return btoa(binaryString);
-    } catch (error) {
-        console.error("Error encoding Unicode to Base64:", error);
-        // Re-throw to allow caller-specific error handling (e.g., showing an alert)
-        throw new Error('Failed to encode content to Base64.'); 
-    }
-}
-
-// Old synchronous version, kept as a fallback
 function _base64ToUnicode_sync(base64) {
     try {
         // 1. Decode Base64 to binary string
@@ -4800,23 +4748,6 @@ function _base64ToUnicode_sync(base64) {
         console.error("Error decoding Base64 to Unicode:", error);
          // Re-throw to allow caller-specific error handling
         throw new Error('Failed to decode Base64 content.');
-    }
-}
-
-// Async Worker version - this is the primary function
-async function unicodeToBase64(str) {
-    try {
-        // Check whether window.unicodeToBase64InWorker exists
-        if (typeof window.unicodeToBase64InWorker === 'function') {
-            return await window.unicodeToBase64InWorker(str);
-        } else {
-            console.warn("Worker unicodeToBase64InWorker unavailable, falling back to sync");
-            return _unicodeToBase64_sync(str);
-        }
-    } catch (error) {
-        console.error("Worker Unicode-to-Base64 failed:", error);
-        console.warn("Falling back to the sync version");
-        return _unicodeToBase64_sync(str);
     }
 }
 
@@ -4846,27 +4777,6 @@ inputText.addEventListener('input', () => {
     updateInputButtonState(); 
     // Original logic for resetting other buttons (if any) can remain
     
-});
-
-outputText.addEventListener('input', () => {
-});
-
-// Add keyboard listeners so the cursor stays visible when arrow keys move it
-inputText.addEventListener('keyup', (e) => {
-    // Only listen for keys that move the cursor: arrows, Home, End, PageUp, PageDown
-    const cursorMovementKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'];
-});
-
-outputText.addEventListener('keyup', (e) => {
-    // Only listen for keys that move the cursor: arrows, Home, End, PageUp, PageDown
-    const cursorMovementKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'];
-});
-
-// Keep the cursor visible when the textarea is clicked
-inputText.addEventListener('click', () => {
-});
-
-outputText.addEventListener('click', () => {
 });
 
 
