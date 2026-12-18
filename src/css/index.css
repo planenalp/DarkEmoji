@@ -2267,6 +2267,12 @@ input[type="text"]:focus {
     box-shadow: 0 4px 12px var(--shadow-color);
     opacity: 0;
     transition: opacity 0.2s;
+    /* MUST stay click-through (inherited from the container's pointer-events:
+       none): the toast sits top-center right over the title / mode-button row,
+       so an interactive toast would swallow those clicks for its whole
+       lifetime. The hover-pause countdown is therefore implemented by
+       coordinate hit-testing on document pointermove in showToast, NOT by
+       pointerenter on the element. */
 }
 
 .dark-emoji-toast.visible {

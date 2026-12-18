@@ -1312,7 +1312,7 @@ encryptBtn.addEventListener('click', () => {
     if (isEncryptMode) {
         collapseAllTextareas();
         if (!inputText.value.trim()) {
-            alert(window.getTranslation('alertNoInput')); // Use global translation
+            notify('alertNoInput'); // Use global translation
             return;
         }
         // --- MODIFIED: Trigger action button click instead of showing JSON ---
@@ -1332,7 +1332,7 @@ decryptBtn.addEventListener('click', () => {
     if (!isEncryptMode) {
         collapseAllTextareas();
         if (!inputText.value.trim()) {
-            alert(window.getTranslation('alertNoInput')); // Use global translation
+            notify('alertNoInput'); // Use global translation
             return;
         }
         
@@ -1392,7 +1392,7 @@ async function copyInputToClipboard() {
         return true; // Indicate success
     } catch (err) {
         console.error('Failed to copy input text: ', err);
-        alert(window.getTranslation('alertCopyTextFailed'));
+        notify('alertCopyTextFailed');
         
         // Remove loading state on error too
         inputPasteBtn.classList.remove('is-processing');
@@ -1491,13 +1491,13 @@ async function pasteFromClipboard(textarea) {
             console.error('Failed to paste password: ', err);
              // Avoid alert if it's just a lack of text/permission denied gracefully
             if (!err.message.includes('permission')) { 
-                alert(window.getTranslation('alertPastePasswordFailed')); 
+                notify('alertPastePasswordFailed'); 
             }
         } else {
             console.error('Failed to paste text: ', err);
             // Avoid alert if it's just a lack of text/permission denied gracefully
             if (!err.message.includes('permission')) { 
-                alert(window.getTranslation('alertPasteTextFailed')); 
+                notify('alertPasteTextFailed'); 
             }
         }
         return false; // Indicate failure
@@ -1718,7 +1718,7 @@ outputButtons.copy.addEventListener('click', async () => {
             // Chunked/blobified ciphertext (large file) can't be joined into one string; treat as "too long"
             if (isEncryptMode && ((encryptState.outputChunks && encryptState.outputChunks.length) || encryptState.outputBlob)) {
                 outputButtons.copy.classList.remove('is-processing');
-                alert(window.getTranslation('alertCopyTooLarge', encryptState.cipherTotalLength || 0));
+                notify('alertCopyTooLarge', encryptState.cipherTotalLength || 0);
                 return;
             }
 
@@ -1753,7 +1753,7 @@ outputButtons.copy.addEventListener('click', async () => {
             // so guide the user to download a file and drag it into the decrypt window instead.
             if (isEncryptMode && textToCopy.length > INLINE_CIPHER_LIMIT) {
                 outputButtons.copy.classList.remove('is-processing');
-                alert(window.getTranslation('alertCopyTooLarge', textToCopy.length));
+                notify('alertCopyTooLarge', textToCopy.length);
                 return;
             }
 
@@ -1820,7 +1820,7 @@ outputButtons.copy.addEventListener('click', async () => {
                 setTimeout(() => outputButtons.copy.classList.remove('is-success'), 500);
             } catch (fallbackErr) {
                 console.error('Fallback copy also failed:', fallbackErr);
-                alert(window.getTranslation('alertCopyFailed'));
+                notify('alertCopyFailed');
                 outputButtons.copy.classList.remove('is-processing');
             }
         }
@@ -2007,7 +2007,7 @@ async function handleFileDrop(e) {
                 if (isEncryptMode) scheduleEncryptedSizePrediction();
                     } catch (error) {
                 console.error('Error processing file:', error);
-                         if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
+                         if (!isStopError(error)) notify('alertReadFileError', error.message || String(error));
                          inputText.value = '';
                          inputText.readOnly = false;
                          inputText.classList.remove('filename-display');
@@ -2033,7 +2033,7 @@ async function handleFileDrop(e) {
                     scheduleDecryptTimePrediction();
                     } catch (error) {
                     console.error('Error processing file:', error);
-                    if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
+                    if (!isStopError(error)) notify('alertReadFileError', error.message || String(error));
                     inputText.value = '';
                         inputText.readOnly = false;
                         inputText.classList.remove('filename-display');
@@ -2044,7 +2044,7 @@ async function handleFileDrop(e) {
                     }
             } else {
                 // Show the "unsupported file type" error for anything that is not .txt / .gz
-                alert(window.getTranslation('alertFileTypeNotTxt'));
+                notify('alertFileTypeNotTxt');
                 inputText.value = '';
                 inputText.readOnly = false;
                 inputText.classList.remove('filename-display');
@@ -2086,7 +2086,7 @@ async function onFileInputChange(e) {
                 if (isEncryptMode) scheduleEncryptedSizePrediction();
                     } catch (error) {
                 console.error('Error processing file:', error);
-                         if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
+                         if (!isStopError(error)) notify('alertReadFileError', error.message || String(error));
                         inputText.value = '';
                         inputText.readOnly = false;
                         inputText.classList.remove('filename-display');
@@ -2118,7 +2118,7 @@ async function onFileInputChange(e) {
                     scheduleDecryptTimePrediction();
                     } catch (error) {
                     console.error('Error processing file:', error);
-                         if (!isStopError(error)) alert(window.getTranslation('alertReadFileError', error.message || String(error)));
+                         if (!isStopError(error)) notify('alertReadFileError', error.message || String(error));
                          inputText.value = '';
                          inputText.readOnly = false;
                          inputText.classList.remove('filename-display');
@@ -2129,7 +2129,7 @@ async function onFileInputChange(e) {
             }
         } else {
                 // Show the "unsupported file type" error for anything that is not .txt / .gz
-                alert(window.getTranslation('alertFileTypeNotTxt'));
+                notify('alertFileTypeNotTxt');
                 inputText.value = '';
                         inputText.readOnly = false;
                         inputText.classList.remove('filename-display');
@@ -2323,7 +2323,7 @@ async function downloadBlobCiphertext(blob) {
         setTimeout(() => downloadFileArea.classList.remove('is-processing'), 600);
     } catch (e) {
         console.error('Blob download failed:', e);
-        alert(window.getTranslation('alertDownloadFailed'));
+        notify('alertDownloadFailed');
         downloadFileArea.classList.remove('is-processing');
     }
 }
@@ -2358,7 +2358,7 @@ async function downloadChunkedCiphertext(chunks) {
         setTimeout(() => downloadFileArea.classList.remove('is-processing'), 600);
     } catch (e) {
         console.error('Chunked download failed:', e);
-        alert(window.getTranslation('alertDownloadFailed'));
+        notify('alertDownloadFailed');
         downloadFileArea.classList.remove('is-processing');
     }
 }
@@ -2835,7 +2835,7 @@ async function downloadCiphertextAsGzip(source) {
         resetBarToZero();
         dismissBarAfterReset(700);
         downloadFileArea.classList.remove('is-processing');
-        alert(window.getTranslation('alertDownloadFailed'));
+        notify('alertDownloadFailed');
     }
 }
 
@@ -2859,11 +2859,11 @@ if (downloadOptGzip) downloadOptGzip.addEventListener('click', (e) => {
     if (!src) {
         // Same rule as the raw path: input changed and nothing was re-encrypted
         // (empty page keeps the classic "nothing to download" copy).
-        showToast(window.getTranslation(downloadBlockKey()), 'warning');
+        notify(downloadBlockKey());
         return;
     }
     if (typeof CompressionStream === 'undefined') {
-        alert(window.getTranslation('alertGzipUnsupported'));
+        notify('alertGzipUnsupported');
         return;
     }
     downloadCiphertextAsGzip(src);
@@ -2920,7 +2920,7 @@ function performDownloadRaw() {
             // completed Encrypt/Decrypt run for the CURRENT input may be downloaded —
             // otherwise toast + stop, never auto-run the job the user did not click.
             if (!hasRealResultForCurrentInput()) {
-                showToast(window.getTranslation(downloadBlockKey()), 'warning');
+                notify(downloadBlockKey());
                 if (hadPendingPreview && isEncryptMode && !encryptState.cachedInputData) scheduleLiveEmojiPreview();
                 downloadFileArea.classList.remove('is-processing');
                 return;
@@ -2970,7 +2970,7 @@ function performDownloadRaw() {
             
             if (!contentToDownload && !binaryBytes && !binaryParts && !binaryBlob) {
                 // If there is nothing to download, show a hint
-        alert(window.getTranslation('alertNoContentToDownload'));
+        notify('alertNoContentToDownload');
                 downloadFileArea.classList.remove('is-processing');
         return;
     }
@@ -3161,7 +3161,7 @@ function performDownloadRaw() {
                     downloadBlob = new Blob([bytes], { type: fileType });
                 } catch (error) {
                     console.error("Base64-to-binary conversion failed:", error);
-                    alert(window.getTranslation('alertBase64ToBinaryFailed'));
+                    notify('alertBase64ToBinaryFailed');
                     downloadFileArea.classList.remove('is-processing');
                     return;
                 }
@@ -3208,7 +3208,7 @@ function performDownloadRaw() {
             
         } catch (error) {
             console.error('Download failed:', error);
-            alert(window.getTranslation('alertDownloadFailed'));
+            notify('alertDownloadFailed');
             downloadFileArea.classList.remove('is-processing');
         }
     }, 10);
@@ -3223,7 +3223,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
     if (typeof window.__sendWorkerControl === 'function') window.__sendWorkerControl('reset');
     collapseAllTextareas();
     if (!inputText.value.trim()) {
-        alert(window.getTranslation('alertNoInput')); // Use global translation
+        notify('alertNoInput'); // Use global translation
         return;
     }
     
@@ -3728,9 +3728,9 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 if (encErrMsg.startsWith('SELF_CHECK_FAILED')) {
                     // Encrypt self-check failed: rather than hand out a broken ciphertext, produce nothing
                     console.error('Encryption self-check failed:', encErrMsg);
-                    alert(window.getTranslation('alertEncryptSelfCheckFailed'));
+                    notify('alertEncryptSelfCheckFailed');
                 } else {
-                    alert(`${window.getTranslation('alertEncryptError')}: ${error.message}`);
+                    notifyRaw(`${window.getTranslation('alertEncryptError')}: ${error.message}`);
                 }
                 if (startingMode === 'encrypt' && isEncryptMode) {
                     outputText.value = ''; // clear output only if still in encrypt mode
@@ -3782,7 +3782,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
             
             // Check input validity
             if (!streamSourceForDecrypt && !inputToDecrypt.trim()) {
-                alert(window.getTranslation('alertNoInput'));
+                notify('alertNoInput');
             actionBtn.disabled = false;
             actionBtn.classList.remove('is-loading');
                 failProgress();
@@ -3922,7 +3922,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
 
                 // Ciphertext uses a password but none was entered: detected before decoding, give a clear hint
                 if (String(error && error.message || '').includes('PASSWORD_REQUIRED')) {
-                    alert(window.getTranslation('alertPasswordRequired'));
+                    notify('alertPasswordRequired');
                     if (startingMode === 'decrypt' && !isEncryptMode) {
                         // The prediction stays (see restoreDecryptPrediction): a missing
                         // password does not change the public header it is read from.
@@ -3946,7 +3946,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 } else {
                     friendlyMessage = window.getTranslation('alertDecryptInvalidCipher');
                 }
-                alert(`${window.getTranslation('alertDecryptError')}: ${friendlyMessage}`);
+                notifyRaw(`${window.getTranslation('alertDecryptError')}: ${friendlyMessage}`);
             if (startingMode === 'decrypt' && !isEncryptMode) {
                     // A wrong password (or invalid ciphertext) does not change the public
                     // header, so the read-only prediction is just as true after the failure:
@@ -3959,7 +3959,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
         }
     } catch (error) {
         console.error('Unexpected error:', error);
-        alert(`${window.getTranslation('alertUnexpectedError')}: ${error.message}`);
+        notifyRaw(`${window.getTranslation('alertUnexpectedError')}: ${error.message}`);
         failProgress();
         } finally {
         // Remove the mode's progress bar
@@ -4256,7 +4256,7 @@ async function copyPasswordToClipboard() {
         return true; // Indicate success
     } catch (err) {
         console.error('Failed to copy password: ', err);
-        alert(window.getTranslation('alertCopyPasswordFailed'));
+        notify('alertCopyPasswordFailed');
         
         // Remove loading state on error too
         passwordButtons.copy.classList.remove('is-processing');
@@ -5488,11 +5488,15 @@ function setDecryptionOptions(options) {
 // ---- showToast: lightweight floating hint ----
 // Note: this was originally called in several places but never defined,
 // so error handling threw a ReferenceError and aborted the whole operation (button stuck disabled).
-// This is a self-contained toast that auto-dismisses after 3s.
 // Styling (including the theme-aware yellow/black inversion) lives in
 // .dark-emoji-toast / #darkEmojiToastContainer in index.css, so the toast
 // repaints with the theme instead of using hardcoded colors.
-function showToast(message, type = 'info') {
+// opts (2026-12-18): { duration: ms base lifetime (default 3000),
+//   scaleByLength: true adds +1s per 25 message chars (long RU/KO copies) }.
+// Hover-pause: pointing at the toast freezes its countdown (the toast element
+// opts into pointer events, the container stays click-through); leaving resumes
+// with the remaining time. Touch devices have no hover: plain auto-dismiss.
+function showToast(message, type = 'info', opts = {}) {
     try {
         let container = document.getElementById('darkEmojiToastContainer');
         if (!container) {
@@ -5509,12 +5513,96 @@ function showToast(message, type = 'info') {
         toast.textContent = message;
         container.appendChild(toast);
         requestAnimationFrame(() => { toast.classList.add('visible'); });
-        setTimeout(() => {
+
+        let lifetime = opts.duration || 3000;
+        if (opts.scaleByLength) {
+            lifetime += Math.ceil(String(message).length / 25) * 1000;
+        }
+        let remaining = lifetime;
+        let startedAt = Date.now();
+        let timer = null;
+        let paused = false;
+        const dismiss = () => {
             toast.classList.remove('visible');
             setTimeout(() => toast.remove(), 250);
-        }, 3000);
+            unwatch();
+        };
+        const arm = () => {
+            if (timer) return;
+            paused = false;
+            startedAt = Date.now();
+            timer = setTimeout(() => { timer = null; dismiss(); }, Math.max(120, remaining));
+        };
+        arm();
+        // Hover-pause WITHOUT taking pointer events: the toast must stay
+        // click-through (it floats over the title/mode-button row), so element
+        // pointerenter/leave never fire (pointer-events:none). Hit-test the
+        // pointer against its rect on document pointermove instead.
+        const over = (e) => {
+            const r = toast.getBoundingClientRect();
+            return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+        };
+        const onMove = (e) => {
+            if (!document.contains(toast)) return;
+            if (over(e)) {
+                if (paused) return;
+                paused = true;
+                if (timer) { clearTimeout(timer); timer = null; }
+                remaining -= Date.now() - startedAt;   // keep what the user did not see
+            } else if (paused) {
+                arm();
+            }
+        };
+        const onLeave = () => { if (paused) arm(); };
+        const unwatch = () => {
+            document.removeEventListener('pointermove', onMove, true);
+            document.removeEventListener('pointerleave', onLeave, true);
+        };
+        document.addEventListener('pointermove', onMove, true);
+        document.addEventListener('pointerleave', onLeave, true);
     } catch (e) {
         console.error('showToast failed:', e);
     }
 }
 window.showToast = showToast;
+
+// ── notify(): the single alert channel (user decision 2026-12-18) ─────────────
+// Every "popup" message of the page (the 26 former alert() sites) now flows
+// through the top yellow-on-black toast, so nothing ever demands an OK click
+// again. All of them are pure notifications (the page uses ZERO confirm
+// dialogs), so nothing is lost by dropping modality.
+// Tiered lifetime (user-approved):
+//   - routine failures (copy/paste/download/read/no-input...)  -> 3s
+//   - messages the user must ACT on (file type, password required, self-check
+//     failure, gzip unsupported, base64 conversion)              -> 6s
+//   - long messages scale +1s per 25 chars (six languages: RU is verbose)
+// Hover-pause (desktop): pointing at a toast freezes its countdown; leaving
+// resumes with the remaining time — the guarantee alert() gave ("you are
+// guaranteed to see it") is preserved for pointer devices without modality.
+const NOTIFY_LONG_KEYS = new Set([
+    'alertFileTypeNotTxt', 'alertPasswordRequired', 'alertEncryptSelfCheckFailed',
+    'alertGzipUnsupported', 'alertBase64ToBinaryFailed',
+    'alertEncryptError', 'alertDecryptError', 'alertUnexpectedError'
+]);
+// Raw-message path: composites like `${getTranslation('alertEncryptError')}:
+// ${error.message}` pass the finished string. Same log + toast, 6s tier.
+function notifyRaw(message, opts = {}) {
+    try {
+        const text = String(message);
+        // Observability log (test probes read it; a capped string array, no
+        // production behaviour depends on it).
+        const a = (window.__alerts = window.__alerts || []);
+        a.push(text);
+        if (a.length > 100) a.shift();
+        showToast(text, 'warning', { duration: 6000, scaleByLength: true, ...opts });
+    } catch (e) {
+        console.error('notifyRaw failed:', e);
+    }
+}
+window.notifyRaw = notifyRaw;
+function notify(key, ...args) {
+    notifyRaw(window.getTranslation(key, ...args), {
+        duration: NOTIFY_LONG_KEYS.has(key) ? 6000 : 3000
+    });
+}
+window.notify = notify;
