@@ -420,7 +420,8 @@
         document.title = (lang === 'zh-Hans' || lang === 'zh-Hant') ? '关于 DarkEmoji' : 'About · DarkEmoji';
         const link = document.getElementById('languageLink');
         const active = document.querySelector('.language-option[data-lang="' + lang + '"]');
-        if (link && active) link.textContent = active.textContent;
+        // Button shows the language endonym; the dropdown keeps English labels.
+        if (link && active) link.textContent = active.dataset.native || active.textContent;
         document.querySelectorAll('.language-option').forEach(o => {
             o.classList.toggle('active', o.dataset.lang === lang);
         });

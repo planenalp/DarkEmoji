@@ -574,7 +574,8 @@ function setLanguage(lang, persist = true) {
     document.documentElement.lang = lang; // Update html lang attribute
     const selectedOption = languageDropdown.querySelector(`[data-lang="${lang}"]`);
     if (selectedOption) {
-        languageLink.textContent = selectedOption.textContent;
+        // Button shows the language endonym; the dropdown keeps English labels.
+        languageLink.textContent = selectedOption.dataset.native || selectedOption.textContent;
     }
 
     // Update active state for language buttons
