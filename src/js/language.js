@@ -506,7 +506,7 @@ const translations = {
         toastParamsExtractError: 'Произошла ошибка при извлечении параметров шифрования.',
         optionAlgorithmLabel: 'Алгоритм шифрования',
         optionKdfLabel: 'Деривация ключа',
-        optionArgon2MemLabel: 'Argon2id Память (MB, t=3)',
+        optionArgon2MemLabel: 'Память Argon2id (MB, t=3)',
         optionIterationsLabel: 'Число итераций',
         optionBaseLabel: 'Основание вывода',
         optionEmojiVersionLabel: 'Версия эмодзи',
