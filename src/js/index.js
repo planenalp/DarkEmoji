@@ -675,11 +675,18 @@ function switchMode(mode, saveState = true) {
     updateInputButtonState();
     updatePasswordButtonState();
     updatePasswordVisibilityState();
+    // Retire any in-flight prediction (it may finish after the mode changed and would
+    // otherwise write its text into the other mode's Output box). Pending timers are
+    // replaced by the target-mode schedule below.
+    cancelPendingPredictions();
     // Both modes keep a read-only prediction when there is no real result yet. Refresh it on
     // switch-back: releasing a large cached result on the other mode clears its Output box, and
-    // an uploaded file should then show its size/time prediction again instead of staying blank.
+    // an uploaded file or typed plaintext should then show its preview/prediction again.
     if (isEncryptMode) {
-        if (hasUploadedFile) scheduleEncryptedSizePrediction();
+        if (!hasEncryptCipherResult()) {
+            if (hasUploadedFile) scheduleEncryptedSizePrediction();
+            else if (inputText.value.trim()) scheduleLiveEmojiPreview();
+        }
     } else {
         scheduleDecryptTimePrediction();
     }
@@ -917,6 +924,9 @@ async function updateEncryptedSizePrediction() {
     if (hasEncryptCipherResult()) return;
 
     const seq = ++__predictSeq;
+    // True only while this run is still for the same mode/input and no result took the box.
+    const stillCurrent = () => isEncryptMode && seq === __predictSeq
+        && encryptState.cachedInputData === cachedInput && !hasEncryptCipherResult();
     const { baseValue } = getPredictionOptions();
     const file = encryptState.cachedInputData.file || null;
     ensureCalibration(file);
@@ -924,6 +934,7 @@ async function updateEncryptedSizePrediction() {
 
     if (file && est === undefined) {
         est = await estimateCompressedBytes(file);
+        if (!stillCurrent() || !encryptState.cachedInputData) return;
         encryptState.cachedInputData.estimatedCompressed = est;
     }
     if (est === undefined) {
@@ -933,7 +944,7 @@ async function updateEncryptedSizePrediction() {
             : new TextEncoder().encode(cachedInput.data || '').length;
         est = { payload: rawLen + 6 + (String(cachedInput.filename || '').length * 3), skipCompress: false };
     }
-    if (seq !== __predictSeq) return; // changed meanwhile, drop this result
+    if (!stillCurrent()) return; // input/mode moved on while awaiting
 
     const compressedBytes = est.payload;
     const glyphs = compressedBytes * 8 / Math.log2(baseValue);
@@ -946,7 +957,7 @@ async function updateEncryptedSizePrediction() {
         const headerStats = await getAlphabetStats(ENVELOPE_HEADER_ALPHABET_KEY, ENVELOPE_HEADER_BASE);
         if (headerStats && headerStats.avgBytes) headerAvgBytes = headerStats.avgBytes;
     } catch (e) { /* ignore: fall back to the default factor */ }
-    if (seq !== __predictSeq) return;
+    if (!stillCurrent()) return;
 
     const rawBytes = glyphs * avgBytes + ENVELOPE_HEADER_CHARS * headerAvgBytes;
 
@@ -979,12 +990,13 @@ async function updateEncryptedSizePrediction() {
     // Cache for the compress-download estimate shown in the menu/progress (same numbers)
     encryptState.predictedCipherBytes = rawBytes;
     encryptState.predictedGzMs = gzMs;
-    if (hasEncryptCipherResult()) return;
+    if (!stillCurrent()) return;
     if (outputText.value === text) return;
     outputText.value = text;
 }
 
 function scheduleEncryptedSizePrediction() {
+    __predictSeq++; // retire any in-flight calculation immediately, not just its timer
     if (__predictTimer) clearTimeout(__predictTimer);
     __predictTimer = setTimeout(() => { updateEncryptedSizePrediction().catch(e => console.warn('Prediction failed:', e)); }, PREDICT_DEBOUNCE_MS);
 }
@@ -1033,7 +1045,8 @@ async function updateDecryptTimePrediction() {
     if (head.trim().length < 64) return;                       // nothing to read yet
     const seq = ++__decPredictSeq;
     const params = await window.extractEncryptionParametersInWorker(head, () => {});
-    if (seq !== __decPredictSeq) return;                       // input moved on, drop it
+    if (isEncryptMode || seq !== __decPredictSeq) return;      // mode/input moved on, drop it
+    if (decryptState.fullEncryptedOutput || decryptState.cachedOutputData || decryptState.outputBytes) return;
     const header = params && params.header;
     // Fail-closed: not a valid v7 envelope (or an unsupported version/index) => no line,
     // no alert. A plain .txt upload therefore stays completely silent.
@@ -1067,10 +1080,20 @@ async function updateDecryptTimePrediction() {
 }
 
 function scheduleDecryptTimePrediction() {
+    __decPredictSeq++; // retire any in-flight calculation immediately, not just its timer
     if (__decPredictTimer) clearTimeout(__decPredictTimer);
     __decPredictTimer = setTimeout(() => {
         updateDecryptTimePrediction().catch((e) => console.warn('Decrypt prediction failed:', e));
     }, PREDICT_DEBOUNCE_MS);
+}
+
+// Drop queued and in-flight predictions for both modes. Used when the input/mode changes or
+// the box is cleared, so a slow calculation can never write stale text into the Output box.
+function cancelPendingPredictions() {
+    if (__predictTimer) { clearTimeout(__predictTimer); __predictTimer = null; }
+    if (__decPredictTimer) { clearTimeout(__decPredictTimer); __decPredictTimer = null; }
+    __predictSeq++;
+    __decPredictSeq++;
 }
 
 // Preview/prediction text depends on the language: language.js calls this after a language switch
@@ -1089,7 +1112,7 @@ function invalidateEncryptResult() {
     encryptState.predictedCipherBytes = 0;
     encryptState.predictedGzMs = 0;
     encryptState.output = '';
-    try { outputCache.setOriginalText(''); } catch (e) { /* ignore */ }
+    try { outputCache.clearCacheFor('encrypt'); } catch (e) { /* ignore */ }
 }
 
 // Called when encryption options (algorithm/iterations/base/library/preset) actually change.
@@ -1098,6 +1121,7 @@ function onEncryptionOptionsChanged() {
     if (!isEncryptMode) return;
     // The old ciphertext corresponds to old parameters; treat it as stale
     invalidateEncryptResult();
+    outputText.value = ''; // drop the stale ciphertext/preview; prediction or live preview refills it
     __livePreviewActive = false;
     if (encryptState.cachedInputData) {
         // File uploaded: don't auto re-encrypt (could be hundreds of MB); re-show the size prediction instead
@@ -1121,22 +1145,37 @@ function scheduleLiveEmojiPreview() {
 
 // Called before copy/download: cancel the queued preview and wait for the in-flight one,
 // so the exported content matches what is displayed (not overwritten mid-export by a new-salt result).
-// Clearing input also clears output so stale results don't linger in the output box
+// Clearing input discards the uploaded file cache, queued/in-flight predictions, and the
+// current mode's result, so nothing can "come back" after switch-back or clear.
 function onInputCleared() {
     outputText.value = '';
     __livePreviewToken++;
     if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
     __livePreviewActive = false;
+    cancelPendingPredictions();
+    const currentState = isEncryptMode ? encryptState : decryptState;
+    currentState.cachedInputData = null;
+    currentState.input = '';
     if (isEncryptMode) {
         invalidateEncryptResult();
     } else {
-        decryptState.cachedOutputData = null;
-        decryptState.outputBytes = null;
-        decryptState.fullEncryptedOutput = null;
-        decryptState.output = '';
-        try { outputCache.setOriginalText(''); } catch (e) { /* ignore */ }
+        invalidateDecryptResult();
     }
     outputButtons.copy.classList.remove('is-success');
+}
+
+// A new file was chosen (or the old input is being replaced): retire queued/in-flight
+// previews and predictions, drop the stale result, and blank the Output box immediately.
+function beginFreshInput() {
+    cancelPendingPredictions();
+    __livePreviewToken++;
+    if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
+    __livePreviewActive = false;
+    outputText.value = '';
+    const currentState = isEncryptMode ? encryptState : decryptState;
+    currentState.cachedInputData = null;
+    currentState.input = '';
+    if (isEncryptMode) invalidateEncryptResult(); else invalidateDecryptResult();
 }
 
 // Decrypt twin of invalidateEncryptResult(): a NEW ciphertext arrived, so the previous
@@ -1144,15 +1183,14 @@ function onInputCleared() {
 // file's read-only prediction. Without this, a finished decrypt keeps the Output-box
 // guard (updateDecryptTimePrediction's "a finished decryption already owns the box")
 // latched and the new upload shows no prediction until the input is cleared by hand.
-// The Output box is NOT blanked here: the prediction replaces the stale text as soon
-// as it is ready, so the swap is seamless.
+// Callers that change the input clear the Output box separately so no stale text stays.
 function invalidateDecryptResult() {
     __decPredictSeq++;                       // retire any in-flight prediction
     decryptState.cachedOutputData = null;
     decryptState.outputBytes = null;
     decryptState.fullEncryptedOutput = null;
     decryptState.output = '';
-    try { outputCache.clearCache(); } catch (e) { /* ignore */ }
+    try { outputCache.clearCacheFor('decrypt'); } catch (e) { /* ignore */ }
 }
 
 // Size of a decrypt output-held object (Blob, Uint8Array, or array of parts).
@@ -1863,10 +1901,17 @@ outputButtons.clear.addEventListener('click', () => {
         container.classList.remove('output-expanded');
     }
     clearTextarea(outputText);
-    
-    // Clear the current mode's output cache
-    outputCache.clearCache();
-    
+
+    // Clearing the Output box discards the current mode's result too: otherwise the hidden
+    // result would stay downloadable/copyable while the box looks empty, and large buffers
+    // would stay in memory. Pending previews/predictions are retired so the box stays empty
+    // until the input changes or a mode switch re-shows the read-only prediction/preview.
+    cancelPendingPredictions();
+    __livePreviewToken++;
+    if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
+    __livePreviewActive = false;
+    if (isEncryptMode) invalidateEncryptResult(); else invalidateDecryptResult();
+
     outputText.blur();
     
     // Use the new scroll function
@@ -1893,6 +1938,7 @@ inputText.addEventListener('input', () => {
     if (isEncryptMode) {
         // Input changed: the previous ciphertext is stale; switch to live preview
         invalidateEncryptResult();
+        outputText.value = '';
         __livePreviewActive = false;
         scheduleLiveEmojiPreview();
     } else {
@@ -1900,8 +1946,10 @@ inputText.addEventListener('input', () => {
         // No option is written here — parameters keep being auto-applied by the
         // decrypt run itself (the click-time extraction).
         // A new ciphertext in the box makes the previous DECRYPT result stale; drop it
-        // (and any in-flight prediction) so the box is free for the new file's prediction.
+        // (and any in-flight prediction) so stale output cannot linger if the new input
+        // turns out not to be a valid envelope (no prediction will be written).
         invalidateDecryptResult();
+        outputText.value = '';
         scheduleDecryptTimePrediction();
     }
 });
@@ -1960,8 +2008,12 @@ password.addEventListener('input', () => {
     // Save the password to the current mode's state
     if (isEncryptMode) {
         encryptState.password = password.value;
-        // The password participates in key derivation: previous results are invalid
+        // The password participates in key derivation: previous results are invalid.
+        // A prediction-only box stays as is; a real ciphertext/live preview is cleared
+        // and recomputed.
+        const hadResult = hasEncryptCipherResult();
         invalidateEncryptResult();
+        if (hadResult) outputText.value = '';
         __livePreviewActive = false;
         if (encryptState.cachedInputData) {
             scheduleEncryptedSizePrediction();
@@ -1972,8 +2024,15 @@ password.addEventListener('input', () => {
         decryptState.password = password.value;
         // The password participates in key derivation: a result made with the old
         // password must no longer be downloadable (applyPasswordValue dispatches
-        // 'input', so paste/generate paths land here too)
+        // 'input', so paste/generate paths land here too). Clear old plaintext from
+        // the box and restore the read-only header prediction; a box that already
+        // shows only that prediction (no result) is kept as is.
+        const hadResult = !!(decryptState.fullEncryptedOutput || decryptState.cachedOutputData || decryptState.outputBytes);
         invalidateDecryptResult();
+        if (hadResult) {
+            outputText.value = '';
+            scheduleDecryptTimePrediction();
+        }
     }
 });
 
@@ -2012,11 +2071,9 @@ async function handleFileDrop(e) {
         const fileName = file.name;
         const fileExtension = fileName.split('.').pop().toLowerCase();
         const currentState = isEncryptMode ? encryptState : decryptState;
-        currentState.cachedInputData = null; // Clear cache initially
         // The chosen file is the input from this moment on (read succeeds or fails):
-        // any previous encrypt/decrypt result belongs to the OLD input — drop it now
-        if (isEncryptMode) { invalidateEncryptResult(); __livePreviewActive = false; }
-        else invalidateDecryptResult();
+        // any previous result belongs to the OLD input — drop it and blank the box now.
+        beginFreshInput();
 
         if (isEncryptMode) {
             try {
@@ -2095,7 +2152,9 @@ async function onFileInputChange(e) {
         const fileName = file.name;
         const fileExtension = fileName.split('.').pop().toLowerCase();
         const currentState = isEncryptMode ? encryptState : decryptState;
-        currentState.cachedInputData = null; // Clear cache initially
+        // A picked file replaces the current input immediately (read succeeds or fails):
+        // drop the stale result, blank the Output box, and cancel pending predictions.
+        beginFreshInput();
 
         if (isEncryptMode) {
             try {
@@ -5200,10 +5259,14 @@ const outputCache = {
     },
     // Clear the current mode's cache
     clearCache() {
-        const currentCache = this.getCurrentCache();
-        currentCache.originalText = null;
-        currentCache.processedBlob = null;
-        currentCache.lastLength = 0;
+        this.clearCacheFor(isEncryptMode ? 'encrypt' : 'decrypt');
+    },
+    clearCacheFor(mode) {
+        const cache = this[mode];
+        if (!cache) return;
+        cache.originalText = null;
+        cache.processedBlob = null;
+        cache.lastLength = 0;
     },
     // Get the custom filename
     getCustomFilename() {
