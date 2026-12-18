@@ -74,7 +74,7 @@ function stringToUint8Array(str) {
 //  * Each pass only processes grapheme clusters up to (but not including) the block tail, keeping KEEP UTF-16 units back,
 //    so even if the cut lands mid-emoji (ZWJ sequences are up to ~35 units), the next block reassembles it correctly.
 //  * The bit/byte buffers carry across blocks; block boundaries need not align with byte boundaries.
-//  * The public header is at the file start: skip the fixed 24 glyphs; the v6 caller cuts segments by predicted length.
+//  * The public header is at the file start: skip the fixed 24 glyphs; the v7 caller cuts segments by predicted length.
 function createEmojiStreamDecoder(realIndices, emojiLibrary, base, cooperative = false, options = {}) {
   const bitsPerChar = Math.log2(base);
   if (!Number.isInteger(bitsPerChar)) {
@@ -222,22 +222,22 @@ async function __coopYield() {
 }
 
 
-// ======== Envelope v6: segmented AEAD, one streaming pipeline for every size ========
+// ======== Envelope v7: segmented AEAD, one streaming pipeline for every size ========
 // Body byte stream = [12B random base IV][seg0 ct||tag][seg1 ct||tag] ... [segN-1 ct||tag]
-// Each segment carries at most V6_SEGMENT_BYTES of *compressed plaintext* and its own 16B tag.
+// Each segment carries at most V7_SEGMENT_BYTES of *compressed plaintext* and its own 16B tag.
 // Nonce = baseIV[0..3] || uint64-LE segment index: the index is physically inside the nonce, so a
 // duplicated/copied segment is a nonce reuse and authentication rejects it.
-// AAD = [0xDE, 0x06] || baseIV[0..3] || uint64-LE segment index || isFinal flag: binds every segment
+// AAD = [0xDE, 0x07] || baseIV[0..3] || uint64-LE segment index || isFinal flag: binds every segment
 // to its exact position and to the end of the stream. Reordering, dropping, duplicating or truncating
 // any segment therefore fails authentication even if the nonce check alone were somehow bypassed.
 // Segment size is a protocol constant implied by the version byte (like the cost alphabet rule):
 // changing it means bumping the envelope version, not adding a header field.
-const V6_SEGMENT_BYTES = 1024 * 1024;      // 1 MiB plaintext per segment
-const V6_TAG_BYTES = 16;
-const V6_IV_BYTES = 12;
+const V7_SEGMENT_BYTES = 1024 * 1024;      // 1 MiB plaintext per segment
+const V7_TAG_BYTES = 16;
+const V7_IV_BYTES = 12;
 
-function v6SegmentNonce(baseIv, segIdx) {
-  const n = new Uint8Array(V6_IV_BYTES);
+function v7SegmentNonce(baseIv, segIdx) {
+  const n = new Uint8Array(V7_IV_BYTES);
   n.set(baseIv.subarray(0, 4), 0);
   const dv = new DataView(n.buffer);
   dv.setUint32(4, segIdx % 0x100000000, true);
@@ -245,10 +245,10 @@ function v6SegmentNonce(baseIv, segIdx) {
   return n;
 }
 
-function v6SegmentAad(baseIv, segIdx, isFinal) {
+function v7SegmentAad(baseIv, segIdx, isFinal) {
   const a = new Uint8Array(15);
   a[0] = 0xDE;
-  a[1] = 0x06;
+  a[1] = 0x07;
   a.set(baseIv.subarray(0, 4), 2);
   const dv = new DataView(a.buffer);
   dv.setUint32(6, segIdx % 0x100000000, true);
@@ -286,7 +286,7 @@ async function prepareCipher(key, algorithmName) {
             return toArrayBuffer(await crypto.subtle.encrypt(
               { name: CHACHA_ALGORITHM_NAME, iv: nonce, additionalData: aad }, nativeKey, plain));
           } catch (e) {
-            console.warn('[v6] native ChaCha encrypt failed, falling back to JS:', e && e.message);
+            console.warn('[v7] native ChaCha encrypt failed, falling back to JS:', e && e.message);
           }
         }
         return jsChaChaEncrypt(plain, rawKey, nonce, aad);
@@ -298,7 +298,7 @@ async function prepareCipher(key, algorithmName) {
               { name: CHACHA_ALGORITHM_NAME, iv: nonce, additionalData: aad }, nativeKey, ct));
           } catch (e) {
             // Same dual-path policy as v5: native failure may be a browser quirk; let JS have the final word.
-            console.warn('[v6] native ChaCha decrypt failed, trying JS:', e && e.message);
+            console.warn('[v7] native ChaCha decrypt failed, trying JS:', e && e.message);
           }
         }
         return jsChaChaDecrypt(ct, rawKey, nonce, aad);
@@ -418,7 +418,7 @@ function createDecompressSession(method) {
 // Continuous BaseN byte -> glyph encoder (the bit stream runs across segments and chunks).
 // Glyph output goes to a buffer; when it reaches CHUNK_CHARS it is flushed:
 // first through the optional self-check decoder, then posted to the main thread (big jobs)
-// or collected (small jobs). Self-check always runs in v6 (all sizes).
+// or collected (small jobs). Self-check always runs in v7 (all sizes).
 const CHUNK_CHARS = 4 * 1024 * 1024;
 // Disable only for perf comparisons; keep true in production.
 const SELF_CHECK_AFTER_ENCRYPT = true;
@@ -454,7 +454,7 @@ function createBaseNStreamer(alphabet, bitsPerChar) {
   };
 }
 
-// Self-check policy (v6.1): decode the emitted glyphs back and compare byte-for-byte against the
+// Self-check policy (v7.1): decode the emitted glyphs back and compare byte-for-byte against the
 // exact cipher bytes that produced them. Two regimes:
 //  - Cipher streams up to SC_FULL_BYTES: FULL continuous sliding-window check (every byte).
 //  - Above that (GB-scale jobs): the live check closes at the limit — always exactly at a chunk
@@ -852,7 +852,7 @@ function jsChaChaEncrypt(plaintext, key, nonce, aad) {
     throw new Error('ChaCha20-Poly1305 JS fallback not loaded (missing chacha20-poly1305.js)');
   }
   // Pass copies: @noble/ciphers holds key/nonce/AAD by reference internally.
-  // Third positional argument of @noble chacha20poly1305 is the AAD (v6 segment authentication).
+  // Third positional argument of @noble chacha20poly1305 is the AAD (v7 segment authentication).
   const cipher = impl(
     toUint8Array(key).slice(),
     toUint8Array(nonce).slice(),
@@ -875,10 +875,10 @@ function jsChaChaDecrypt(ciphertext, key, nonce, aad) {
 }
 
 // v5's one-shot ChaCha wrappers (encryptChaCha20Poly1305/decryptChaCha20Poly1305) and the
-// monolithic encryptData/decryptData were retired with envelope v6: every size now runs through
+// monolithic encryptData/decryptData were retired with envelope v7: every size now runs through
 // prepareCipher + the streaming sessions below.
 
-// ======== Envelope v6 streaming sessions ========
+// ======== Envelope v7 streaming sessions ========
 // One pipeline for every size: the main thread calls Init, then Feed(s), then Final.
 // A small input is simply "one Feed". There is no second path.
 
@@ -908,9 +908,9 @@ async function buildEncryptSession(data) {
   const cipher = await prepareCipher(key, algorithmName);
   // Test hook (same as v5's ivOverride): regression vectors inject a fixed base IV for
   // determinism. Production never passes iv here, so the CSPRNG draw always applies.
-  const baseIv = (data.iv && new Uint8Array(data.iv).length === V6_IV_BYTES)
+  const baseIv = (data.iv && new Uint8Array(data.iv).length === V7_IV_BYTES)
     ? new Uint8Array(data.iv).slice()
-    : crypto.getRandomValues(new Uint8Array(V6_IV_BYTES));
+    : crypto.getRandomValues(new Uint8Array(V7_IV_BYTES));
 
   const nameBytes = stringToUint8Array(data.filename || 'Text.txt');
   if (nameBytes.length > 0xFFFF) throw new Error('Filename too long');
@@ -920,16 +920,16 @@ async function buildEncryptSession(data) {
   containerHeader[2] = (nameBytes.length >>> 8) & 0xFF;
   containerHeader.set(nameBytes, 3);
 
-  // Compression policy (v6.1 semantics on the v6 format):
+  // Compression policy (v7.1 semantics on the v7 format):
   //  - method 0 (whitelist hint from the UI): raw stream, decided up front.
-  //  - method 2: "compress only if it pays". The first V6_PROBE_LIMIT bytes are buffered; when
+  //  - method 2: "compress only if it pays". The first V7_PROBE_LIMIT bytes are buffered; when
   //    they are complete (overflow or finalize) they are deflated once as a probe. If the probe
   //    does not shrink the payload, the WHOLE stream switches to method 0 (v5's smaller-of
   //    guarantee is preserved for every file that fits the probe, and large files are judged by
   //    their first 16 MiB — already-compressed content is uniformly uncompressible, so this
   //    matches the whole-file decision in practice). If the probe pays, a streaming deflate is
   //    started from the buffered head and the rest flows through blind (no second decision).
-  const V6_PROBE_LIMIT = 16 * 1024 * 1024;
+  const V7_PROBE_LIMIT = 16 * 1024 * 1024;
   let effectiveMethod = method;
   let compress = null;                    // streaming deflate, created when method 2 commits
   let probeBuf = (method === 2) ? [] : null; // buffered parts until the probe decides
@@ -986,8 +986,8 @@ async function buildEncryptSession(data) {
   };
 
   const emitSegment = async (plain, isFinal) => {
-    const nonce = v6SegmentNonce(baseIv, segIdx);
-    const aad = v6SegmentAad(baseIv, segIdx, isFinal);
+    const nonce = v7SegmentNonce(baseIv, segIdx);
+    const aad = v7SegmentAad(baseIv, segIdx, isFinal);
     const ct = toUint8Array(await cipher.encryptSeg(plain, nonce, aad));
     pushCipherBytes(ct);
     bodyLength += plain.length;
@@ -1005,11 +1005,11 @@ async function buildEncryptSession(data) {
         await emitSegment(pendingFull, false); // more payload follows -> definitively not final
         pendingFull = null;
       }
-      const n = Math.min(V6_SEGMENT_BYTES - segLen, bytes.length - off);
+      const n = Math.min(V7_SEGMENT_BYTES - segLen, bytes.length - off);
       segBuf.push(bytes.subarray(off, off + n));
       off += n;
       segLen += n;
-      if (segLen === V6_SEGMENT_BYTES) {
+      if (segLen === V7_SEGMENT_BYTES) {
         pendingFull = segBuf.length === 1 ? segBuf[0] : concatBytes(segBuf, segLen);
         segBuf = [];
         segLen = 0;
@@ -1031,7 +1031,7 @@ async function buildEncryptSession(data) {
     await absorbPlainBytes(new Uint8Array([0xDE, 0x02, 0])); // decided up front, no probe
   }
 
-  // One-shot deflate used purely for the pay-off probe (input bounded by V6_PROBE_LIMIT).
+  // One-shot deflate used purely for the pay-off probe (input bounded by V7_PROBE_LIMIT).
   const deflateOnce = async (bytes) => {
     const cs = new CompressionStream('deflate');
     const w = cs.writable.getWriter();
@@ -1082,7 +1082,7 @@ async function buildEncryptSession(data) {
       if (probeBuf) {
         probeBuf.push(input);
         probeBytes += input.length;
-        if (probeBytes >= V6_PROBE_LIMIT) await decideProbe();
+        if (probeBytes >= V7_PROBE_LIMIT) await decideProbe();
         return;
       }
       await pumpPlainStream(input);
@@ -1147,7 +1147,7 @@ async function buildEncryptSession(data) {
 async function buildDecryptSession(data) {
   const { key, algorithmName, baseN, realIndices, bodyLength, skipChars } = data;
   if (!(Number.isFinite(bodyLength) && bodyLength >= 1)) {
-    throw new Error(`Invalid bodyLength for v6 decrypt: ${bodyLength}`);
+    throw new Error(`Invalid bodyLength for v7 decrypt: ${bodyLength}`);
   }
   const emojiLibrary = resolveEmojiLibrary(data);
   const bitsPerChar = Math.log2(baseN);
@@ -1156,8 +1156,8 @@ async function buildDecryptSession(data) {
   const cipher = await prepareCipher(key, algorithmName);
   const dec = createEmojiStreamDecoder(realIndices, emojiLibrary, baseN, true, { skipChars: skipChars || 0 });
 
-  const N = Math.max(1, Math.ceil(bodyLength / V6_SEGMENT_BYTES));
-  const expectedBodyBytes = V6_IV_BYTES + N * V6_TAG_BYTES + bodyLength;
+  const N = Math.max(1, Math.ceil(bodyLength / V7_SEGMENT_BYTES));
+  const expectedBodyBytes = V7_IV_BYTES + N * V7_TAG_BYTES + bodyLength;
   const streamPlain = !!data.streamPlainOutput;
 
   const contentParts = [];   // held in memory only when !streamPlain
@@ -1165,7 +1165,7 @@ async function buildDecryptSession(data) {
   let filename = null;
   let isBinary = false;
 
-  let ivBuf = new Uint8Array(V6_IV_BYTES);
+  let ivBuf = new Uint8Array(V7_IV_BYTES);
   let ivFill = 0;
   let baseIv = null;
   let segIdx = 0;
@@ -1222,8 +1222,8 @@ async function buildDecryptSession(data) {
 
   const decryptSegment = async (ctBytes) => {
     const isFinal = segIdx === N - 1;
-    const nonce = v6SegmentNonce(baseIv, segIdx);
-    const aad = v6SegmentAad(baseIv, segIdx, isFinal);
+    const nonce = v7SegmentNonce(baseIv, segIdx);
+    const aad = v7SegmentAad(baseIv, segIdx, isFinal);
     let plain;
     try {
       plain = toUint8Array(await cipher.decryptSeg(ctBytes, nonce, aad));
@@ -1258,14 +1258,14 @@ async function buildDecryptSession(data) {
         return;
       }
       if (!baseIv) {
-        const n = Math.min(V6_IV_BYTES - ivFill, bytes.length - off);
+        const n = Math.min(V7_IV_BYTES - ivFill, bytes.length - off);
         ivBuf.set(bytes.subarray(off, off + n), ivFill);
         ivFill += n; off += n; decodedTotal += n;
-        if (ivFill === V6_IV_BYTES) { baseIv = ivBuf; ivBuf = null; }
+        if (ivFill === V7_IV_BYTES) { baseIv = ivBuf; ivBuf = null; }
         continue;
       }
       if (!segBuf) {
-        segTarget = Math.min(V6_SEGMENT_BYTES, bodyLength - segIdx * V6_SEGMENT_BYTES) + V6_TAG_BYTES;
+        segTarget = Math.min(V7_SEGMENT_BYTES, bodyLength - segIdx * V7_SEGMENT_BYTES) + V7_TAG_BYTES;
         segBuf = new Uint8Array(segTarget);
         segFill = 0;
       }
@@ -1424,7 +1424,7 @@ self.onmessage = async function(e) {
       }, [cipherKey]);
     }
 
-    // ======== Envelope v6: streaming encrypt (one pipeline, every size) ========
+    // ======== Envelope v7: streaming encrypt (one pipeline, every size) ========
 
     else if (data.task === 'encryptStreamInit') {
       try {
@@ -1470,7 +1470,7 @@ self.onmessage = async function(e) {
       return;
     }
 
-    // ======== Envelope v6: streaming decrypt (same pipeline, glyphs in) ========
+    // ======== Envelope v7: streaming decrypt (same pipeline, glyphs in) ========
 
     else if (data.task === 'decryptStreamInit') {
       try {

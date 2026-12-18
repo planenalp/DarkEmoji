@@ -248,7 +248,7 @@ async function forgeCipher({ password, algorithm = 'AES-256-GCM', iterations = 1
     new DataView(nonce.buffer).setBigUint64(4, BigInt(i), true);
     const isFinal = (finalIsFinalOverride !== undefined && i === N - 1) ? finalIsFinalOverride : (i === N - 1);
     const aad = new Uint8Array(15);
-    aad[0] = 0xDE; aad[1] = 0x06; aad.set(ivB.subarray(0, 4), 2);
+    aad[0] = 0xDE; aad[1] = 0x07; aad.set(ivB.subarray(0, 4), 2);
     new DataView(aad.buffer).setBigUint64(6, BigInt(i), true);
     aad[14] = isFinal ? 1 : 0;
     const ct = new Uint8Array(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, ck, pt));
@@ -786,21 +786,21 @@ async function main() {
     assertEq(res.content, 'not secret', 'no-password content');
   });
 
-  test('头字段拒绝：版本不是 0x06（v5 密文）→ null，0x06 正常解码', async () => {
+  test('头字段拒绝：版本不是 0x07（v6 密文）→ null，0x07 正常解码', async () => {
     const salt = fromHex(headerParams.salt);
     const good = env.buildEnvelopeHeaderBytes({ ...headerParams, salt });
     const goodGlyphs = env.encodeEnvelopeHeader(good, headerAlphabet);
     const decoded = env.decodeEnvelopeHeader(goodGlyphs, headerAlphabet);
-    if (decoded === null) throw new Error('legal v6 header rejected');
-    // 手工构造 v5 头（version=0x05）：解码必须返回 null（明确不兼容，不静默）
+    if (decoded === null) throw new Error('legal v7 header rejected');
+    // 手工构造 v6 头（version=0x06）：解码必须返回 null（明确不兼容，不静默）
     const fields = new Uint8Array(14);
-    fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = 0x05; fields[2] = 1;
+    fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = 0x06; fields[2] = 1;
     const bytes = new Uint8Array(30);
     bytes.set(salt, 0);
     for (let i = 0; i < 14; i++) bytes[16 + i] = fields[i] ^ env.envelopeFieldStreamByte(salt, i);
     const v5Glyphs = env.encodeEnvelopeHeader(bytes, headerAlphabet);
     if (env.decodeEnvelopeHeader(v5Glyphs, headerAlphabet) !== null) {
-      throw new Error('v5 (0x05) header not rejected');
+      throw new Error('v6 (0x06) header not rejected');
     }
   });
 

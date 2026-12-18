@@ -70,27 +70,27 @@ const optionBaseValueMap = {
 
   
 
-// ======== Envelope v6 header ========
+// ======== Envelope v7 header ========
 // Ciphertext = [public header: 24 glyphs][body: BaseN glyphs from the public cost alphabet]
 // The header is a fixed 30 bytes (240 bits = exactly 24 Base1024 glyphs), encoded with the frozen
 // header alphabet (assets/emoji/header-alphabet.json). Byte layout:
 //   [0..15] 16-byte random salt (kept plaintext)   [16..29] 14 field bytes XOR-masked by a salt-derived stream
-// Fields (after unmasking): magic 0xDE, version 0x06, flags (bit0 = has password), algorithm,
+// Fields (after unmasking): magic 0xDE, version 0x07, flags (bit0 = has password), algorithm,
 //   iteration, base, emoji-version, KDF tiers, bodyLength (uint48 little-endian).
-// v6 bodyLength semantics: total plaintext payload length (compressed stream incl. the 3-byte
+// v7 bodyLength semantics: total plaintext payload length (compressed stream incl. the 3-byte
 //   method marker, excluding IV and per-segment tags). Segment size (1 MiB) is a protocol constant
 //   implied by the version byte, so ciphertext total length = 12 + ceil(bodyLength/1MiB)*16 + bodyLength.
 // The header is not secret, but its tier bytes are folded into the KDF salt: tampering any field
-// derives a different key and fails AEAD. No backward compatibility (by design): any version != 0x06,
+// derives a different key and fails AEAD. No backward compatibility (by design): any version != 0x07,
 const ENVELOPE_MAGIC_HI = 0xDE;
-const ENVELOPE_VERSION = 0x06;
+const ENVELOPE_VERSION = 0x07;
 const ENVELOPE_HEADER_BYTES = 30;
 const ENVELOPE_HEADER_BASE = 1024;
 const ENVELOPE_HEADER_BITS_PER_CHAR = 10;
 const ENVELOPE_HEADER_CHARS = Math.ceil((ENVELOPE_HEADER_BYTES * 8) / ENVELOPE_HEADER_BITS_PER_CHAR); // 24
 // non-zero flags high bits, or unknown KDF tier is rejected. Full spec: notes/格式冻结与测试向量.md
 const ENVELOPE_HEADER_ALPHABET_KEY = 'header-alphabet';
-const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v6|no-password';
+const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v7|no-password';
 
 const ENVELOPE_ALGORITHM_KEYS = Object.keys(optionAlgorithmSelectionMap);
 const ENVELOPE_ITERATION_KEYS = Object.keys(optionIterationsCountMap);
@@ -98,16 +98,23 @@ const ENVELOPE_BASE_KEYS = Object.keys(optionBaseValueMap);
 // KDF tiers (index is written into the header): 0 = PBKDF2; 1..6 = Argon2id memory tiers (t=3, p=1).
 const ENVELOPE_KDF_KEYS = [
   'PBKDF2',
-  'Argon2id-32', 'Argon2id-64', 'Argon2id-128',
-  'Argon2id-256', 'Argon2id-512', 'Argon2id-1024'
+  'Argon2id-64', 'Argon2id-128', 'Argon2id-256',
+  'Argon2id-512', 'Argon2id-1024', 'Argon2id-2048'
 ];
 const KDF_PARAMS = {
-  'Argon2id-32':   { memKiB: 32768,   timeCost: 3, parallelism: 1 },
-  'Argon2id-64':   { memKiB: 65536,   timeCost: 3, parallelism: 1 },
-  'Argon2id-128':  { memKiB: 131072,  timeCost: 3, parallelism: 1 },
-  'Argon2id-256':  { memKiB: 262144,  timeCost: 3, parallelism: 1 },
-  'Argon2id-512':  { memKiB: 524288,  timeCost: 3, parallelism: 1 },
-  'Argon2id-1024': { memKiB: 1048576, timeCost: 3, parallelism: 1 }
+  'Argon2id-64':   { memKiB: 65536,    timeCost: 3, parallelism: 1 },
+  'Argon2id-128':  { memKiB: 131072,   timeCost: 3, parallelism: 1 },
+  'Argon2id-256':  { memKiB: 262144,   timeCost: 3, parallelism: 1 },
+  'Argon2id-512':  { memKiB: 524288,   timeCost: 3, parallelism: 1 },
+  'Argon2id-1024': { memKiB: 1048576,  timeCost: 3, parallelism: 1 },
+  // The argon2-browser bundle sizes its WebAssembly.Memory as
+  // initial = ceil(m/64) + 256 pages (64 KiB each), maximum = (2 GiB - 64 KiB)/page
+  // = 32767 pages. So the largest m that fits is 32511 pages = 2031.9375 MiB -
+  // the page math is the binding ceiling, not the 2 GiB cap itself. A 2048 MiB
+  // tier dies with "Memory allocation error" in EVERY browser; this tier runs at
+  // the exact page ceiling (label 2048, real 2031.94 MiB = 0.8% below, the
+  // strongest Argon2id form that is alive in a browser).
+  'Argon2id-2048': { memKiB: 2080704,  timeCost: 3, parallelism: 1 }
 };
 
 const ENVELOPE_VERSION_KEYS = [
@@ -260,7 +267,7 @@ async function doInitializePersistentWorker() {
     persistentWorker.onmessage = function(e) {
       const data = e.data;
       
-      // Streaming ciphertext chunks: route to the active v6 session sink; the legacy buffer
+      // Streaming ciphertext chunks: route to the active v7 session sink; the legacy buffer
       // only backs the retired one-shot protocol (kept for safety, normally empty).
       if (data.type === 'cipherChunk') {
         if (__cipherChunkSink) __cipherChunkSink.push(data.data);
@@ -268,7 +275,7 @@ async function doInitializePersistentWorker() {
         return;
       }
 
-      // v6 streamed plaintext (decrypt with streamPlainOutput)
+      // v7 streamed plaintext (decrypt with streamPlainOutput)
       if (data.type === 'plaintextChunk') {
         if (__plaintextSink) __plaintextSink.push(data.data);
         return;
@@ -907,7 +914,7 @@ async function callWorker(taskName, taskData, onProgress = () => {}, extraProgre
     worker.onmessage = (event) => {
       const data = event.data;
 
-      // v6 streaming messages (one-shot fallback mirrors the persistent-worker router)
+      // v7 streaming messages (one-shot fallback mirrors the persistent-worker router)
       if (data.type === 'cipherChunk') {
         if (__cipherChunkSink) __cipherChunkSink.push(data.data);
         else __pendingCipherChunks.push(data.data);
@@ -998,20 +1005,20 @@ async function callWorker(taskName, taskData, onProgress = () => {}, extraProgre
  * @returns {Promise<string>} The final encrypted emoji string.
  */
 /**
- * Encryption entry point (envelope v6).
+ * Encryption entry point (envelope v7).
  * @param {object} input Content to encrypt { filename, isBinary, text?, bytes?, base64? }
  * @param {string} password User password (may be empty)
  * @param {object} options UI options
  * @param {function(number):void} [onProgress] Progress callback
  * @returns {Promise<string|object>} Ciphertext string (chunked object for very large inputs)
  */
-// v6 streaming encrypt/decrypt share one stateful session on the persistent worker
+// v7 streaming encrypt/decrypt share one stateful session on the persistent worker
 // (Init -> Feed(s) -> Final). Glyph chunks produced mid-stream arrive as separate
 // 'cipherChunk' messages; while a session is open they are routed to this sink instead of
 // the legacy per-task buffer, so multiple feed calls can accumulate into one output.
 let __cipherChunkSink = null;
 
-// v6 streamed decrypt output: when streamPlainOutput is requested, the worker posts plaintext
+// v7 streamed decrypt output: when streamPlainOutput is requested, the worker posts plaintext
 // byte chunks ('plaintextChunk') and the container meta ('plaintextMeta') instead of returning
 // one giant result. The active session's sink collects them here.
 let __plaintextSink = null;
@@ -1147,7 +1154,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         kdfSalt[20] = params.kdfIndex;
         updateProgress('setup', 100);
 
-        // v6 streaming needs one worker for the whole session; a per-task fallback worker cannot
+        // v7 streaming needs one worker for the whole session; a per-task fallback worker cannot
         // hold session state. Persistent init itself uses the same compat loader, so there is no
         // second path to degrade to.
         if (!persistentWorker || !workerReady) {
@@ -1251,7 +1258,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         }
 
         // Public header: 30 bytes -> 24 glyphs (Base1024, frozen alphabet).
-        // v6 bodyLength = total plaintext payload length; segment count (and therefore ciphertext
+        // v7 bodyLength = total plaintext payload length; segment count (and therefore ciphertext
         // length) is derived by both sides from the version-implied 1 MiB segment size.
         const headerBytes = buildEnvelopeHeaderBytes({
             hasPassword,
@@ -1379,7 +1386,7 @@ function makeGzTextInflater() {
 }
 
 /**
- * Decryption entry point (envelope v6).
+ * Decryption entry point (envelope v7).
  * @param {string|null} finalEmojiString Full ciphertext (null for streaming decryption)
  * @param {string} password User password (may be empty)
  * @param {object} options UI options (fallback display only; the header is authoritative)
@@ -1469,7 +1476,7 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
         }, ['hkdf']);
         onProgress(26);
 
-        // 5. Decode + decrypt — one v6 pipeline for every size.
+        // 5. Decode + decrypt — one v7 pipeline for every size.
         // Both sources feed glyph text into the same session: a whole string is sliced into
         // text chunks locally; a large file is read from disk slice by slice. The worker
         // decoder skips the 24 header glyphs and cuts segments by the predicted lengths.
