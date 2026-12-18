@@ -127,7 +127,7 @@ let isDarkTheme = localStorage.getItem('theme')
     : systemPrefersDark();
 
 // State for preserving content across modes
-const encryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null, outputParts: null };
+const encryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null, outputParts: null, outputCompact: null };
 // Mirror of emojiCipher.js's MAX_SINGLE_BLOB_BYTES: Chromium cannot read/stream/download
 // one Blob above ~512 MiB (448 MiB works, 512 MiB fails with a network error). Above this
 // ceiling outputs stay as Blob parts and are streamed to disk via File System Access.
@@ -1079,6 +1079,7 @@ function invalidateEncryptResult() {
     encryptState.outputChunks = null;
     encryptState.outputBlob = null;
     encryptState.outputParts = null;
+    encryptState.outputCompact = null;
     encryptState.cipherTotalLength = 0;
     encryptState.predictedCipherBytes = 0;
     encryptState.predictedGzMs = 0;
@@ -1156,6 +1157,7 @@ function invalidateDecryptResult() {
 // downloadable (the user rule: never download the Output box's prediction text).
 function hasChunkedEncryptResult() {
     return !!(encryptState.outputBlob
+        || encryptState.outputCompact
         || (encryptState.outputParts && encryptState.outputParts.length)
         || (encryptState.outputChunks && encryptState.outputChunks.length));
 }
@@ -1268,6 +1270,7 @@ async function runLiveEmojiPreview(token) {
     encryptState.outputChunks = (isChunked && !isBlob) ? (result.chunks || []) : null;
     encryptState.outputBlob = (isBlob && result.blob) ? result.blob : null;
     encryptState.outputParts = (isBlob && result.parts) ? result.parts : null;
+    encryptState.outputCompact = (isBlob && result.compact) ? result : null;
     encryptState.cipherTotalLength = total;
     encryptState.output = outputText.value;
     if (!isChunked) {
@@ -2374,6 +2377,62 @@ async function downloadBlobPartsCiphertext(parts) {
     }
 }
 
+// Write a compact ciphertext result (huge output) as UTF-8 glyph text to the chosen file.
+// Expansion is streaming: only a few MiB of glyph bytes are live at any moment.
+async function writeCompactGlyphsToWritable(writable, result) {
+    if (result.headerChars) await writable.write(new TextEncoder().encode(result.headerChars));
+    const exp = createGlyphByteExpander(result.alphabet, result.bitsPerChar);
+    for (const part of result.compactParts) {
+        for (const c of exp.push(part)) await writable.write(c);
+    }
+    for (const c of exp.finish()) await writable.write(c);
+}
+
+// Huge ciphertext kept as compact cipher bytes: expand to glyph text while writing to disk.
+async function downloadCompactCiphertext(result) {
+    try {
+        const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
+        if (typeof window.showSaveFilePicker === 'function') {
+            const writable = await pickSaveWritable(name, [
+                { description: 'Text', accept: { 'text/plain': ['.txt'] } }
+            ]);
+            if (!writable) {
+                downloadFileArea.classList.remove('is-processing');
+                return;
+            }
+            try {
+                await writeCompactGlyphsToWritable(writable, result);
+                await writable.close();
+            } catch (e) {
+                try { await writable.abort(); } catch (e2) { /* ignore */ }
+                throw e;
+            }
+            finishDownloadUI();
+            return;
+        }
+        // Browsers without File System Access: expand into Blob parts and use an anchor download.
+        const parts = [];
+        if (result.headerChars) parts.push(new TextEncoder().encode(result.headerChars));
+        const exp = createGlyphByteExpander(result.alphabet, result.bitsPerChar);
+        for (const part of result.compactParts) for (const c of exp.push(part)) parts.push(c);
+        for (const c of exp.finish()) parts.push(c);
+        const blob = new Blob(parts, { type: 'text/plain;charset=utf-8' });
+        if (await iosShareViaSheet(blob, name)) { finishDownloadUI(); return; }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        finishDownloadUI();
+    } catch (e) {
+        console.error('Compact download failed:', e);
+        notify('alertDownloadFailed');
+        downloadFileArea.classList.remove('is-processing');
+    }
+}
+
 // Blobified-ciphertext download: the Blob is already assembled by the chunk sink during
 // encryption (never heap-resident), so this only names it and hands it to the browser.
 async function downloadBlobCiphertext(blob) {
@@ -2531,8 +2590,9 @@ async function downloadCiphertextAsGzip(source) {
     const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE).replace(/\.txt$/i, '') + '.gz';
     downloadFileArea.classList.remove('is-processing');
     downloadFileArea.classList.add('is-processing');
+    const compactSrc = (source && source.__compactCipher) ? source.__compactCipher : null;
     const sourceBlobParts = isBlobParts(source) ? source : null;
-    const streamingToFile = !!sourceBlobParts && typeof window.showSaveFilePicker === 'function';
+    const streamingToFile = !!(sourceBlobParts || compactSrc) && typeof window.showSaveFilePicker === 'function';
     let gzWritable = null;
     if (streamingToFile) {
         try {
@@ -2729,6 +2789,23 @@ async function downloadCiphertextAsGzip(source) {
 
         // Feed: async generator over the source
         async function* feedChunks() {
+            if (compactSrc) {
+                // Expand compact cipher bytes to UTF-8 glyph text on the fly.
+                const exp = createGlyphByteExpander(compactSrc.alphabet, compactSrc.bitsPerChar);
+                if (compactSrc.headerChars) yield new TextEncoder().encode(compactSrc.headerChars);
+                for (const part of compactSrc.compactParts) {
+                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    for (const c of exp.push(part)) {
+                        if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                        yield c;
+                    }
+                }
+                for (const c of exp.finish()) {
+                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    yield c;
+                }
+                return;
+            }
             if (typeof source === 'string') {
                 const STEP = 4 * 1024 * 1024;
                 for (let off = 0; off < source.length; off += STEP) {
@@ -2767,11 +2844,24 @@ async function downloadCiphertextAsGzip(source) {
 
         const enc = new TextEncoder();
         let sourceBytes = 0;
-        // Progress denominator in UTF-8 bytes: Blob parts know their real sizes; for
+        // Progress denominator in UTF-8 bytes: Blob parts know their real sizes; compact
+        // results estimate the expanded glyph text from their cipher-byte total; for
         // string/chunk sources the recorded length is UTF-16 units (~3.4 bytes/unit).
-        const rawTotal = isBlobParts(source) ? blobPartsBytes(source)
-            : (typeof Blob !== 'undefined' && source instanceof Blob) ? source.size
-            : Math.round((encryptState.cipherTotalLength || encryptState.predictedCipherBytes || 0) * 3.4);
+        let rawTotal;
+        if (compactSrc) {
+            let compactBytes = compactSrc.compactBytes || 0;
+            if (!compactBytes) for (const p of compactSrc.compactParts) compactBytes += p.length;
+            let glyphSum = 0;
+            for (const g of compactSrc.alphabet) glyphSum += enc.encode(g).length;
+            const avgGlyphBytes = glyphSum / compactSrc.alphabet.length;
+            const totalBits = compactBytes * 8;
+            const totalGlyphs = Math.floor(totalBits / compactSrc.bitsPerChar) + ((totalBits % compactSrc.bitsPerChar) ? 1 : 0);
+            rawTotal = enc.encode(compactSrc.headerChars || '').length + Math.round(totalGlyphs * avgGlyphBytes);
+        } else {
+            rawTotal = isBlobParts(source) ? blobPartsBytes(source)
+                : (typeof Blob !== 'undefined' && source instanceof Blob) ? source.size
+                : Math.round((encryptState.cipherTotalLength || encryptState.predictedCipherBytes || 0) * 3.4);
+        }
 
         // ── The compression itself runs in a DedicatedWorker (src/js/gzWorker.js)
         // whenever one can be created. Two independent reasons, both measured:
@@ -2973,6 +3063,7 @@ async function downloadCiphertextAsGzip(source) {
 
 // Route the current encrypt-mode ciphertext to the gzip path; null when unavailable.
 function getCipherSourceForGzip() {
+    if (encryptState.outputCompact) return { __compactCipher: encryptState.outputCompact };
     if (encryptState.outputParts && encryptState.outputParts.length) return encryptState.outputParts;
     if (encryptState.outputBlob) return encryptState.outputBlob;
     if (encryptState.outputChunks && encryptState.outputChunks.length) return encryptState.outputChunks;
@@ -3071,6 +3162,12 @@ function performDownloadRaw() {
             // downloaded in Chromium): stream the parts straight to a chosen file.
             if (isEncryptMode && encryptState.outputParts && encryptState.outputParts.length) {
                 downloadBlobPartsCiphertext(encryptState.outputParts);
+                return;
+            }
+            // 0a3. Huge ciphertext kept as compact cipher bytes in memory: expand to glyph
+            // text while streaming straight to the chosen file (incognito-safe).
+            if (isEncryptMode && encryptState.outputCompact) {
+                downloadCompactCiphertext(encryptState.outputCompact);
                 return;
             }
 
@@ -3846,6 +3943,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     encryptState.outputChunks = cipherChunks;
                     encryptState.outputBlob = (isBlobCipher && encryptedResult.blob) ? encryptedResult.blob : null;
                     encryptState.outputParts = (isBlobCipher && encryptedResult.parts) ? encryptedResult.parts : null;
+                    encryptState.outputCompact = (isBlobCipher && encryptedResult.compact) ? encryptedResult : null;
                     encryptState.cipherTotalLength = cipherTotalLength;
                     encryptState.fullEncryptedOutput = isChunkedCipher ? null : encryptedResult;
 
@@ -3874,6 +3972,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     encryptState.outputChunks = cipherChunks;
                     encryptState.outputBlob = (isBlobCipher && encryptedResult.blob) ? encryptedResult.blob : null;
                     encryptState.outputParts = (isBlobCipher && encryptedResult.parts) ? encryptedResult.parts : null;
+                    encryptState.outputCompact = (isBlobCipher && encryptedResult.compact) ? encryptedResult : null;
                     encryptState.cipherTotalLength = cipherTotalLength;
                     encryptState.fullEncryptedOutput = isChunkedCipher ? null : encryptedResult;
 

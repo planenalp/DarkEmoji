@@ -960,6 +960,29 @@ async function buildEncryptSession(data) {
   let headerFed = false;
   let originalBytes = 0;
 
+  // Compact output mode: instead of posting multi-GB glyph strings to the main thread, post
+  // the underlying cipher bytes (IV + AEAD segments, ~1x payload size). The UI keeps those
+  // bytes in memory and re-expands them to glyph text on download. This avoids Chromium's
+  // 2 GB in-memory Blob ceiling in private/incognito windows, which cannot hold a multi-GB
+  // Emoji ciphertext (the glyph text is the payload bytes expanded to base-N digits).
+  const compactOut = !!data.compactOut;
+  let compactBatch = [];
+  let compactBatchBytes = 0;
+  const COMPACT_BATCH_BYTES = 2 * 1024 * 1024;
+  const flushCompactBytes = () => {
+    if (!compactBatch.length) return;
+    let merged;
+    if (compactBatch.length === 1) merged = compactBatch[0];
+    else {
+      merged = new Uint8Array(compactBatchBytes);
+      let o = 0;
+      for (const b of compactBatch) { merged.set(b, o); o += b.length; }
+    }
+    compactBatch = [];
+    compactBatchBytes = 0;
+    self.postMessage({ type: 'cipherBytes', data: merged }, [merged.buffer]);
+  };
+
   const flushGlyphChunk = () => {
     if (!glyphBuf) return;
     // Fault injection BEFORE the check sees the chunk: a single code unit flips to 'x'
@@ -974,8 +997,8 @@ async function buildEncryptSession(data) {
       selfCheck.maybeStartSampling();
     }
     totalChars += glyphBuf.length;
-    if (data.streamToMain) self.postMessage({ type: 'cipherChunk', data: glyphBuf });
-    else chunks.push(glyphBuf);
+    if (data.streamToMain && !compactOut) self.postMessage({ type: 'cipherChunk', data: glyphBuf });
+    else if (!compactOut) chunks.push(glyphBuf);
     glyphBuf = '';
   };
 
@@ -987,6 +1010,12 @@ async function buildEncryptSession(data) {
   const pushCipherBytes = (bytes) => {
     if (!bytes.length) return;
     if (selfCheck) selfCheck.queueExpected(bytes);
+    if (compactOut) {
+      const copy = bytes.slice();
+      compactBatch.push(copy);
+      compactBatchBytes += copy.length;
+      if (compactBatchBytes >= COMPACT_BATCH_BYTES) flushCompactBytes();
+    }
     glyphBuf += streamer.push(bytes);
     if (glyphBuf.length >= chunkChars && streamer.pendingBits === 0) flushGlyphChunk();
   };
@@ -1124,6 +1153,7 @@ async function buildEncryptSession(data) {
       if (selfCheck) selfCheck.armTail();
       if (tail) glyphBuf += tail;
       flushGlyphChunk();
+      if (compactOut) flushCompactBytes();
       if (selfCheck) selfCheck.finish();
       const compressedSize = bodyLength - 3;
       const compressionInfo = {
@@ -1141,7 +1171,9 @@ async function buildEncryptSession(data) {
         streamed: !!data.streamToMain,
         // Unified chunk-merge protocol on the main thread: streamed chunks arrive as
         // cipherChunk messages, small jobs carry them in result.chunks; main merges both.
-        isChunked: true
+        isChunked: true,
+        compact: compactOut,
+        alphabet: compactOut ? alphabet : undefined
       };
     }
   };

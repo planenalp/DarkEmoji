@@ -274,6 +274,10 @@ async function doInitializePersistentWorker() {
         else __pendingCipherChunks.push(data.data);
         return;
       }
+      if (data.type === 'cipherBytes') {
+        if (__compactCipherSink) __compactCipherSink.push(data.data);
+        return;
+      }
 
       // v7 streamed plaintext (decrypt with streamPlainOutput)
       if (data.type === 'plaintextChunk') {
@@ -900,6 +904,10 @@ async function callWorker(taskName, taskData, onProgress = () => {}, extraProgre
         else __pendingCipherChunks.push(data.data);
         return;
       }
+      if (data.type === 'cipherBytes') {
+        if (__compactCipherSink) __compactCipherSink.push(data.data);
+        return;
+      }
       if (data.type === 'plaintextChunk') {
         if (__plaintextSink) __plaintextSink.push(data.data);
         return;
@@ -998,6 +1006,12 @@ async function callWorker(taskName, taskData, onProgress = () => {}, extraProgre
 // the legacy per-task buffer, so multiple feed calls can accumulate into one output.
 let __cipherChunkSink = null;
 
+// Compact ciphertext mode: instead of sending multi-GB glyph chunks, the worker posts the
+// underlying cipher bytes (IV + AEAD segments). They live in this sink as Uint8Array
+// parts until download, where they are expanded to glyph text on the fly. This bypasses
+// Chromium's 2 GB in-memory Blob cap in private/incognito windows.
+let __compactCipherSink = null;
+
 // v7 streamed decrypt output: when streamPlainOutput is requested, the worker posts plaintext
 // byte chunks ('plaintextChunk') and the container meta ('plaintextMeta') instead of returning
 // one giant result. The active session's sink collects them here.
@@ -1083,6 +1097,94 @@ const MAX_SINGLE_BLOB_BYTES = 384 * 1024 * 1024;
 
 function encodeUtf8Local(str) {
   return new TextEncoder().encode(str);
+}
+
+// Preview helper for compact ciphertext (see __compactCipherSink): expand enough glyphs from
+// the first cipher bytes to build the 100-glyph preview head. Mirrors the worker's
+// createBaseNStreamer bit consumption (same bitsPerChar, same alphabet ordering).
+function expandCompactHead(compactParts, alphabet, bitsPerChar, targetLen = 4096) {
+  const mask = (1 << bitsPerChar) - 1;
+  let bitBuf = 0, bitCnt = 0;
+  let out = '';
+  outer: for (const bytes of compactParts) {
+    for (let i = 0; i < bytes.length; i++) {
+      bitBuf = (bitBuf << 8) | bytes[i];
+      bitCnt += 8;
+      while (bitCnt >= bitsPerChar) {
+        const shift = bitCnt - bitsPerChar;
+        out += alphabet[(bitBuf >> shift) & mask];
+        bitBuf &= (1 << shift) - 1;
+        bitCnt = shift;
+        if (out.length >= targetLen) break outer;
+      }
+    }
+  }
+  return out;
+}
+
+// Streaming expander: compact cipher bytes -> UTF-8 bytes of the base-N glyph text.
+// Each alphabet glyph's UTF-8 bytes are precomputed so download expansion needs neither
+// giant JS strings nor TextEncoder on multi-GB strings (measured ~5x faster than string
+// building). push() returns ready-to-write chunks; finish() emits the padded tail glyph.
+function createGlyphByteExpander(alphabet, bitsPerChar) {
+  const enc = new TextEncoder();
+  const glyphBytes = alphabet.map((g) => enc.encode(g));
+  const mask = (1 << bitsPerChar) - 1;
+  const CHUNK = 4 * 1024 * 1024;
+  let out = new Uint8Array(CHUNK);
+  let pos = 0;
+  let bitBuf = 0, bitCnt = 0;
+  const flush = () => {
+    if (!pos) return null;
+    const chunk = out.slice(0, pos);
+    out = new Uint8Array(CHUNK);
+    pos = 0;
+    return chunk;
+  };
+  const appendGlyph = (g) => {
+    const gl = g.length;
+    if (pos + gl > CHUNK) {
+      const r = out.slice(0, pos);
+      out = new Uint8Array(CHUNK);
+      pos = 0;
+      for (let k = 0; k < gl; k++) out[pos++] = g[k];
+      return r;
+    }
+    for (let k = 0; k < gl; k++) out[pos++] = g[k];
+    return null;
+  };
+  return {
+    push(bytes) {
+      const chunks = [];
+      for (let i = 0; i < bytes.length; i++) {
+        bitBuf = (bitBuf << 8) | bytes[i];
+        bitCnt += 8;
+        while (bitCnt >= bitsPerChar) {
+          const shift = bitCnt - bitsPerChar;
+          const idx = (bitBuf >> shift) & mask;
+          bitBuf &= (1 << shift) - 1;
+          bitCnt = shift;
+          const overflow = appendGlyph(glyphBytes[idx]);
+          if (overflow) chunks.push(overflow);
+        }
+      }
+      const rest = flush();
+      if (rest) chunks.push(rest);
+      return chunks;
+    },
+    finish() {
+      const chunks = [];
+      if (bitCnt > 0) {
+        const idx = (bitBuf << (bitsPerChar - bitCnt)) & mask;
+        bitBuf = 0; bitCnt = 0;
+        const overflow = appendGlyph(glyphBytes[idx]);
+        if (overflow) chunks.push(overflow);
+      }
+      const rest = flush();
+      if (rest) chunks.push(rest);
+      return chunks;
+    }
+  };
 }
 
 // base64 -> bytes (chunked atob so a giant intermediate binary string never exists)
@@ -1205,11 +1307,22 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         // ~GB result); short jobs let the worker collect chunks into the final result instead.
         const streamToMain = payloadSize > 4 * 1024 * 1024;
 
+        // Compact output for huge payloads: keep only the cipher bytes (IV + AEAD segments,
+        // ~1x payload) instead of the ~3-4x larger base-N glyph text. The UI re-expands the
+        // bytes to glyph text when a download is requested. This keeps multi-GB ciphertext
+        // out of Chromium's Blob store, whose in-memory ceiling in private/incognito windows
+        // is 2 GB (NotReadableError on larger outputs), while RAM stays proportional to the
+        // encrypted payload rather than the expanded text.
+        const COMPACT_OUTPUT_MIN_PAYLOAD = 300 * 1024 * 1024;
+        const compactOut = streamToMain && payloadSize > COMPACT_OUTPUT_MIN_PAYLOAD;
+
         // GB-scale outputs must not sit in the JS heap as strings: past this size each pending
         // batch is converted to a Blob part (browser-managed, disk-backed when large). Small jobs
         // stay plain strings (joined into one for the single-string path below).
         const chunkSink = new BlobbedChunkSink(128 * 1024 * 1024);
-        __cipherChunkSink = chunkSink;
+        __cipherChunkSink = compactOut ? null : chunkSink;
+        const compactParts = [];
+        __compactCipherSink = compactOut ? compactParts : null;
         let info;
         try {
             await callWorker('encryptStreamInit', {
@@ -1223,7 +1336,8 @@ async function encrypt(input, password, options, onProgress = () => {}) {
                 emojiLibrary: params.emojiLibrary,
                 filename: (input && input.filename) || 'Text.txt',
                 isBinary: !!(input && input.isBinary),
-                streamToMain
+                streamToMain,
+                compactOut
             }, updateProgress, ['encrypt']);
 
             const totalFeeds = Math.max(1, Math.ceil(payloadSize / FEED_BYTES));
@@ -1252,6 +1366,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
             info = await callWorker('encryptStreamFinal', {}, updateProgress, ['encrypt']);
         } finally {
             __cipherChunkSink = null;
+            __compactCipherSink = null;
         }
 
         // Public header: 30 bytes -> 24 glyphs (Base1024, frozen alphabet).
@@ -1274,7 +1389,24 @@ async function encrypt(input, password, options, onProgress = () => {}) {
         const totalChars = info.totalChars + headerChars.length;
 
         let finalResult;
-        if (chunkSink.blobified) {
+        if (info.compact) {
+            // Huge output kept as cipher bytes (Uint8Array parts) in memory; downloads expand
+            // them to glyph text on the fly. Never touches the Blob store.
+            const alphabet = info.alphabet || [];
+            const bitsPerChar = Math.log2(params.baseN);
+            if (!alphabet.length || !Number.isInteger(bitsPerChar)) {
+                throw new Error('Compact ciphertext: missing alphabet metadata');
+            }
+            let compactBytes = 0;
+            for (const p of compactParts) compactBytes += p.length;
+            const bodyHead = expandCompactHead(compactParts, alphabet, bitsPerChar, 4096);
+            const head = (headerChars + bodyHead).slice(0, 4096);
+            finalResult = {
+                compact: true, blobified: true, blob: null, parts: null,
+                compactParts, compactBytes, alphabet, bitsPerChar, headerChars,
+                length: totalChars, totalBytes: compactBytes, isChunked: true, head
+            };
+        } else if (chunkSink.blobified) {
             // Huge output: keep the header and flushed parts separate. A single Blob above
             // ~512 MiB cannot be read/downloaded in Chromium (network error / unreadable),
             // so only assemble one when the total fits safely; otherwise expose the parts.
