@@ -145,7 +145,7 @@ async function pipelineEncrypt({ password, algorithm, iterations, baseN, version
   const m = method === undefined ? 0 : method;
 
   await callTask({
-    task: 'encryptStreamInit', key: cipherKey, algorithmName: algorithm, method: m,
+    task: 'encryptStreamInit', key: cipherKey, algorithmName: algorithm, method: m, hasPassword,
     baseN, realIndices: emojiSeedRealIndices, emojiLibrary,
     filename: filename || 'content.txt', isBinary: !!isBinary, streamToMain: false,
     ...(iv ? { iv: iv.buffer } : {}),
@@ -192,7 +192,7 @@ async function pipelineDecrypt(cipherText, password) {
 
   await callTask({
     task: 'decryptStreamInit', key: cipherKey, algorithmName: header.algorithm,
-    baseN: header.baseN, emojiLibrary, realIndices: emojiSeedRealIndices,
+    baseN: header.baseN, hasPassword: header.hasPassword, emojiLibrary, realIndices: emojiSeedRealIndices,
     skipChars: env.ENVELOPE_HEADER_CHARS, bodyLength: header.bodyLength,
   });
   const body = cipherText.slice(0); // 含头部，worker 自己跳过 24 头字形
@@ -244,13 +244,18 @@ async function forgeCipher({ password, algorithm = 'AES-256-GCM', iterations = 1
   for (let i = 0; i < N; i++) {
     const pt = plain.subarray(i * SEG, Math.min((i + 1) * SEG, plain.length));
     const nonce = new Uint8Array(12);
-    nonce.set(ivB.subarray(0, 4), 0);
-    new DataView(nonce.buffer).setBigUint64(4, BigInt(i), true);
+    nonce.set(ivB.subarray(0, 8), 0);
+    new DataView(nonce.buffer).setUint32(8, i, true);
     const isFinal = (finalIsFinalOverride !== undefined && i === N - 1) ? finalIsFinalOverride : (i === N - 1);
-    const aad = new Uint8Array(15);
-    aad[0] = 0xDE; aad[1] = 0x07; aad.set(ivB.subarray(0, 4), 2);
-    new DataView(aad.buffer).setBigUint64(6, BigInt(i), true);
+    const aad = new Uint8Array(22);
+    aad[0] = 0xDE; aad[1] = 0x08; aad.set(ivB.subarray(0, 8), 2);
+    new DataView(aad.buffer).setUint32(10, i, true);
     aad[14] = isFinal ? 1 : 0;
+    aad[15] = hasPassword ? 1 : 0;
+    if (isFinal) {
+      let v = plain.length;                    // uint48-LE total bodyLength (final segment only)
+      for (let j = 16; j < 22; j++) { aad[j] = v % 256; v = Math.floor(v / 256); }
+    }
     const ct = new Uint8Array(await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, ck, pt));
     let pre = 0; for (const b of out) pre += b.length;
     ranges.push({ bodyStart: pre, len: ct.length });
@@ -786,21 +791,21 @@ async function main() {
     assertEq(res.content, 'not secret', 'no-password content');
   });
 
-  test('头字段拒绝：版本不是 0x07（v6 密文）→ null，0x07 正常解码', async () => {
+  test('头字段拒绝：版本不是 0x08（v7 密文）→ null，0x08 正常解码', async () => {
     const salt = fromHex(headerParams.salt);
     const good = env.buildEnvelopeHeaderBytes({ ...headerParams, salt });
     const goodGlyphs = env.encodeEnvelopeHeader(good, headerAlphabet);
     const decoded = env.decodeEnvelopeHeader(goodGlyphs, headerAlphabet);
-    if (decoded === null) throw new Error('legal v7 header rejected');
-    // 手工构造 v6 头（version=0x06）：解码必须返回 null（明确不兼容，不静默）
+    if (decoded === null) throw new Error('legal v8 header rejected');
+    // 手工构造 v7 头（version=0x07）：解码必须返回 null（明确不兼容，不静默）
     const fields = new Uint8Array(14);
-    fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = 0x06; fields[2] = 1;
+    fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = 0x07; fields[2] = 1;
     const bytes = new Uint8Array(30);
     bytes.set(salt, 0);
     for (let i = 0; i < 14; i++) bytes[16 + i] = fields[i] ^ env.envelopeFieldStreamByte(salt, i);
-    const v5Glyphs = env.encodeEnvelopeHeader(bytes, headerAlphabet);
-    if (env.decodeEnvelopeHeader(v5Glyphs, headerAlphabet) !== null) {
-      throw new Error('v6 (0x06) header not rejected');
+    const oldGlyphs = env.encodeEnvelopeHeader(bytes, headerAlphabet);
+    if (env.decodeEnvelopeHeader(oldGlyphs, headerAlphabet) !== null) {
+      throw new Error('v7 (0x07) header not rejected');
     }
   });
 
