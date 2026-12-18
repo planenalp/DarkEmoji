@@ -3492,6 +3492,12 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     setDecryptionOptions(encryptionParams); // set UI options
                     currentModeState.extractedSalt = null;
                     parsedEnvelopeForAction = encryptionParams.header || null;
+                    // A no-password ciphertext ignores any typed password: warn right away,
+                    // before the (potentially slow) decryption actually starts.
+                    if (parsedEnvelopeForAction && parsedEnvelopeForAction.hasPassword === false
+                        && password.value && password.value.length > 0) {
+                        showToast(window.getTranslation('toastPasswordIgnored'), 'info');
+                    }
                     updateSubtitle('Encryption parameters extracted');
                     // Progress to 20%: parameter extraction complete
                     updateProgress(6, 'Parameters extracted');
@@ -3798,11 +3804,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 window.__applyRealDecryptRun(__decRunBytes, performance.now() - __decRunT0);
                 // A result was actually produced: now allow the green completed state
                 markProgressCompleted(getProgressElement());
-
-                // Ciphertext has no password but the user entered one: tell them it was ignored
-                if (decryptResult && decryptResult.passwordIgnored) {
-                    showToast(window.getTranslation('toastPasswordIgnored'), 'info');
-                }
 
                 // 4. Display the decryption result
                 if (startingMode === 'decrypt' && !isEncryptMode) { // ensure the user hasn't switched modes

@@ -1546,8 +1546,7 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
                 bytesTotal: result.bytes || 0,
                 filename: result.filename,
                 isBase64Binary: !!result.isBinary,
-                compressionInfo: result.compressionInfo || null,
-                passwordIgnored: !header.hasPassword && !!password && password.length > 0
+                compressionInfo: result.compressionInfo || null
             };
         }
 
@@ -1556,10 +1555,7 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
             bytes: result.contentBytes || null,
             filename: result.filename,
             isBase64Binary: !!result.isBinary,
-            compressionInfo: result.compressionInfo || null,
-            // Ciphertext has no password but the user entered one: a public constant is used, so it changes nothing.
-            // Return a flag so the UI can clearly state the password was ignored.
-            passwordIgnored: !header.hasPassword && !!password && password.length > 0
+            compressionInfo: result.compressionInfo || null
         };
     } catch (error) {
         console.error("--- Decryption Process Failed ---", error);
