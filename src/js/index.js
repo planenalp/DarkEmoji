@@ -127,7 +127,11 @@ let isDarkTheme = localStorage.getItem('theme')
     : systemPrefersDark();
 
 // State for preserving content across modes
-const encryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null };
+const encryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null, outputParts: null };
+// Mirror of emojiCipher.js's MAX_SINGLE_BLOB_BYTES: Chromium cannot read/stream/download
+// one Blob above ~512 MiB (448 MiB works, 512 MiB fails with a network error). Above this
+// ceiling outputs stay as Blob parts and are streamed to disk via File System Access.
+const SAFE_SINGLE_BLOB_BYTES = 384 * 1024 * 1024;
 // Pasted-text (no real file) encryption stores this filename in the envelope header;
 // decryption shows the body inline for it (a real uploaded file shows "restored: name" instead).
 // 'content.txt' = the pre-2026-12-17 name, kept so ciphertext made before the rename still displays inline.
@@ -905,7 +909,7 @@ async function updateEncryptedSizePrediction() {
     const cachedInput = encryptState.cachedInputData;
     // Large streamed files carry neither data nor bytes (only the File handle) — still predictable.
     if (!isEncryptMode || !cachedInput || (!cachedInput.data && !cachedInput.bytes && !cachedInput.file)) return;
-    if (encryptState.fullEncryptedOutput || encryptState.outputBlob || (encryptState.outputChunks && encryptState.outputChunks.length)) return;
+    if (hasEncryptCipherResult()) return;
 
     const seq = ++__predictSeq;
     const { baseValue } = getPredictionOptions();
@@ -970,7 +974,7 @@ async function updateEncryptedSizePrediction() {
     // Cache for the compress-download estimate shown in the menu/progress (same numbers)
     encryptState.predictedCipherBytes = rawBytes;
     encryptState.predictedGzMs = gzMs;
-    if (encryptState.fullEncryptedOutput || encryptState.outputBlob || (encryptState.outputChunks && encryptState.outputChunks.length)) return;
+    if (hasEncryptCipherResult()) return;
     if (outputText.value === text) return;
     outputText.value = text;
 }
@@ -1074,6 +1078,7 @@ function invalidateEncryptResult() {
     encryptState.fullEncryptedOutput = null;
     encryptState.outputChunks = null;
     encryptState.outputBlob = null;
+    encryptState.outputParts = null;
     encryptState.cipherTotalLength = 0;
     encryptState.predictedCipherBytes = 0;
     encryptState.predictedGzMs = 0;
@@ -1149,12 +1154,18 @@ function invalidateDecryptResult() {
 // a fresh salt, so its ciphertext is exactly what a Encrypt click would produce.
 // Size/time PREDICTIONS never count — they are read-only notes and must not be
 // downloadable (the user rule: never download the Output box's prediction text).
+function hasChunkedEncryptResult() {
+    return !!(encryptState.outputBlob
+        || (encryptState.outputParts && encryptState.outputParts.length)
+        || (encryptState.outputChunks && encryptState.outputChunks.length));
+}
+
+function hasEncryptCipherResult() {
+    return !!(encryptState.fullEncryptedOutput || hasChunkedEncryptResult());
+}
+
 function hasRealResultForCurrentInput() {
-    if (isEncryptMode) {
-        return !!(encryptState.outputBlob
-            || (encryptState.outputChunks && encryptState.outputChunks.length)
-            || encryptState.fullEncryptedOutput);
-    }
+    if (isEncryptMode) return hasEncryptCipherResult();
     return !!(decryptState.cachedOutputData || decryptState.outputBytes || decryptState.fullEncryptedOutput);
 }
 
@@ -1194,7 +1205,7 @@ async function runLiveEmojiPreview(token) {
     const text = inputText.value;
     if (!text.trim()) {
         // Input cleared: clear the Output box when there is no real ciphertext
-        if (!encryptState.fullEncryptedOutput && !encryptState.outputBlob && !(encryptState.outputChunks && encryptState.outputChunks.length)) {
+        if (!hasEncryptCipherResult()) {
             outputText.value = '';
         }
         __livePreviewActive = false;
@@ -1231,7 +1242,10 @@ async function runLiveEmojiPreview(token) {
     let head = isBlob ? '' : (isChunked ? ((result.chunks && result.chunks[0]) || '') : (result || ''));
     const total = (isBlob || isChunked) ? (result.length || 0) : (result || '').length;
     if (isBlob) {
-        try { head = await result.blob.slice(0, 2048).text(); } catch (e) { head = ''; }
+        if (typeof result.head === 'string') head = result.head;
+        else if (result.blob) {
+            try { head = await result.blob.slice(0, 2048).text(); } catch (e) { head = ''; }
+        }
     }
 
     if (total > INLINE_CIPHER_LIMIT) {
@@ -1252,7 +1266,8 @@ async function runLiveEmojiPreview(token) {
     // The preview is itself a valid ciphertext: write it to state so copy/download work directly (no extra Encrypt click)
     encryptState.fullEncryptedOutput = isChunked ? null : result;
     encryptState.outputChunks = (isChunked && !isBlob) ? (result.chunks || []) : null;
-    encryptState.outputBlob = isBlob ? result.blob : null;
+    encryptState.outputBlob = (isBlob && result.blob) ? result.blob : null;
+    encryptState.outputParts = (isBlob && result.parts) ? result.parts : null;
     encryptState.cipherTotalLength = total;
     encryptState.output = outputText.value;
     if (!isChunked) {
@@ -1697,7 +1712,7 @@ outputButtons.copy.addEventListener('click', async () => {
     setTimeout(async () => {
         try {
             // Chunked/blobified ciphertext (large file) can't be joined into one string; treat as "too long"
-            if (isEncryptMode && ((encryptState.outputChunks && encryptState.outputChunks.length) || encryptState.outputBlob)) {
+            if (isEncryptMode && hasChunkedEncryptResult()) {
                 outputButtons.copy.classList.remove('is-processing');
                 notify('alertCopyTooLarge', encryptState.cipherTotalLength || 0);
                 return;
@@ -2284,6 +2299,81 @@ async function iosShareViaSheet(blob, fileName) {
     }
 }
 
+// ── Huge-output streaming helpers ──────────────────────────────────────────
+// Chromium fails to read/download a single Blob above ~512 MiB. Outputs bigger than
+// SAFE_SINGLE_BLOB_BYTES therefore stay as an array of Blob parts (each ~128 MiB) and
+// are written straight to a user-chosen file through the File System Access API.
+function isBlobParts(parts) {
+    return Array.isArray(parts) && parts.length > 0 && typeof Blob !== 'undefined' && parts[0] instanceof Blob;
+}
+function blobPartsBytes(parts) {
+    let n = 0;
+    for (const p of parts) n += (typeof Blob !== 'undefined' && p instanceof Blob) ? p.size : (p && (p.byteLength || p.length)) || 0;
+    return n;
+}
+async function pickSaveWritable(suggestedName, types) {
+    if (typeof window.showSaveFilePicker !== 'function') return null;
+    try {
+        const opts = { suggestedName };
+        if (types) opts.types = types;
+        const handle = await window.showSaveFilePicker(opts);
+        return await handle.createWritable();
+    } catch (e) {
+        if (e && e.name === 'AbortError') return null; // user cancelled the dialog
+        throw e;
+    }
+}
+async function writeBlobPartsToWritable(writable, parts, chunkBytes = 8 * 1024 * 1024) {
+    for (const p of parts) {
+        if (typeof Blob !== 'undefined' && p instanceof Blob) {
+            for (let off = 0; off < p.size; off += chunkBytes) {
+                const end = Math.min(off + chunkBytes, p.size);
+                await writable.write(new Uint8Array(await p.slice(off, end).arrayBuffer()));
+            }
+        } else if (typeof p === 'string') {
+            await writable.write(p);
+        } else {
+            await writable.write(p);
+        }
+    }
+}
+async function saveBlobPartsWithPicker(parts, fileName, types) {
+    const writable = await pickSaveWritable(fileName, types);
+    if (!writable) return false;
+    try {
+        await writeBlobPartsToWritable(writable, parts);
+        await writable.close();
+    } catch (e) {
+        try { await writable.abort(); } catch (e2) { /* ignore */ }
+        throw e;
+    }
+    return true;
+}
+
+// Huge ciphertext download (Blob parts, no mega-Blob): stream straight to disk.
+async function downloadBlobPartsCiphertext(parts) {
+    try {
+        const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
+        if (typeof window.showSaveFilePicker === 'function') {
+            const saved = await saveBlobPartsWithPicker(parts, name, [
+                { description: 'Text', accept: { 'text/plain': ['.txt'] } }
+            ]);
+            if (!saved) {
+                downloadFileArea.classList.remove('is-processing');
+                return;
+            }
+            finishDownloadUI();
+            return;
+        }
+        // Fallback for browsers without File System Access: assemble as the old path did.
+        downloadChunkedCiphertext(parts);
+    } catch (e) {
+        console.error('Blob-parts download failed:', e);
+        notify('alertDownloadFailed');
+        downloadFileArea.classList.remove('is-processing');
+    }
+}
+
 // Blobified-ciphertext download: the Blob is already assembled by the chunk sink during
 // encryption (never heap-resident), so this only names it and hands it to the browser.
 async function downloadBlobCiphertext(blob) {
@@ -2441,6 +2531,25 @@ async function downloadCiphertextAsGzip(source) {
     const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE).replace(/\.txt$/i, '') + '.gz';
     downloadFileArea.classList.remove('is-processing');
     downloadFileArea.classList.add('is-processing');
+    const sourceBlobParts = isBlobParts(source) ? source : null;
+    const streamingToFile = !!sourceBlobParts && typeof window.showSaveFilePicker === 'function';
+    let gzWritable = null;
+    if (streamingToFile) {
+        try {
+            gzWritable = await pickSaveWritable(name, [
+                { description: 'Gzip archive', accept: { 'application/gzip': ['.gz'] } }
+            ]);
+            if (!gzWritable) {
+                downloadFileArea.classList.remove('is-processing');
+                return;
+            }
+        } catch (e) {
+            console.error('Gzip save picker failed:', e);
+            downloadFileArea.classList.remove('is-processing');
+            notify('alertDownloadFailed');
+            return;
+        }
+    }
     // ── Progress bar: deliberately the SAME widget as the encrypt/decrypt bars.
     // Same container class and markup, same bottom control row (resume / pause /
     // stop), same smoothing (the displayed value chases the target at a fixed rate
@@ -2629,7 +2738,21 @@ async function downloadCiphertextAsGzip(source) {
             } else if (Array.isArray(source)) {
                 for (const c of source) {
                     if (cancelRequested) throw new Error('GZIP_CANCELLED');
-                    if (c) yield c;
+                    if (!c) continue;
+                    if (typeof Blob !== 'undefined' && c instanceof Blob) {
+                        // Each part is itself small (< ~512 MiB), so slicing it is safe.
+                        for (let off = 0; off < c.size; off += GZ_CHUNK) {
+                            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                            yield new Uint8Array(await c.slice(off, Math.min(off + GZ_CHUNK, c.size)).arrayBuffer());
+                        }
+                    } else {
+                        yield c;
+                    }
+                }
+            } else if (typeof Blob !== 'undefined' && source instanceof Blob) {
+                for (let off = 0; off < source.size; off += GZ_CHUNK) {
+                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    yield new Uint8Array(await source.slice(off, Math.min(off + GZ_CHUNK, source.size)).arrayBuffer());
                 }
             } else if (source && typeof source.stream === 'function') {
                 const rd = source.stream().getReader();
@@ -2644,9 +2767,10 @@ async function downloadCiphertextAsGzip(source) {
 
         const enc = new TextEncoder();
         let sourceBytes = 0;
-        // Progress denominator in UTF-8 bytes: a Blob knows its real size; for string/chunk
-        // sources the recorded length is UTF-16 units — emoji text averages ~3.4 bytes/unit.
-        const rawTotal = encryptState.outputBlob ? encryptState.outputBlob.size
+        // Progress denominator in UTF-8 bytes: Blob parts know their real sizes; for
+        // string/chunk sources the recorded length is UTF-16 units (~3.4 bytes/unit).
+        const rawTotal = isBlobParts(source) ? blobPartsBytes(source)
+            : (typeof Blob !== 'undefined' && source instanceof Blob) ? source.size
             : Math.round((encryptState.cipherTotalLength || encryptState.predictedCipherBytes || 0) * 3.4);
 
         // ── The compression itself runs in a DedicatedWorker (src/js/gzWorker.js)
@@ -2684,6 +2808,8 @@ async function downloadCiphertextAsGzip(source) {
             let jobErr = null;
             let gzBlob = null;
             let lastOut = 0;
+            let writeChain = Promise.resolve();
+            let writeError = null;
             w.onmessage = (e) => {
                 const m = e.data || {};
                 if (m.op === 'fed') {
@@ -2695,8 +2821,17 @@ async function downloadCiphertextAsGzip(source) {
                     // the fine-grained counter once the source is gone.
                     if (barPhase === 'drain') { drainOut += Math.max(0, m.outBytes - lastOut); setTargetFromPhase(); }
                     lastOut = m.outBytes;
+                } else if (m.op === 'chunk') {
+                    // Streaming mode: write each compressed batch straight to the chosen file.
+                    const bytes = new Uint8Array(m.bytes);
+                    writeChain = writeChain.then(async () => {
+                        if (!writeError && gzWritable) {
+                            try { await gzWritable.write(bytes); } catch (err) { writeError = err; }
+                        }
+                        w.postMessage({ op: 'chunkAck' });
+                    });
                 } else if (m.op === 'done') {
-                    gzBlob = m.blob;
+                    gzBlob = m.blob || null;
                     if (ack) { const a = ack; ack = null; a.res(null); }
                 } else if (m.op === 'err') {
                     jobErr = new Error('gzip worker: ' + m.message);
@@ -2715,7 +2850,7 @@ async function downloadCiphertextAsGzip(source) {
                     // stops handing bytes over, so the worker drains and idles.
                     while (frozen && !cancelRequested) await new Promise(r => setTimeout(r, 60));
                     if (cancelRequested) throw new Error('GZIP_CANCELLED');
-                    await send({ op: 'feed', bytes, seq: ++seq });
+                    await send({ op: 'feed', bytes, seq: ++seq, streamOut: streamingToFile });
                     if (jobErr) throw jobErr;
                 }
                 // The engine's owed tail (the buffered final deflate block + the 8-byte
@@ -2725,6 +2860,8 @@ async function downloadCiphertextAsGzip(source) {
                 setTargetFromPhase();
                 w.postMessage({ op: 'drain', seq: ++seq });
                 await waitDone();
+                await writeChain;
+                if (writeError) throw writeError;
                 if (jobErr) throw jobErr;
             } finally {
                 // The stop button and every exit path end the worker's life here: no
@@ -2747,7 +2884,11 @@ async function downloadCiphertextAsGzip(source) {
                 for (;;) {
                     const { done, value } = await reader.read();
                     if (done) break;
-                    parts.push(value);
+                    if (streamingToFile) {
+                        await gzWritable.write(value);
+                    } else {
+                        parts.push(value);
+                    }
                     if (barPhase === 'drain') { drainOut += value.length; setTargetFromPhase(); }
                 }
             })();
@@ -2771,7 +2912,7 @@ async function downloadCiphertextAsGzip(source) {
                 throw e;
             }
             if (cancelRequested) throw new Error('GZIP_CANCELLED');
-            return new Blob(parts, { type: 'application/gzip' });
+            return streamingToFile ? null : new Blob(parts, { type: 'application/gzip' });
         };
 
         barPhase = 'feed';
@@ -2779,6 +2920,14 @@ async function downloadCiphertextAsGzip(source) {
         const gzBlob = usedWorker ? await runOnWorker() : await runOnMainThread();
         barPhase = 'done';
         setTargetFromPhase();
+        if (streamingToFile) {
+            await gzWritable.close();
+            gzWritable = null;
+            console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB`);
+            finishBar(true);
+            finishDownloadUI();
+            return;
+        }
         console.info(`gzip ciphertext download (${usedWorker ? 'worker' : 'main thread'}): ${(sourceBytes / 1048576).toFixed(1)} MiB -> ${(gzBlob.size / 1048576).toFixed(1)} MiB`);
 
         if (await iosShareViaSheet(gzBlob, name)) {
@@ -2804,12 +2953,14 @@ async function downloadCiphertextAsGzip(source) {
         // usually already started at the click (see the stop handler); resetBarToZero
         // is idempotent and the removal below keeps its full 500ms window.
         if (cancelRequested || String(e && e.message).includes('GZIP_CANCELLED')) {
+            if (gzWritable) { const w = gzWritable; gzWritable = null; try { await w.abort(); } catch (e2) { /* ignore */ } }
             resetBarToZero();
             dismissBarAfterReset(600);
             downloadFileArea.classList.remove('is-processing');
             finishDownloadUI();
             return;
         }
+        if (gzWritable) { const w = gzWritable; gzWritable = null; try { await w.abort(); } catch (e2) { /* ignore */ } }
         console.error('Compressed (.gz) download failed:', e);
         // Same as failProgress() in the encrypt/decrypt path: the bar is animated back
         // to 0% (never left at a half-way value, never turned green) and only then removed.
@@ -2822,6 +2973,7 @@ async function downloadCiphertextAsGzip(source) {
 
 // Route the current encrypt-mode ciphertext to the gzip path; null when unavailable.
 function getCipherSourceForGzip() {
+    if (encryptState.outputParts && encryptState.outputParts.length) return encryptState.outputParts;
     if (encryptState.outputBlob) return encryptState.outputBlob;
     if (encryptState.outputChunks && encryptState.outputChunks.length) return encryptState.outputChunks;
     if (encryptState.fullEncryptedOutput) return encryptState.fullEncryptedOutput;
@@ -2915,6 +3067,12 @@ function performDownloadRaw() {
                 downloadBlobCiphertext(encryptState.outputBlob);
                 return;
             }
+            // 0a2. Huge ciphertext kept as Blob parts (one Blob above ~512 MiB cannot be
+            // downloaded in Chromium): stream the parts straight to a chosen file.
+            if (isEncryptMode && encryptState.outputParts && encryptState.outputParts.length) {
+                downloadBlobPartsCiphertext(encryptState.outputParts);
+                return;
+            }
 
             // 0b. Chunked ciphertext (large file): assemble the Blob from the chunk array, never join into one string
             const chunkedForDownload = isEncryptMode ? encryptState.outputChunks : null;
@@ -2928,17 +3086,21 @@ function performDownloadRaw() {
             let binaryBytes = null;
             let binaryParts = null;
             let binaryBlob = null;
+            let binaryBlobParts = null;
             if (!isEncryptMode && decryptState.outputBytes) {
                 if (decryptState.outputBytes instanceof Uint8Array) binaryBytes = decryptState.outputBytes;
-                else if (Array.isArray(decryptState.outputBytes)) binaryParts = decryptState.outputBytes;
+                else if (Array.isArray(decryptState.outputBytes)) {
+                    if (isBlobParts(decryptState.outputBytes)) binaryBlobParts = decryptState.outputBytes;
+                    else binaryParts = decryptState.outputBytes;
+                }
                 else if (decryptState.outputBytes instanceof Blob) binaryBlob = decryptState.outputBytes;
             }
 
             // 1. Try outputCache first
-            if (!binaryBytes && !binaryParts && !binaryBlob) contentToDownload = outputCache.getOriginalText();
+            if (!binaryBytes && !binaryParts && !binaryBlob && !binaryBlobParts) contentToDownload = outputCache.getOriginalText();
             
             // 2. If not in cache, try the full-content variable in state
-            if (!contentToDownload && !binaryBytes && !binaryParts && !binaryBlob) {
+            if (!contentToDownload && !binaryBytes && !binaryParts && !binaryBlob && !binaryBlobParts) {
                 if (isEncryptMode && encryptState.fullEncryptedOutput) {
                     contentToDownload = encryptState.fullEncryptedOutput;
                 } else if (!isEncryptMode && decryptState.fullEncryptedOutput) {
@@ -2949,7 +3111,7 @@ function performDownloadRaw() {
                 }
             }
             
-            if (!contentToDownload && !binaryBytes && !binaryParts && !binaryBlob) {
+            if (!contentToDownload && !binaryBytes && !binaryParts && !binaryBlob && !binaryBlobParts) {
                 // If there is nothing to download, show a hint
         notify('alertNoContentToDownload');
                 downloadFileArea.classList.remove('is-processing');
@@ -3063,6 +3225,25 @@ function performDownloadRaw() {
                 fileName = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
             }
             
+            // Huge restored binary kept as Blob parts: stream straight to disk, never merge.
+            if (isBase64Binary && binaryBlobParts) {
+                if (blobPartsBytes(binaryBlobParts) > SAFE_SINGLE_BLOB_BYTES && typeof window.showSaveFilePicker === 'function') {
+                    try {
+                        const saved = await saveBlobPartsWithPicker(binaryBlobParts, fileName, null);
+                        if (!saved) { downloadFileArea.classList.remove('is-processing'); return; }
+                        finishDownloadUI();
+                        return;
+                    } catch (e) {
+                        console.error('Blob-parts download failed:', e);
+                        notify('alertDownloadFailed');
+                        downloadFileArea.classList.remove('is-processing');
+                        return;
+                    }
+                }
+                binaryParts = binaryBlobParts;
+                binaryBlobParts = null;
+            }
+
             // Create the appropriate Blob
             let downloadBlob;
             
@@ -3623,11 +3804,15 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 // Head text for the 100-glyph preview: chunks -> first chunk; blob -> read ~4KB slice.
                 let cipherHead = '';
                 if (isBlobCipher) {
-                    try {
-                        cipherHead = await encryptedResult.blob.slice(0, 2048).text();
-                    } catch (e) {
-                        console.warn('Ciphertext blob head read failed:', e);
-                        cipherHead = '';
+                    if (typeof encryptedResult.head === 'string') {
+                        cipherHead = encryptedResult.head;
+                    } else if (encryptedResult.blob) {
+                        try {
+                            cipherHead = await encryptedResult.blob.slice(0, 2048).text();
+                        } catch (e) {
+                            console.warn('Ciphertext blob head read failed:', e);
+                            cipherHead = '';
+                        }
                     }
                 } else if (isChunkedCipher) {
                     cipherHead = encryptedResult.chunks[0] || '';
@@ -3657,9 +3842,10 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 // 4. Process and display the encryption result
                 if (startingMode === 'encrypt' && isEncryptMode) { // ensure the user hasn't switched modes
 
-                    // Store the full result for download (chunk array / Blob — never a giant string)
+                    // Store the full result for download (chunk array / Blob / Blob parts — never a giant string)
                     encryptState.outputChunks = cipherChunks;
-                    encryptState.outputBlob = isBlobCipher ? encryptedResult.blob : null;
+                    encryptState.outputBlob = (isBlobCipher && encryptedResult.blob) ? encryptedResult.blob : null;
+                    encryptState.outputParts = (isBlobCipher && encryptedResult.parts) ? encryptedResult.parts : null;
                     encryptState.cipherTotalLength = cipherTotalLength;
                     encryptState.fullEncryptedOutput = isChunkedCipher ? null : encryptedResult;
 
@@ -3686,7 +3872,8 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
 
                     // Save the result to state even if the user switched modes
                     encryptState.outputChunks = cipherChunks;
-                    encryptState.outputBlob = isBlobCipher ? encryptedResult.blob : null;
+                    encryptState.outputBlob = (isBlobCipher && encryptedResult.blob) ? encryptedResult.blob : null;
+                    encryptState.outputParts = (isBlobCipher && encryptedResult.parts) ? encryptedResult.parts : null;
                     encryptState.cipherTotalLength = cipherTotalLength;
                     encryptState.fullEncryptedOutput = isChunkedCipher ? null : encryptedResult;
 

@@ -15,15 +15,20 @@
 // against the worker's ceiling instead.
 //
 // Protocol (the main thread owns the data source; this worker never reads files):
-//   in  {op:'feed',  bytes, seq}   UTF-8 bytes to compress; the ack {op:'fed', seq}
+//   in  {op:'feed',  bytes, seq, streamOut} UTF-8 bytes to compress; the ack {op:'fed', seq}
 //                                  doubles as backpressure — the next chunk is sent
-//                                  only after it, so queued work stays at one chunk
+//                                  only after it, so queued work stays at one chunk.
+//                                  streamOut=true emits compressed batches to the main
+//                                  thread ({op:'chunk'}) so huge .gz files can be written
+//                                  straight to disk instead of becoming one giant Blob.
+//   in  {op:'chunkAck'}            main thread wrote the last chunk; allow the next one
 //   in  {op:'drain', seq}          close the stream and send the finished file back
 //   in  {op:'reset'}              drop the job (the user paused / stopped)
 //   out {op:'ready'}              start pumping
 //   out {op:'fed', seq, consumed} bytes fully digested so far (the bar's numerator)
 //   out {op:'out', outBytes}      compressed bytes seen, for logs/diagnostics only
-//   out {op:'done', blob}         the finished .gz Blob
+//   out {op:'chunk', bytes}       streamOut: compressed batch (transferable ArrayBuffer)
+//   out {op:'done', blob}         the finished .gz Blob (non-streamOut mode)
 //   out {op:'err',  message}
 //
 // Mirror: this file is inlined into src/js/worker-sources.js by
@@ -38,6 +43,11 @@ let consumed = 0;
 let pumpPromise = null;
 let feeding = false;
 let finalizing = false;
+let streamOut = false;
+let outBatch = [];
+let outBatchBytes = 0;
+let chunkAck = null;
+const OUT_BATCH_BYTES = 4 * 1024 * 1024;
 
 function reset() {
     stream = null;
@@ -48,12 +58,30 @@ function reset() {
     pumpPromise = null;
     feeding = false;
     finalizing = false;
+    streamOut = false;
+    outBatch = [];
+    outBatchBytes = 0;
+    chunkAck = null;
+}
+
+function flushOutBatch() {
+    if (!outBatchBytes) return Promise.resolve();
+    const merged = new Uint8Array(outBatchBytes);
+    let off = 0;
+    for (const part of outBatch) { merged.set(part, off); off += part.length; }
+    outBatch = [];
+    outBatchBytes = 0;
+    return new Promise((resolve) => {
+        chunkAck = resolve;
+        self.postMessage({ op: 'chunk', bytes: merged.buffer }, [merged.buffer]);
+    });
 }
 
 async function finalize() {
     await writer.close();       // flushes the final deflate block + the gzip trailer
     await pumpPromise;
-    self.postMessage({ op: 'done', blob: new Blob(parts, { type: 'application/gzip' }) });
+    if (streamOut) self.postMessage({ op: 'done', streamed: true });
+    else self.postMessage({ op: 'done', blob: new Blob(parts, { type: 'application/gzip' }) });
     reset();
 }
 
@@ -61,11 +89,16 @@ self.onmessage = async (e) => {
     const msg = e.data || {};
     try {
         if (msg.op === 'reset') { reset(); return; }
+        if (msg.op === 'chunkAck') {
+            if (chunkAck) { const resolve = chunkAck; chunkAck = null; resolve(); }
+            return;
+        }
 
         if (msg.op === 'feed') {
             if (finalizing) throw new Error('feed after drain');
             consumed += msg.bytes.length;
             if (!stream) {
+                streamOut = !!msg.streamOut;
                 stream = new CompressionStream('gzip');
                 writer = stream.writable.getWriter();
                 const reader = stream.readable.getReader();
@@ -75,10 +108,17 @@ self.onmessage = async (e) => {
                     for (;;) {
                         const { done, value } = await reader.read();
                         if (done) break;
-                        parts.push(value);
                         outBytes += value.length;
                         self.postMessage({ op: 'out', outBytes });
+                        if (streamOut) {
+                            outBatch.push(value);
+                            outBatchBytes += value.length;
+                            if (outBatchBytes >= OUT_BATCH_BYTES) await flushOutBatch();
+                        } else {
+                            parts.push(value);
+                        }
                     }
+                    if (streamOut) await flushOutBatch();
                 })();
             }
             feeding = true;
@@ -91,7 +131,12 @@ self.onmessage = async (e) => {
 
         if (msg.op === 'drain') {
             finalizing = true;
-            if (!feeding) { self.postMessage({ op: 'done', blob: new Blob([], { type: 'application/gzip' }) }); reset(); return; }
+            if (!feeding) {
+                if (streamOut) self.postMessage({ op: 'done', streamed: true });
+                else self.postMessage({ op: 'done', blob: new Blob([], { type: 'application/gzip' }) });
+                reset();
+                return;
+            }
             await finalize();
             return;
         }

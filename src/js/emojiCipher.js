@@ -1018,12 +1018,14 @@ class BlobbedChunkSink {
         this._pending = 0;        // bytes accumulated in the current pending batch
         this._total = 0;          // total bytes/chars ever pushed
         this._flushLimit = flushBytes;
+        this._head = '';          // first few string chars for the preview (a 512 MiB+ Blob is unreadable)
     }
     // Router-compatible: both routers call sink.push(chunk). Strings and Uint8Arrays are
     // kept in separate lanes so the finished Blob parts always have a coherent type.
     push(chunk) {
         this._total += chunk.length;
         if (typeof chunk === 'string') {
+            if (this._head.length < 4096) this._head += chunk.slice(0, 4096 - this._head.length);
             this._strs.push(chunk);
             this._pending += chunk.length * 2; // UTF-16 estimate
         } else {
@@ -1046,16 +1048,24 @@ class BlobbedChunkSink {
     }
     get blobified() { return this._parts.length > 0; }
     get total() { return this._total; }
+    get head() { return this._head; }
+    get mimeType() { return this._mimeType; }
     // Remaining non-blobified items (strings first, then byte arrays) — only valid when
     // blobified is false (at most one lane was ever used, and nothing was flushed).
     pendingList() { return this._strs.length ? this._strs.slice() : this._bytes.slice(); }
-    // Final Blob: header prefix (optional) + all parts, in order. Cheap: no data copies.
-    toBlob(headerString) {
+    // Flushed Blob parts (optional header prefix first), each already below the browser's
+    // single-Blob ceiling; callers keep the list instead of merging when the total is large.
+    toParts(headerString) {
         this._flush();
         const pieces = [];
         if (headerString) pieces.push(new Blob([headerString], { type: 'text/plain;charset=utf-8' }));
         for (const p of this._parts) pieces.push(p);
-        return new Blob(pieces, { type: this._mimeType });
+        return pieces;
+    }
+    // Final Blob: header prefix (optional) + all parts, in order. Only for totals safely
+    // below MAX_SINGLE_BLOB_BYTES (Chromium fails to read/download a single larger Blob).
+    toBlob(headerString) {
+        return new Blob(this.toParts(headerString), { type: this._mimeType });
     }
 }
 
@@ -1064,6 +1074,12 @@ class BlobbedChunkSink {
 // unchanged: simplified preview, chunked Blob download). Interface/perf policy only — the value
 // never enters the ciphertext format.
 const JOIN_CIPHER_CHARS = 10 * 1000 * 1000;
+
+// Chromium cannot read, stream or download a single Blob once it exceeds ~512 MiB
+// (measured in this Chrome build: 448 MiB works, 512 MiB fails slice/stream/fetch with
+// a network error). Keep any assembled Blob below this ceiling; larger outputs stay as
+// an array of small Blob parts and are streamed to disk by the UI layer instead.
+const MAX_SINGLE_BLOB_BYTES = 384 * 1024 * 1024;
 
 function encodeUtf8Local(str) {
   return new TextEncoder().encode(str);
@@ -1259,8 +1275,18 @@ async function encrypt(input, password, options, onProgress = () => {}) {
 
         let finalResult;
         if (chunkSink.blobified) {
-            // Huge output: header + all parts live in a Blob (heap-independent), never a string.
-            finalResult = { blob: chunkSink.toBlob(headerChars), length: totalChars, isChunked: true, blobified: true };
+            // Huge output: keep the header and flushed parts separate. A single Blob above
+            // ~512 MiB cannot be read/downloaded in Chromium (network error / unreadable),
+            // so only assemble one when the total fits safely; otherwise expose the parts.
+            const parts = chunkSink.toParts(headerChars);
+            let partsBytes = 0;
+            for (const p of parts) partsBytes += p.size;
+            const head = (headerChars + chunkSink.head).slice(0, 4096);
+            if (partsBytes <= MAX_SINGLE_BLOB_BYTES) {
+                finalResult = { blob: new Blob(parts, { type: chunkSink.mimeType }), length: totalChars, isChunked: true, blobified: true, head };
+            } else {
+                finalResult = { blob: null, parts, totalBytes: partsBytes, length: totalChars, isChunked: true, blobified: true, head };
+            }
         } else {
             const pending = chunkSink.pendingList();
             const chunks = pending.length ? pending : (info.chunks || []).slice();
@@ -1539,10 +1565,24 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
         onProgress(100);
 
         if (streamPlainOutput && result.streamed) {
+            let bytesParts = null;
+            let bytesBlob = null;
+            if (plainSink.blobified) {
+                const parts = plainSink.toParts();
+                let partsBytes = 0;
+                for (const p of parts) partsBytes += p.size;
+                if (partsBytes <= MAX_SINGLE_BLOB_BYTES) {
+                    bytesBlob = new Blob(parts, { type: plainSink.mimeType });
+                } else {
+                    bytesParts = parts;
+                }
+            } else {
+                bytesParts = plainSink.pendingList();
+            }
             return {
                 streamed: true,
-                bytesParts: plainSink.blobified ? null : plainSink.pendingList(),
-                bytesBlob: plainSink.blobified ? plainSink.toBlob() : null,
+                bytesParts,
+                bytesBlob,
                 bytesTotal: result.bytes || 0,
                 filename: result.filename,
                 isBase64Binary: !!result.isBinary,
