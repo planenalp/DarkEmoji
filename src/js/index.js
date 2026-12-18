@@ -641,7 +641,15 @@ function switchMode(mode, saveState = true) {
     // otherwise the "Uploaded [xxx] (size)" display text would be treated as the content to encrypt/decrypt.
     const incomingState = isEncryptMode ? encryptState : decryptState;
     const cached = incomingState.cachedInputData;
-    const hasUploadedFile = !!(cached && (cached.data || cached.bytes || cached.isStreamedFile));
+    // A file is "in the box" in ANY of its storage forms: heap bytes (bytes), a heap
+    // string (data), the decrypt-side streaming form (isStreamedFile) or the
+    // encrypt-side streaming form (isStreamedEncryptFile: files over 8 MiB are kept as
+    // a File handle only — data and bytes are BOTH null by design). Missing the last
+    // form made big-file switch-back take the "plain text" branch: the box unlocked
+    // (user could type into the "Uploaded [...]" caption) and the live preview then
+    // treated that caption as the input text.
+    const hasUploadedFile = !!(cached && (cached.data || cached.bytes
+        || cached.isStreamedFile || cached.isStreamedEncryptFile));
 
     if (saveState) {
         if (hasUploadedFile) {
