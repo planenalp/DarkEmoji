@@ -1167,6 +1167,21 @@ function hasRealResultForCurrentInput() {
     return !!(decryptState.cachedOutputData || decryptState.outputBytes || decryptState.fullEncryptedOutput);
 }
 
+// Which refusal copy does a blocked Download deserve?
+// An EMPTY page (no text, no uploaded file) gets the long-standing "nothing to
+// download" copy — telling someone whose boxes are both blank to "click Encrypt
+// first" reads as nonsense. The "click Encrypt/Decrypt first" copy is reserved for
+// the real case it was made for: the user DID enter content and has not run the
+// job on it. The emptiness test is the same one the action button uses everywhere
+// (!inputText.value.trim()); an uploaded file shows 'Uploaded [...]' in the box,
+// so it counts as input there too.
+function downloadBlockKey() {
+    const state = isEncryptMode ? encryptState : decryptState;
+    const hasInput = !!inputText.value.trim() || !!state.cachedInputData;
+    if (!hasInput) return 'alertNoContentToDownload';
+    return isEncryptMode ? 'alertNeedEncrypt' : 'alertNeedDecrypt';
+}
+
 async function settleLivePreview() {
     if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
     __livePreviewToken++;      // the in-flight preview discards its result because the token expired
@@ -2842,10 +2857,9 @@ if (downloadOptGzip) downloadOptGzip.addEventListener('click', (e) => {
     closeDownloadMenu();
     const src = getCipherSourceForGzip();
     if (!src) {
-        // Same rule as the raw path: input changed and nothing was re-encrypted.
-        // The menu only opens above a real ciphertext, so reaching here means the
-        // result went stale after the menu opened — say so precisely.
-        showToast(window.getTranslation('alertNeedEncrypt'), 'warning');
+        // Same rule as the raw path: input changed and nothing was re-encrypted
+        // (empty page keeps the classic "nothing to download" copy).
+        showToast(window.getTranslation(downloadBlockKey()), 'warning');
         return;
     }
     if (typeof CompressionStream === 'undefined') {
@@ -2906,7 +2920,7 @@ function performDownloadRaw() {
             // completed Encrypt/Decrypt run for the CURRENT input may be downloaded —
             // otherwise toast + stop, never auto-run the job the user did not click.
             if (!hasRealResultForCurrentInput()) {
-                showToast(window.getTranslation(isEncryptMode ? 'alertNeedEncrypt' : 'alertNeedDecrypt'), 'warning');
+                showToast(window.getTranslation(downloadBlockKey()), 'warning');
                 if (hadPendingPreview && isEncryptMode && !encryptState.cachedInputData) scheduleLiveEmojiPreview();
                 downloadFileArea.classList.remove('is-processing');
                 return;
