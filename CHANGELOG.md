@@ -4,6 +4,33 @@
 > 信封 vN 不是软件发布版本（软件尚未发布 v1.0；将来的「v1.0」是产品版本，与格式号无关）。
 > 本项目的密文格式暂不向后兼容（项目铁律）：每升一版（「信封 vN」= 密文格式号，写在密文头部第 1 个字节），旧版密文一律作废、不再能解开。
 
+## 2026-12-19 · 第二十三次推送（最终交接，03:13）
+
+**信封 v8（nonce 8+4、22B AAD）、三页 CSP、About §3 强度指南 + §11 免责声明、About 样式外置与内联 display 迁移、t=3 标签、页脚语言按钮本地名、密码忽略提示即时化、档位文案对齐**
+
+- **⚠ 格式变更：信封 v7 → v8**（`ENVELOPE_VERSION=0x08`；v7 及更早密文全部作废）：① nonce = `baseIV[0..7]`（8 字节随机前缀）‖ `uint32LE(段号)`，用满 12 字节 baseIV（段号上限 2^32 段 ≈ 4 PiB）；② AAD 15B → 22B：`[0xDE,0x08] ‖ 前缀 8B ‖ 段号 4B ‖ isFinal ‖ flags(bit0=hasPassword) ‖ bodyLength(u48LE)`；流式加密早期不知总长，故 bodyLength 只在末段 AAD 写真实值（其余段填 0），flags 与前缀每段都写；`encryptStreamInit`/`decryptStreamInit` 新增 `hasPassword` 入参；`NO_PASSWORD_SECRET=envelope-v8`；vectors `--gen` 重算，回归 35/35。
+- **CSP meta（安全加固第 2 条）**：三页均加 Content-Security-Policy meta。index / about：`default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-<内联引导脚本 hash>'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'`；404 自包含页用更严策略（`default-src 'none'` + 两个内联脚本 sha256 + `style-src 'unsafe-inline'` + `img-src data:` + `base-uri 'self'`）。注意：改页面内联引导脚本必须重算该页 hash；`'wasm-unsafe-eval'` 需 Safari/iOS 16+。
+- **About 页**：新增 §3「如何把强度拉高」（密码第一要素 / 两个互斥强度旋钮 / 强度拿时间换 / 与其它选项无关 / 接收方付同代价与 2048 内存风险），原 §3–§9 顺延为 §4–§10；新增 §11「免责声明与隐私说明」（两段免责声明 + 隐私说明；微调两处：补「法律另有强制性规定的除外」、把「网络环境」改为设备/浏览器/自身操作）。六语言同步。
+- **About 样式 / index 内联迁移**：About 自有样式外置 `src/css/about.css`（88 行逐 token 守恒，落位 `index.css` 之后）；`index.html` 的 4 个 `display:none` 迁入 CSS（JS 显示分支写显式自然值），10 个首帧 `opacity:0` 护栏保留内联（常驻 CSS 做不到仅首帧隐藏）。
+- **文案**：Argon2id 内存标签六语言加 `, t=3`（俄语保持原字序），About 六语言同步；About `optKdf` 档位列表、高内存说明与 README 同步为 64–2048 MB（清理 32–1024 旧口径）。
+- **页脚语言按钮**：显示当前语言本地名（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Русский），下拉菜单仍英文按字母序。
+- **密码忽略提示提前**：无密码密文但输入了密码 → 点击解密后解析头部即弹 toast（6ms 级、解密开始前），删除解密完成后的重复提示与不再使用的 `passwordIgnored` 返回字段。
+- **验证**：回归 35/35；Chrome 159 无头 CDP（http + file://）：三页 CSP 违规 0、4 组加解密往返全过（原生 / Argon2id × AES / ChaCha）、语言/主题/404 正常、负向注入未授权内联脚本被拦；About 七视口逐字节渲染对照；toast 6ms 出现 vs 解密 247ms 完成；六语言按钮遍历和单行/居中验证。**待 iPhone 真机复验 CSP（Safari 16+ 的 WASM 内存档）**。
+
+## 2026-12-18 · 第二十二次推送（21:47 后；推送点 `e0e1bac`，本段 2026-12-19 补记）
+
+**信封 v7（档表去 32 加 2048）、下载守卫、顶部提示统一 + notify.js、下载菜单滑出、大文件只读锁修复、页脚三钮居中、Maximum 默认 2048、死代码清扫、仓库卫生**
+
+- **⚠ 格式变更：信封 v6 → v7**（`ENVELOPE_VERSION=0x07`；v6 及更早密文全部作废）：Argon2id 内存档去掉 32、末尾加 2048（64 / 128 / 256 / 512 / 1024 / 2048 MB，t=3 p=1）。2048 标称档实际 `memKiB=2080704`（约 2031.94 MiB，库硬上限，标称差 0.8%）；新档只许末尾追加。vectors `--gen` 重算，回归 35/35。
+- **下载守卫**：当前输入没有完整跑过一次加密/解密就点下载 → 顶部提示并拦截，不再静默下载旧结果；空页面沿用「没有可下载的内容」，有输入未跑才提示先加密/解密（.txt 与 .gz 同规则）。
+- **提示体系统一**：全站 26 处 `alert()` 改为顶部黄底 toast（`notify/notifyRaw` 单通道；3 秒/6 秒分级 + 长文加时 + 穿透式悬停暂停），并拆出独立 `src/js/notify.js`（加载序 language → notify → index；about/404 未载）。
+- **下载菜单**：两选项改为上滑出/下滑入（刚体贴裁剪边）；按压缩放；两行文案缩短为 Direct / Compressed（六语言），修 iPhone 截断。
+- **大文件切模式只读锁修复**：`hasUploadedFile` 补认 `isStreamedEncryptFile`（>8MiB 流式加密形态），锁回切后输入框不再可打字。
+- **页脚三钮**：改 `1fr auto 1fr` 网格 + `justify-self`，中间语言按钮恒定居中、两侧恢复自然宽度。
+- **Maximum 预设**：Argon2id 默认档 1024 → 2048。
+- **死代码/仓库卫生**：删上传侧不可达堆 join 分支；清理 JS/CSS 死声明、死亡选择器、注释掉的代码与零引用加密辅助函数（worker 镜像重建）；删 `.cursorindexingignore`；`docs/` 转为本地专属；两个被强制入库的探针出库。
+- **验证**：回归 35/35；相关探针（下载守卫、通知、菜单、大文件锁、2048 档、页脚等）在本地 test/ 通过。
+
 ## 2026-12-18 · 第二十一次推送（05:20）
 
 **信封 v6（流式分段认证加密）+ v6.1 真机修复轮 + gzip 下载容器 + 解密侧「上传即预测」**
