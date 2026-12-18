@@ -3,6 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- CSP: same-origin assets, blob workers and the bundled WebAssembly only.
+         The inline bootstrap script is allowed by its sha256 hash — recompute it if that script changes.
+         frame-ancestors is ignored in meta; it would need a response header. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-O298pHducPhVRnmlN/HG9SeLz9dxevBV49NWJ8XhVQQ='; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'">
     <!-- Let the browser pick its pre-paint canvas color per system theme,
          so no dark/light flash before our stylesheet loads. -->
     <meta name="color-scheme" content="light dark">

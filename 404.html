@@ -3,6 +3,9 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <!-- CSP: this page is fully self-contained (inline scripts/styles + data icon).
+             Both inline scripts are allowed by their sha256 hashes — recompute them if either changes. -->
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GRUSfKUOw353Ybv2OgBBpN9BT2HxZQMnMnLhA7Ch+zA=' 'sha256-HFKv7L3Pmuvpdm1pQVcZ4hou46Z00yv6qa2jh04Qi+Y='; style-src 'unsafe-inline'; img-src data:; base-uri 'self'">
         <meta name="color-scheme" content="light dark">
         <title>404</title>
         <script>
