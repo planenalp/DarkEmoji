@@ -73,8 +73,8 @@
                 <button class="mode-btn mode-btn-menu" data-value="Iterations-10M"><span>10M</span></button>
                 <button class="mode-btn mode-btn-menu" data-value="Iterations-50M"><span>50M</span></button>
             </div>
-            <p class="option-description" id="optionArgon2MemLabel" data-translate-key="optionArgon2MemLabel" style="display:none">Argon2id Memory</p>
-            <div class="menu-mode-switch" id="optionArgon2Mem" style="display:none">
+            <p class="option-description" id="optionArgon2MemLabel" data-translate-key="optionArgon2MemLabel">Argon2id Memory</p>
+            <div class="menu-mode-switch" id="optionArgon2Mem">
                 <button class="mode-btn mode-btn-menu active" data-value="Argon2id-64"><span>64</span></button>
                 <button class="mode-btn mode-btn-menu" data-value="Argon2id-128"><span>128</span></button>
                 <button class="mode-btn mode-btn-menu" data-value="Argon2id-256"><span>256</span></button>
@@ -147,7 +147,7 @@
         <div class="password-section">
             <form id="passwordForm" autocomplete="on">
                 <input type="password" id="password" name="password" placeholder="Password (optional)" autocomplete="current-password" data-translate-key="passwordPlaceholder">
-                <input type="submit" style="display: none;">
+                <input type="submit">
             </form>
             <div class="button-group">
                 <button class="action-btn" id="passwordCopy">
@@ -193,7 +193,7 @@
                 </button>
                 <div class="file-drop-area" id="downloadFileArea" tabindex="0" role="button">
                     <span class="file-msg" data-translate-key="downloadText">Download</span>
-                    <input type="file" id="saveFileInput" class="file-input" style="display: none;">
+                    <input type="file" id="saveFileInput" class="file-input">
                 </div>
             </div>
             <!-- Download choices: a grid overlay that replicates .button-group's own

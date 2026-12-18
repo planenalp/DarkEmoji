@@ -475,12 +475,16 @@ function setActiveOption(container, value) {
 }
 
 // Adaptive single slot: PBKDF2 shows "Iteration Count", Argon2id shows "Argon2id Memory" in the same spot
+// The Argon2id memory row is hidden by CSS (#optionArgon2Mem* display:none), so
+// showing it writes the element's natural display value -- NOT '' (that would
+// fall back to the CSS display:none and keep it hidden). The iterations row has
+// no CSS display rule, so '' correctly reverts it to its natural value.
 function syncKdfRowsVisibility() {
     const isArgon = currentKdf === 'Argon2id';
     if (optionIterationsLabelEl) optionIterationsLabelEl.style.display = isArgon ? 'none' : '';
     if (optionIterationsContainer) optionIterationsContainer.style.display = isArgon ? 'none' : '';
-    if (optionArgon2MemLabelEl) optionArgon2MemLabelEl.style.display = isArgon ? '' : 'none';
-    if (optionArgon2MemContainer) optionArgon2MemContainer.style.display = isArgon ? '' : 'none';
+    if (optionArgon2MemLabelEl) optionArgon2MemLabelEl.style.display = isArgon ? 'block' : 'none';
+    if (optionArgon2MemContainer) optionArgon2MemContainer.style.display = isArgon ? 'inline-flex' : 'none';
 }
 
 function syncOptionExclusionState() {

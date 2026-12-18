@@ -1255,6 +1255,21 @@ input[type="text"]:focus {
     pointer-events: auto; /* Allow interaction */
 }
 
+/* Initial hidden states, migrated out of index.html's inline style="" so the
+   markup carries no presentation. The argon-memory row is hidden here and
+   shown by index.js writing an EXPLICIT display value (its show path is not
+   '' — see syncKdfRowsVisibility); #saveFileInput and the passwordForm submit
+   input are hidden by this rule alone (index.js never touches their display).
+   NOTE: the action-button text spans' inline opacity:0 was deliberately NOT
+   migrated -- it is a pre-JS first-paint guard, and a persistent CSS opacity
+   rule cannot express "hidden only before the script runs". */
+#optionArgon2MemLabel,
+#optionArgon2Mem,
+#saveFileInput,
+#passwordForm input[type="submit"] {
+    display: none;
+}
+
 .action-btn .btn-text.success,
 .action-btn .btn-text.query {
     opacity: 0;
