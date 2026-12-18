@@ -2,7 +2,6 @@
 # 工作区记忆与历史记录（仅本机）
 .workbuddy/
 .specstory/
-.cursorindexingignore
 
 # Emoji 词表生成工具（本地工具链，不需要上线）
 emoji-generate-tool/
