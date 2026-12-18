@@ -675,9 +675,14 @@ function switchMode(mode, saveState = true) {
     updateInputButtonState();
     updatePasswordButtonState();
     updatePasswordVisibilityState();
-    // Entering decrypt mode with a ciphertext already in the box (switching back, a
-    // restored session): the prediction is read-only, so refreshing it here is free.
-    if (!isEncryptMode) scheduleDecryptTimePrediction();
+    // Both modes keep a read-only prediction when there is no real result yet. Refresh it on
+    // switch-back: releasing a large cached result on the other mode clears its Output box, and
+    // an uploaded file should then show its size/time prediction again instead of staying blank.
+    if (isEncryptMode) {
+        if (hasUploadedFile) scheduleEncryptedSizePrediction();
+    } else {
+        scheduleDecryptTimePrediction();
+    }
 }
 
 
