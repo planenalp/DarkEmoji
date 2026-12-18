@@ -260,10 +260,8 @@ const showTextSpan = passwordCopyBtn.querySelector('.show-text');
 const hideTextSpan = passwordCopyBtn.querySelector('.hide-text');
 
 // Function to set the language - REMOVED (Now global: window.setLanguage)
-// function setLanguage(lang) { ... }
 
 // Function to toggle language dropdown - REMOVED (Now global: window.toggleLanguageDropdown)
-// function toggleLanguageDropdown(e) { ... }
 
 // Helper function to close dropdowns - MODIFIED (Language part handled in language.js)
 function closeDropdowns() {
@@ -1559,7 +1557,6 @@ inputButtons.expand.addEventListener('click', (e) => {
             // Use a short timeout to allow the 'expanded' class CSS transitions/layout to apply first
             setTimeout(currentViewportResizeHandler, 50);
         }
-        // inputText.focus(); // Removed focus call
     } else {
         inputText.blur();
         // Scroll to top when collapsing
@@ -1666,7 +1663,6 @@ outputButtons.expand.addEventListener('click', (e) => {
              // Use a short timeout to allow the 'expanded' class CSS transitions/layout to apply first
             setTimeout(currentViewportResizeHandler, 50);
         }
-        // outputText.focus(); // Removed focus call
     } else {
         outputText.blur();
         // Scroll to top when collapsing
@@ -3595,7 +3591,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     selectedKdf: getSelectedOptionValue('kdf'),
                     selectedEmojiVersion: getSelectedOptionValue('emojiVersion')
                 };
-                // console.log("Using encryption options:", encryptionOptions);
                 
                 // 3. Run encryption
                 const encryptedResult = await withEncSessionLock(() => encrypt(encInput, password.value, encryptionOptions, updateProgress));
@@ -3987,14 +3982,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // Row width is fixed by CSS (100% rows + flex); buttons no longer set min-width from text
 
     // Apply initial language setting - REMOVED (Handled in language.js)
-    // setLanguage(currentLanguage);
 
     // Language Selector Logic - REMOVED (Handled in language.js)
-    // if (languageLink && languageDropdown && languageOptions.length > 0) { ... }
 });
 
 // Initialize mode - Needs to run after language is set
-// switchMode('encrypt'); // Now called indirectly by setLanguage in language.js
 
 // Theme switching: a manual toggle becomes the user's stored choice and
 // overrides system following from then on.

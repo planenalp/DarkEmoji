@@ -635,12 +635,10 @@ async function loadEmojiLibrary(versionKey) {
         // This might need adjustment depending on how the Node script is run.
         // Assuming it's run from the project root or similar.
         const absolutePath = path.resolve(process.cwd(), 'assets', 'emoji', fileName); 
-        // console.log(`Node.js: Attempting to read emoji file from: ${absolutePath}`); // Debug log
         try {
             const data = await fs.readFile(absolutePath, 'utf8');
             emojiArray = JSON.parse(data);
         } catch (readError) {
-             // console.error(`Node.js: Error reading file ${absolutePath}:`, readError); // Debug log
              throw new Error(`Failed to read emoji file in Node.js: ${absolutePath}. Error: ${readError.message}`);
         }
     } else {
@@ -665,7 +663,6 @@ async function loadEmojiLibrary(versionKey) {
          throw new Error(`Unexpected undefined values in cleaned emoji library ${fileName}.`);
     }
     
-    // console.log(`Loaded ${cleanedEmojiArray.length} emojis from ${fileName}`); // Debug log
     emojiLibraryCache[versionKey] = cleanedEmojiArray;
     return cleanedEmojiArray.slice();
 
