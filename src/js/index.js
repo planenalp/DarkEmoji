@@ -3122,16 +3122,22 @@ async function downloadCiphertextAsGzip(source) {
         barPhase = 'feed';
         const usedWorker = !!gzWorker;
         const gzBlob = usedWorker ? await runOnWorker() : await runOnMainThread();
-        barPhase = 'done';
-        setTargetFromPhase();
         if (streamingToFile) {
+            // Keep the bar in its finalizing (drain) state while the browser commits the
+            // file. On multi-GB outputs close() (flush + commit) can take noticeable time;
+            // jumping to 100% before it resolves looks like a finished bar that never closes.
+            console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB written, closing file...`);
             await gzWritable.close();
             gzWritable = null;
+            barPhase = 'done';
+            setTargetFromPhase();
             console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB`);
             finishBar(true);
             finishDownloadUI();
             return;
         }
+        barPhase = 'done';
+        setTargetFromPhase();
         console.info(`gzip ciphertext download (${usedWorker ? 'worker' : 'main thread'}): ${(sourceBytes / 1048576).toFixed(1)} MiB -> ${(gzBlob.size / 1048576).toFixed(1)} MiB`);
 
         if (await iosShareViaSheet(gzBlob, name)) {
