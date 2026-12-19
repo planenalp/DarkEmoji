@@ -1135,32 +1135,61 @@ function isTransientFileReadError(error) {
     return !!(error && error.name === 'NotReadableError');
 }
 
-async function withFileReadRetry(attempt, options = {}) {
+// A read target is either a plain File/Blob or a mutable source object
+// ({ file, refreshFile }) borrowed from the upload state. refreshFile() can return a
+// fresh File (e.g. via a FileSystemFileHandle captured at drop time) when the browser
+// invalidates the old reference after finishing a download.
+function asFileReadTarget(target) {
+    return (target && typeof target === 'object' && target.file && target.file instanceof Blob) ? target : null;
+}
+
+async function tryRefreshFileTarget(target, error) {
+    const src = asFileReadTarget(target);
+    if (!src || typeof src.refreshFile !== 'function') return false;
+    try {
+        const fresh = await src.refreshFile(error);
+        if (fresh && fresh !== src.file) {
+            src.file = fresh;
+            return true;
+        }
+    } catch (e) {
+        console.warn('Refreshing the input file reference failed:', e);
+    }
+    return false;
+}
+
+async function readWithFileRetry(target, readFn, options = {}) {
     const totalMs = typeof options.totalMs === 'number' ? options.totalMs : FILE_READ_RETRY_WINDOW_MS;
     const startedAt = Date.now();
     let attemptNo = 0;
+    let file = asFileReadTarget(target) ? target.file : target;
     for (;;) {
         if (__fileReadStopRequested) throw new Error('__STOPPED__');
         try {
-            return await attempt();
+            return await readFn(file);
         } catch (error) {
             if (!isTransientFileReadError(error) || Date.now() - startedAt >= totalMs) throw error;
             attemptNo++;
-            const delay = Math.min(FILE_READ_RETRY_MAX_DELAY_MS, 250 * Math.pow(1.5, Math.min(attemptNo - 1, 8)));
+            const refreshed = await tryRefreshFileTarget(target, error);
+            if (refreshed) file = asFileReadTarget(target).file;
             if (attemptNo === 1) {
-                console.warn('File is temporarily unreadable (still being finalized by the browser); retrying…', error.name);
+                console.warn(refreshed
+                    ? 'File reference became stale while the browser finalized it; refreshed it from the file handle, retrying…'
+                    : 'File is temporarily unreadable (still being finalized by the browser); retrying…', error.name);
             }
             if (typeof window !== 'undefined' && typeof window.__onTransientFileReadRetry === 'function') {
-                try { window.__onTransientFileReadRetry(error, attemptNo); } catch (e) { /* ignore */ }
+                try { window.__onTransientFileReadRetry(error, attemptNo, refreshed); } catch (e) { /* ignore */ }
             }
+            const delay = Math.min(FILE_READ_RETRY_MAX_DELAY_MS, 250 * Math.pow(1.5, Math.min(attemptNo - 1, 8)));
             await new Promise((resolve) => setTimeout(resolve, delay));
         }
     }
 }
 
-// Read [start, end) of a File as an ArrayBuffer, retrying NotReadableError.
-function readFileSliceBufferWithRetry(file, start, end, options = {}) {
-    return withFileReadRetry(() => new Promise((resolve, reject) => {
+// Read [start, end) of a File (or a refreshable source object) as an ArrayBuffer,
+// retrying NotReadableError and refreshing a stale File reference first.
+function readFileSliceBufferWithRetry(target, start, end, options = {}) {
+    return readWithFileRetry(target, (file) => new Promise((resolve, reject) => {
         const fr = new FileReader();
         fr.onload = () => resolve(fr.result);
         fr.onerror = () => reject(fr.error || new Error('Failed to read file slice'));
@@ -1168,9 +1197,9 @@ function readFileSliceBufferWithRetry(file, start, end, options = {}) {
     }), options);
 }
 
-// Read [start, end) of a File as UTF-8 text, retrying NotReadableError.
-function readFileSliceTextWithRetry(file, start, end, options = {}) {
-    return withFileReadRetry(() => new Promise((resolve, reject) => {
+// Read [start, end) as UTF-8 text, retrying NotReadableError the same way.
+function readFileSliceTextWithRetry(target, start, end, options = {}) {
+    return readWithFileRetry(target, (file) => new Promise((resolve, reject) => {
         const fr = new FileReader();
         fr.onload = () => resolve(fr.result);
         fr.onerror = () => reject(fr.error || new Error('Failed to read file slice'));
@@ -1742,8 +1771,10 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
                 while (offset < totalBytes) {
                     const end = Math.min(offset + chunkBytes, totalBytes);
                     // A freshly saved ciphertext may still be locked by the browser for a
-                    // moment (close/scan in flight): retry NotReadableError instead of failing.
-                    const arrayBuf = await readFileSliceBufferWithRetry(streamSource.file, offset, end);
+                    // moment (close/scan in flight), and the File reference taken at drop
+                    // time can go stale when that finalization completes: retry and, when
+                    // available, refresh the File from the drop handle's refreshFile().
+                    const arrayBuf = await readFileSliceBufferWithRetry(streamSource, offset, end);
                     if (gzInflator) {
                         await pushText(await gzInflator.feed(new Uint8Array(arrayBuf)));
                     } else {
@@ -1894,7 +1925,6 @@ if (typeof window !== 'undefined') {
   window.base64ToBinaryInWorker = base64ToBinaryInWorker;
   window.extractEncryptionParametersInWorker = extractEncryptionParametersInWorker;
   window.createWorkerCompat = createWorkerCompat; // used by index.js to create uploadWorker
-  window.withFileReadRetry = withFileReadRetry;
   window.readFileSliceBufferWithRetry = readFileSliceBufferWithRetry;
   window.readFileSliceTextWithRetry = readFileSliceTextWithRetry;
 
