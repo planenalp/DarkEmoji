@@ -2,7 +2,7 @@
 
 Turn text and files into a long string of emoji — right in your browser. Zero backend, zero upload: your content and your key never leave the page.
 
-**Live site: <https://darkemoji.com>**
+**Version: v1.0** · **Live site: <https://darkemoji.com>**
 
 The full technical walkthrough lives on the in-site **About** page (6 languages).
 
@@ -42,7 +42,7 @@ Released under the [MIT License](LICENSE). Vendored third-party libraries keep t
 
 把文本 / 文件加密成一串 Emoji 的纯前端工具。零后端、零上传，密钥只在你自己的浏览器里。
 
-**在线站点：<https://darkemoji.com>**
+**版本：v1.0** · **在线站点：<https://darkemoji.com>**
 
 完整的技术原理与安全说明请见站内 **About** 页（支持 6 种语言）。
 

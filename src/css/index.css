@@ -518,13 +518,30 @@ html.theme-bypass *::after {
     justify-self: end;    /* natural width, hugs the centre cell on its left */
     min-width: 0;
 }
-.footer > a:last-child {
+.footer > a:last-of-type {
     justify-self: start;  /* natural width, hugs the centre cell on its right */
     min-width: 0;
 }
 .footer .language-selector {
     justify-self: center; /* exact page centre, natural label width */
     min-width: 0;
+}
+/* Site version (v1.0): a quiet centred line on its own row below the three
+   links. grid-column: 1 / -1 spans all tracks so the footer's 1fr/auto/1fr
+   symmetry (and the language cell's page-centred position) is untouched. */
+.footer .site-version {
+    grid-column: 1 / -1;
+    justify-self: center;
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 1.2;
+    font-weight: 500;
+    color: var(--subtitle-color);
+    opacity: 0.6;
+    white-space: nowrap;
+    user-select: none;
+    -webkit-user-select: none;
+    pointer-events: none;
 }
 .footer a {
     white-space: nowrap; /* labels never fold into two lines on phones */
