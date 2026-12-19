@@ -549,9 +549,11 @@ html.theme-bypass *::after {
 .footer .site-version {
     grid-column: 1 / -1;
     justify-self: center;
-    /* Clear the links' hover pill: their box ends 5px below the glyphs, so
-       this keeps ~10px of air between the pill edge and the small print. */
-    margin-top: 10px;
+    /* Match the 20px .footer margin-top above the link row, so the three
+       links sit symmetrically between the card above and this line below
+       (and clear their hover pill, whose box ends 5px below the glyphs).
+       The 768px query below lowers both to 10px together. */
+    margin-top: 20px;
     font-size: 12px;
     line-height: 1.2;
     font-weight: 500;
@@ -1887,6 +1889,10 @@ input[type="text"]:focus {
 
     .footer {
         margin-top: 10px; /* Add some space above the footer */
+    }
+    /* Keep the copyright line's gap equal to the footer's 10px top margin */
+    .footer .site-version {
+        margin-top: 10px;
     }
 
     /* Add matching responsive styles for footer link */

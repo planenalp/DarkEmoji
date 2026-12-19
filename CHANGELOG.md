@@ -7,7 +7,7 @@
 
 **页脚版权与 MIT 许可链接、正式版本号 v1.0、正式站 SEO / 图标补全、noscript 提示、theme-color 与 JSON-LD**
 
-- **页脚版权行**：`index.html` / `about.html` 页脚由单行 `v1.0` 扩为 `© 2025–2026 planenalp · MIT License · v1.0`（项目始于 2025 年，年份取 2025–2026 区间）——`MIT License` 链接到仓库 `LICENSE`（新标签页打开），把 MIT 要求的版权与许可声明直接放到站点上（原先只在仓库 `LICENSE` 与 README）。`LICENSE` 的版权行同步为 `Copyright (c) 2025-2026 planenalp`。样式沿用 `.site-version` 那行 12px 居中小字（与上方按钮行 `margin-top: 10px`，悬停胶囊底边到文字约 9px）；新增 `.footer .site-version a` 以更高特异性抵消页脚胶囊链接的 15px / 内边距 / 悬停填充 / 按压缩放，链接保持行内继承、下划线、聚焦小环，仅链接可点。
+- **页脚版权行**：`index.html` / `about.html` 页脚由单行 `v1.0` 扩为 `© 2025–2026 planenalp · MIT License · v1.0`（项目始于 2025 年，年份取 2025–2026 区间）——`MIT License` 链接到仓库 `LICENSE`（新标签页打开），把 MIT 要求的版权与许可声明直接放到站点上（原先只在仓库 `LICENSE` 与 README）。`LICENSE` 的版权行同步为 `Copyright (c) 2025-2026 planenalp`。样式沿用 `.site-version` 那行 12px 居中小字；与上方按钮行的间距和页脚上方间距对称：桌面 `.footer` 上 20px + `.site-version` 上 20px（悬停胶囊底边到文字约 19px），≤768px 媒体查询两处同降为 10px（约 9px）；新增 `.footer .site-version a` 以更高特异性抵消页脚胶囊链接的 15px / 内边距 / 悬停填充 / 按压缩放，链接保持行内继承、下划线、聚焦小环，仅链接可点。
 - **正式版本号 v1.0**：两页页脚新增 `v1.0` 行；README 标题区标注版本；本文件头部说明软件当前正式版本为 v1.0（产品版本号，与信封格式号无关）。
 - **文档同步**：README「License / 开源协议」两节补版权人（© 2025–2026 planenalp）与页脚同款声明说明。
 - **正式站元数据与图标**：`index.html` / `about.html` 补 `meta description`、`canonical`、Open Graph 与 Twitter Card（`summary_large_image`，配 `assets/og-image.png` 1200×630 品牌图）、`apple-touch-icon` 与 `site.webmanifest` 链接；新增 `assets/icons/`（192 any、512 any、512 maskable、apple-touch-icon 180）、根目录 `favicon.ico`（16/32/48 三尺寸 PNG-in-ICO）、`robots.txt`、`sitemap.xml`（2 个 URL）；另在两页 `<noscript>` 顶部加中英双语提示条（`.noscript-notice` 样式，仅在禁用 JS 时显示）。404 页保持自包含未动。图标与 OG 图由无头 Chrome 从品牌 SVG 确定性渲染。
