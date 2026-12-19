@@ -128,6 +128,23 @@ html.i18n-boot body {
     visibility: hidden;
 }
 
+/* Shown only when JavaScript is disabled (the <noscript> block at the top
+   of <body> on index/about; the noscript style above releases the boot
+   gate so this notice is actually visible). */
+.noscript-notice {
+    width: 100%;
+    max-width: 800px;
+    margin: 0 0 12px;
+    padding: 10px 14px;
+    background: var(--container-bg);
+    color: var(--text-color);
+    border: 1px solid var(--input-border);
+    border-radius: 6px;
+    font-size: 14px;
+    line-height: 1.6;
+    text-align: center;
+}
+
 /* Theme switch: while the View Transition cross-fades the two rendered
    states (see applyThemeAttribute in index.js), per-element color
    transitions are suppressed so the new state paints instantly and purely

@@ -8,8 +8,25 @@
          frame-ancestors is ignored in meta; it would need a response header. -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-IlHyGRyauxB+vCucIjBzTQ556CFZap8upU3Ov8Bl8lU='; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'">
     <title>About · DarkEmoji</title>
+    <meta name="description" content="How DarkEmoji works: the client-side encryption pipeline, key derivation options, security model, privacy policy and disclaimer — full source under MIT.">
+    <link rel="canonical" href="https://darkemoji.com/about.html">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="DarkEmoji">
+    <meta property="og:title" content="About · DarkEmoji">
+    <meta property="og:description" content="How DarkEmoji works: the client-side encryption pipeline, key derivation options, security model, privacy policy and disclaimer — full source under MIT.">
+    <meta property="og:url" content="https://darkemoji.com/about.html">
+    <meta property="og:image" content="https://darkemoji.com/assets/og-image.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="DarkEmoji — text and files into emoji ciphertext, right in your browser">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="About · DarkEmoji">
+    <meta name="twitter:description" content="How DarkEmoji works: the client-side encryption pipeline, key derivation options, security model, privacy policy and disclaimer — full source under MIT.">
+    <meta name="twitter:image" content="https://darkemoji.com/assets/og-image.png">
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz48c3ZnIGlkPSJOb0VkZ2UiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgdmlld0JveD0iMCAwIDE4MDAgMTgwMCI+PGRlZnM+PHN0eWxlPi5jbHMtMXtzdHJva2U6IzAwMDt9LmNscy0xLC5jbHMtMntmaWxsOm5vbmU7c3Ryb2tlLWxpbmVjYXA6cm91bmQ7c3Ryb2tlLW1pdGVybGltaXQ6MTA7c3Ryb2tlLXdpZHRoOjEwMHB4O30uY2xzLTN7ZmlsbDojZmFjZTY0O30uY2xzLTJ7c3Ryb2tlOiNmYWNlNjQ7fTwvc3R5bGU+PC9kZWZzPjxwYXRoIGlkPSJmYWNlQmlnUmlnaHQiIGQ9Ik0xODAwLDkwMEMxODAwLDQwMi45NCwxMzk3LjA2LDAsOTAwLDB2MTgwMGM0OTcuMDYsMCw5MDAtNDAyLjk0LDkwMC05MDBaIi8+PHBhdGggaWQ9ImZhY2VCaWdMZWZ0IiBjbGFzcz0iY2xzLTMiIGQ9Ik0wLDkwMGMwLDQ5Ny4wNiw0MDIuOTQsOTAwLDkwMCw5MDBWMEM0MDIuOTQsMCwwLDQwMi45NCwwLDkwMFoiLz48bGluZSBpZD0iZXllLWNyb3NzLTIiIGNsYXNzPSJjbHMtMSIgeDE9IjI1MCIgeTE9IjEwNTAiIHgyPSI3NTAiIHkyPSI1NTAiLz48bGluZSBpZD0iZXllLWNyb3NzLTEiIGNsYXNzPSJjbHMtMSIgeDE9Ijc1MCIgeTE9IjEwNTAiIHgyPSIyNTAiIHkyPSI1NTAiLz48Y2lyY2xlIGlkPSJleWUtY2lyY2xlIiBjbGFzcz0iY2xzLTIiIGN4PSIxMzAwIiBjeT0iODAwIiByPSIyNTAiLz48L3N2Zz4=">
     <meta name="color-scheme" content="light dark">
+    <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+    <link rel="manifest" href="site.webmanifest">
     <script>
         // Theme bootstrap: stored user choice wins; otherwise follow the system
         // preference, defaulting to dark.
@@ -36,6 +53,9 @@
     <link rel="stylesheet" href="src/css/about.css">
 </head>
 <body>
+    <noscript>
+        <div class="noscript-notice">DarkEmoji requires JavaScript to run. 本站需要启用 JavaScript 才能运行。</div>
+    </noscript>
     <div class="title-container">
         <h1 class="title about-title" id="aboutTitle" tabindex="0" role="button" title="DarkEmoji" data-k="mainTitle">DarkEmoji</h1>
     </div>

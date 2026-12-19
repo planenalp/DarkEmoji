@@ -5,12 +5,13 @@
 
 ## 2026-12-20 · 第二十五次推送（待推送 · 草稿）
 
-**页脚版权与 MIT 许可链接、正式版本号 v1.0**
+**页脚版权与 MIT 许可链接、正式版本号 v1.0、正式站 SEO / 图标补全与 noscript 提示**
 
 - **页脚版权行**：`index.html` / `about.html` 页脚由单行 `v1.0` 扩为 `© 2025–2026 planenalp · MIT License · v1.0`（项目始于 2025 年，年份取 2025–2026 区间）——`MIT License` 链接到仓库 `LICENSE`（新标签页打开），把 MIT 要求的版权与许可声明直接放到站点上（原先只在仓库 `LICENSE` 与 README）。`LICENSE` 的版权行同步为 `Copyright (c) 2025-2026 planenalp`。样式沿用 `.site-version` 那行 12px 居中小字；新增 `.footer .site-version a` 以更高特异性抵消页脚胶囊链接的 15px / 内边距 / 悬停填充 / 按压缩放，链接保持行内继承、下划线、聚焦小环，仅链接可点。
 - **正式版本号 v1.0**：两页页脚新增 `v1.0` 行；README 标题区标注版本；本文件头部说明软件当前正式版本为 v1.0（产品版本号，与信封格式号无关）。
 - **文档同步**：README「License / 开源协议」两节补版权人（© 2025–2026 planenalp）与页脚同款声明说明。
-- **验证**：无头 Chrome 1280×900 / 390×780 × index/about 共 38 项全过（文本、链接 href/target、12px 行内样式、单行不换行无溢出、相对页脚居中、页脚对称不变、0 异常 0 失败请求）。
+- **正式站元数据与图标**：`index.html` / `about.html` 补 `meta description`、`canonical`、Open Graph 与 Twitter Card（`summary_large_image`，配 `assets/og-image.png` 1200×630 品牌图）、`apple-touch-icon` 与 `site.webmanifest` 链接；新增 `assets/icons/`（192 any、512 any、512 maskable、apple-touch-icon 180）、根目录 `favicon.ico`（16/32/48 三尺寸 PNG-in-ICO）、`robots.txt`、`sitemap.xml`（2 个 URL）；另在两页 `<noscript>` 顶部加中英双语提示条（`.noscript-notice` 样式，仅在禁用 JS 时显示）。404 页保持自包含未动。图标与 OG 图由无头 Chrome 从品牌 SVG 确定性渲染。
+- **验证**：无头 Chrome 1280×900 / 390×780 × index/about 共 38 项全过（文本、链接 href/target、12px 行内样式、单行不换行无溢出、相对页脚居中、页脚对称不变、0 异常 0 失败请求）；元数据/资源轮 24 项全过（description / canonical / OG / Twitter 值精确，manifest 解析、图标与 OG 图 200 且尺寸正确，JS 关闭时两页 noscript 提示可见，0 异常 0 失败请求）。
 
 ## 2026-12-19 · 第二十四次推送（14:3x，12:57 前的最后一版）
 
