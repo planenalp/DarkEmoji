@@ -1122,6 +1122,62 @@ const MAX_SINGLE_BLOB_BYTES = 384 * 1024 * 1024;
 // for other small Blobs on the page.
 const PLAIN_MEMORY_SWITCH_BYTES = 1024 * 1024 * 1024;
 
+// A file that File System Access just wrote can stay busy for a while after its final
+// size is already visible (Chromium completes close/flush and may scan the file). Reads
+// during that window fail with NotReadableError even though the file is complete. Retry
+// the same read with bounded backoff so a freshly downloaded ciphertext can be dragged
+// back in right away; the user's Stop control cancels the wait.
+const FILE_READ_RETRY_WINDOW_MS = 3 * 60 * 1000;
+const FILE_READ_RETRY_MAX_DELAY_MS = 2000;
+let __fileReadStopRequested = false;   // mirrored from the worker control channel
+
+function isTransientFileReadError(error) {
+    return !!(error && error.name === 'NotReadableError');
+}
+
+async function withFileReadRetry(attempt, options = {}) {
+    const totalMs = typeof options.totalMs === 'number' ? options.totalMs : FILE_READ_RETRY_WINDOW_MS;
+    const startedAt = Date.now();
+    let attemptNo = 0;
+    for (;;) {
+        if (__fileReadStopRequested) throw new Error('__STOPPED__');
+        try {
+            return await attempt();
+        } catch (error) {
+            if (!isTransientFileReadError(error) || Date.now() - startedAt >= totalMs) throw error;
+            attemptNo++;
+            const delay = Math.min(FILE_READ_RETRY_MAX_DELAY_MS, 250 * Math.pow(1.5, Math.min(attemptNo - 1, 8)));
+            if (attemptNo === 1) {
+                console.warn('File is temporarily unreadable (still being finalized by the browser); retrying…', error.name);
+            }
+            if (typeof window !== 'undefined' && typeof window.__onTransientFileReadRetry === 'function') {
+                try { window.__onTransientFileReadRetry(error, attemptNo); } catch (e) { /* ignore */ }
+            }
+            await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+    }
+}
+
+// Read [start, end) of a File as an ArrayBuffer, retrying NotReadableError.
+function readFileSliceBufferWithRetry(file, start, end, options = {}) {
+    return withFileReadRetry(() => new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(fr.error || new Error('Failed to read file slice'));
+        fr.readAsArrayBuffer(file.slice(start, end));
+    }), options);
+}
+
+// Read [start, end) of a File as UTF-8 text, retrying NotReadableError.
+function readFileSliceTextWithRetry(file, start, end, options = {}) {
+    return withFileReadRetry(() => new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(fr.error || new Error('Failed to read file slice'));
+        fr.readAsText(file.slice(start, end), 'utf-8');
+    }), options);
+}
+
 function encodeUtf8Local(str) {
   return new TextEncoder().encode(str);
 }
@@ -1372,7 +1428,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
             if (payloadFile) {
                 // Slice-by-slice: exactly one FEED_BYTES window is resident at any moment.
                 for (let off = 0; off < payloadSize; off += FEED_BYTES) {
-                    const buf = await payloadFile.slice(off, Math.min(off + FEED_BYTES, payloadSize)).arrayBuffer();
+                    const buf = await readFileSliceBufferWithRetry(payloadFile, off, Math.min(off + FEED_BYTES, payloadSize));
                     feedIdx++;
                     await callWorker('encryptStreamFeed', {
                         chunk: new Uint8Array(buf),
@@ -1685,12 +1741,9 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
                 };
                 while (offset < totalBytes) {
                     const end = Math.min(offset + chunkBytes, totalBytes);
-                    const arrayBuf = await new Promise((res, rej) => {
-                        const fr = new FileReader();
-                        fr.onload = () => res(fr.result);
-                        fr.onerror = () => rej(fr.error || new Error('Failed to read chunk'));
-                        fr.readAsArrayBuffer(streamSource.file.slice(offset, end));
-                    });
+                    // A freshly saved ciphertext may still be locked by the browser for a
+                    // moment (close/scan in flight): retry NotReadableError instead of failing.
+                    const arrayBuf = await readFileSliceBufferWithRetry(streamSource.file, offset, end);
                     if (gzInflator) {
                         await pushText(await gzInflator.feed(new Uint8Array(arrayBuf)));
                     } else {
@@ -1841,9 +1894,14 @@ if (typeof window !== 'undefined') {
   window.base64ToBinaryInWorker = base64ToBinaryInWorker;
   window.extractEncryptionParametersInWorker = extractEncryptionParametersInWorker;
   window.createWorkerCompat = createWorkerCompat; // used by index.js to create uploadWorker
+  window.withFileReadRetry = withFileReadRetry;
+  window.readFileSliceBufferWithRetry = readFileSliceBufferWithRetry;
+  window.readFileSliceTextWithRetry = readFileSliceTextWithRetry;
 
   // Send pause/resume/stop control to the persistent worker
   window.__sendWorkerControl = function (action) {
+    if (action === 'stop') __fileReadStopRequested = true;
+    else if (action === 'reset' || action === 'resume') __fileReadStopRequested = false;
     if (persistentWorker && workerReady) {
       try { persistentWorker.postMessage({ type: 'control', action: action }); return true; }
       catch (e) { console.error('Failed to send control message:', e); }

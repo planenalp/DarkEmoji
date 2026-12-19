@@ -1166,7 +1166,19 @@ function onInputCleared() {
 
 // A new file was chosen (or the old input is being replaced): retire queued/in-flight
 // previews and predictions, drop the stale result, and blank the Output box immediately.
+// A freshly saved file can still be busy inside the browser for a moment (close/flush
+// or scanning in flight); the slice reader retries NotReadableError and calls this hook
+// so the user gets one non-blocking hint per operation instead of a silent pause.
+let __fileBusyToastShown = false;
+function onTransientFileReadRetry() {
+    if (__fileBusyToastShown) return;
+    __fileBusyToastShown = true;
+    try { showToast(window.getTranslation('toastFileBusyWaiting'), 'info'); } catch (e) { /* ignore */ }
+}
+if (typeof window !== 'undefined') window.__onTransientFileReadRetry = onTransientFileReadRetry;
+
 function beginFreshInput() {
+    __fileBusyToastShown = false;
     cancelPendingPredictions();
     __livePreviewToken++;
     if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
@@ -3709,6 +3721,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
     __livePreviewToken++;
     __livePreviewActive = false;
     // Reset the worker's control flags (clear any stop/pause left from the previous operation)
+    __fileBusyToastShown = false;
     if (typeof window.__sendWorkerControl === 'function') window.__sendWorkerControl('reset');
     collapseAllTextareas();
     if (!inputText.value.trim()) {
@@ -4428,6 +4441,18 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     actionBtn.disabled = false;
                     actionBtn.classList.remove('is-loading');
                     // Task failed: after the dialog, reset the bar to 0% (no green completed state)
+                    failProgress();
+                    return;
+                }
+
+                // The input file stayed unreadable even after the retry window (e.g. still
+                // locked by the browser or permission revoked): report the real problem
+                // instead of blaming the password/ciphertext.
+                if (error && error.name === 'NotReadableError') {
+                    notify('alertReadFileError', error.message || String(error));
+                    if (startingMode === 'decrypt' && !isEncryptMode) restoreDecryptPrediction();
+                    actionBtn.disabled = false;
+                    actionBtn.classList.remove('is-loading');
                     failProgress();
                     return;
                 }
@@ -5489,7 +5514,7 @@ async function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
         let isGz = /\.gz$/i.test(file.name);
         if (!isGz) {
             try {
-                const u = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+                const u = new Uint8Array(await window.readFileSliceBufferWithRetry(file, 0, Math.min(2, file.size), { totalMs: 20000 }));
                 isGz = u.length === 2 && u[0] === 0x1F && u[1] === 0x8B;
             } catch (e) { isGz = false; }
         }
@@ -5507,7 +5532,7 @@ async function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
                     const ds = new DecompressionStream('gzip');
                     const w = ds.writable.getWriter();
                     const rd = ds.readable.getReader();
-                    w.write(new Uint8Array(await file.slice(0, 65536).arrayBuffer()));
+                    w.write(new Uint8Array(await window.readFileSliceBufferWithRetry(file, 0, Math.min(65536, file.size), { totalMs: 60000 })));
                     // Deliberately truncated input: the stream errors AFTER yielding its prefix —
                     // expected, the prefix is everything parameter extraction needs.
                     w.close().catch(() => {});
@@ -5527,7 +5552,7 @@ async function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
             // Small gz ciphertext: inflate fully here, with a gzip-bomb cap (our own outputs
             // inflate to ~2x; a hostile few-MB .gz could claim gigabytes).
             const GZ_INFLATE_CAP = 512 * 1024 * 1024;
-            let bytes = new Uint8Array(await file.arrayBuffer());
+            let bytes = new Uint8Array(await window.readFileSliceBufferWithRetry(file, 0, file.size, { totalMs: 60000 }));
             if (bytes[0] === 0x1F && bytes[1] === 0x8B) {
                 const ds = new DecompressionStream('gzip');
                 const w = ds.writable.getWriter();
@@ -5572,7 +5597,6 @@ function readFileInChunksRaw(file, chunkSize = 10 * 1024 * 1024) {
         // Get the file extension
         const fileExtension = file.name.split('.').pop().toLowerCase();
         const isTextFile = isTextFileName(file.name);
-        const reader = new FileReader();
         const result = {
             filename: file.name,
             file: file,
@@ -5602,16 +5626,13 @@ function readFileInChunksRaw(file, chunkSize = 10 * 1024 * 1024) {
         if (!isEncryptMode && isTextFile && file.size > STREAM_TEXT_THRESHOLD) {
             // The public header is at the front: read a small head slice to recognize params/password flag
             const headBytes = Math.min(64 * 1024, file.size);
-            const reader2 = new FileReader();
-            reader2.onload = () => {
+            window.readFileSliceTextWithRetry(file, 0, headBytes, { totalMs: 60000 }).then((headText) => {
                 result.data = null;
                 result.isStreamedFile = true;
                 result.file = file;
-                result.headText = String(reader2.result || '');
+                result.headText = String(headText || '');
                 resolve(result);
-            };
-            reader2.onerror = () => reject(reader2.error || new Error('Failed to read file head'));
-            reader2.readAsText(file.slice(0, headBytes), 'utf-8');
+            }, (error) => reject(error || new Error('Failed to read file head')));
             return;
         }
 
@@ -5620,28 +5641,25 @@ function readFileInChunksRaw(file, chunkSize = 10 * 1024 * 1024) {
             if (!isEncryptMode && isTextFile) {
                 // Text files (e.g. a ciphertext .txt) are read as text directly:
                 // base64 costs +33% and then decode back; for large ciphertexts that's a whole extra copy in memory.
-                reader.onload = (e) => {
-                    result.data = e.target.result;
+                window.readFileSliceTextWithRetry(file, 0, file.size, { totalMs: 60000 }).then((text) => {
+                    result.data = text;
                     result.isPlainText = true;
                     resolve(result);
-                };
-                reader.onerror = () => reject(reader.error || new Error('Failed to read text file'));
-                reader.readAsText(file, 'utf-8');
+                }, (error) => reject(error || new Error('Failed to read text file')));
                 return;
             }
 
-            reader.onload = (e) => {
+            window.readFileSliceBufferWithRetry(file, 0, file.size, { totalMs: 60000 }).then((buf) => {
                 try {
                     result.data = null;
-                    result.bytes = new Uint8Array(e.target.result);
+                    result.bytes = new Uint8Array(buf);
                     result.isText = isTextFile;
                     resolve(result);
                 } catch (error) {
                     console.error('Error processing file bytes:', error);
                     reject(error);
                 }
-            };
-            reader.readAsArrayBuffer(file);
+            }, (error) => reject(error || new Error('Failed to read file')));
         } else {
             /* Defensive net. This replaces the old "chunked read -> join into ONE
                Uint8Array/string" branch, removed as dead code: every file bigger

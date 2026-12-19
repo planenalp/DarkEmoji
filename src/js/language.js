@@ -65,6 +65,7 @@ const translations = {
         alertBinaryUseDownload: 'This is a binary file: it was decrypted to raw bytes. Use Download to save it.',
         toastPasswordIgnored: 'This ciphertext has no password set, so the password you entered was ignored.',
         toastHugeFile: 'This file is very large — processing may take a long time or fail on browser memory limits. Processing continues…',
+        toastFileBusyWaiting: 'This file is still being finalized by the browser — waiting for it to become readable…',
         alertPasteTextFailed: 'Failed to paste text.',
         alertEncryptError: 'Encryption failed',
         alertEncryptSelfCheckFailed:
@@ -150,6 +151,7 @@ const translations = {
         alertBinaryUseDownload: '这是二进制文件，已还原为原始字节，请用「下载」保存。',
         toastPasswordIgnored: '这条密文没有设置密码，你输入的密码已被忽略。',
         toastHugeFile: '这个文件非常大，处理可能耗时很久，甚至可能因浏览器内存限制而失败。仍在继续处理…',
+        toastFileBusyWaiting: '文件仍被浏览器占用，正在等待其变为可读取…',
         alertPasteTextFailed: '粘贴文本失败。',
         alertEncryptError: '加密失败',
         alertEncryptSelfCheckFailed:
@@ -231,6 +233,7 @@ const translations = {
         alertBinaryUseDownload: '這是二進位檔案，已還原為原始位元組，請用「下載」儲存。',
         toastPasswordIgnored: '這則密文沒有設定密碼，你輸入的密碼已被忽略。',
         toastHugeFile: '這個檔案非常大，處理可能耗時很久，甚至可能因瀏覽器記憶體限制而失敗。仍在繼續處理…',
+        toastFileBusyWaiting: '檔案仍被瀏覽器佔用，正在等待其變為可讀取…',
         alertPasteTextFailed: '貼上文字失敗。',
         alertEncryptError: '加密失敗',
         alertEncryptSelfCheckFailed:
@@ -312,6 +315,7 @@ const translations = {
         alertBinaryUseDownload: 'バイナリファイルです（復号結果は生のバイト列）。「ダウンロード」で保存してください。',
         toastPasswordIgnored: 'この暗号文はパスワード未設定のため、入力したパスワードは無視されました。',
         toastHugeFile: 'このファイルは非常に大きく、処理に長時間かかるか、ブラウザのメモリ制限で失敗する可能性があります。処理は継続中です…',
+        toastFileBusyWaiting: 'ファイルはまだブラウザによって使用中です。読み取り可能になるまで待機しています…',
         alertPasteTextFailed: 'テキストの貼り付けに失敗しました。',
         alertEncryptError: '暗号化に失敗しました',
         alertEncryptSelfCheckFailed:
@@ -397,6 +401,7 @@ const translations = {
         alertBinaryUseDownload: '바이너리 파일입니다(복호화 결과는 원본 바이트입니다). ‘다운로드’로 저장하세요.',
         toastPasswordIgnored: '이 암호문에는 비밀번호가 설정되어 있지 않아 입력한 비밀번호가 무시되었습니다.',
         toastHugeFile: '파일이 매우 커서 처리에 오래 걸리거나 브라우저 메모리 제한으로 실패할 수 있습니다. 계속 처리 중…',
+        toastFileBusyWaiting: '브라우저가 파일을 아직 사용 중입니다. 읽을 수 있을 때까지 기다리는 중…',
         alertPasteTextFailed: '텍스트 붙여넣기에 실패했습니다.',
         alertEncryptError: '암호화에 실패했습니다',
         alertEncryptSelfCheckFailed:
@@ -481,6 +486,7 @@ const translations = {
         alertBinaryUseDownload: 'Это двоичный файл: результатом расшифровки являются исходные байты. Сохраните его кнопкой «Скачать».',
         toastPasswordIgnored: 'В этом шифртексте пароль не задан, поэтому введённый пароль был проигнорирован.',
         toastHugeFile: 'Этот файл очень большой: обработка может занять много времени или завершиться ошибкой из-за ограничений памяти браузера. Обработка продолжается…',
+        toastFileBusyWaiting: 'Файл всё ещё используется браузером. Ожидание, пока он станет доступен для чтения…',
         alertPasteTextFailed: 'Не удалось вставить текст.',
         alertEncryptError: 'Не удалось зашифровать',
         alertEncryptSelfCheckFailed:
