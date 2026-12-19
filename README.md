@@ -13,6 +13,7 @@ The full technical walkthrough lives on the in-site **About** page (6 languages)
 - **Text and files**: paste text or drop a file, get emoji back; drop the emoji string back to restore the original. The 30-byte header embeds every parameter, so ciphertexts decrypt regardless of which options were used.
 - **Efficient emoji encoding**: choose an emoji Unicode version and output base; the tool auto-locks each version to its size-optimal base (roughly 3–4× the original size).
 - **Fully client-side**: all crypto runs locally in Web Workers. Nothing is sent anywhere — the site works even as a static page on GitHub Pages.
+- **Preview, estimates and compressed download**: as you type, the Output box shows a live ciphertext preview; with an uploaded file or on the three heaviest KDF tiers it shows an estimated size and time instead. Downloads can be plain `.txt` or a smaller `.gz`, and a `.gz` file can be dropped straight back for decryption.
 - **Follows your device**: interface language and light/dark theme auto-follow system settings until you pick manually, and your picks are remembered.
 
 ## Data risks — read before use
@@ -23,11 +24,11 @@ The full technical walkthrough lives on the in-site **About** page (6 languages)
 
 ## Privacy
 
-Encryption and decryption happen entirely in your browser. There is no account, no analytics, no server component, and no telemetry. The only site-owned storage is two preferences (language, theme) in `localStorage`.
+Encryption and decryption happen entirely in your browser. There is no account, no analytics, no server component, and no telemetry. The only site-owned storage is two preferences (language, theme) plus a small timing-calibration cache (measured throughput and KDF timings — no input, files, or passwords) in `localStorage`.
 
 ## Browser support
 
-Any modern evergreen browser (Chrome / Edge / Firefox / Safari). Argon2id with 1024/2048 MB is best used on desktop-class machines; mobile OSes may reclaim that much memory mid-run.
+Any modern evergreen browser (Chrome / Edge / Firefox / Safari). Argon2id with 1024/2048 MB is best used on desktop-class machines; mobile OSes may reclaim that much memory mid-run. On the three heaviest KDF tiers (Argon2id 1024/2048 MB and PBKDF2 50M) the page skips the live preview and background timing calibration and shows an estimated size and time with a memory or time warning; clicking Encrypt or Decrypt still runs the real job.
 
 ## License
 
@@ -52,6 +53,7 @@ Released under the [MIT License](LICENSE). Vendored third-party libraries keep t
 - **文本与文件皆可**：粘贴文本或拖入文件即可得到 Emoji 密文，把密文原样贴回即可还原。30 字节头部内嵌全部参数，解密时自动识别，与当前选项无关。
 - **高效的 Emoji 编码**：可选 Emoji Unicode 版本与输出 Base，工具会自动锁定每个版本体积最优的 Base 组合（密文约为原文的 3–4 倍）。
 - **完全本地计算**：全部加解密在浏览器内的 Web Worker 中完成，数据不经过任何服务器，静态托管（GitHub Pages）即可运行。
+- **实时预览、估算与压缩下载**：输入文字时输出框实时显示密文预览；上传文件或选中三个最重的 KDF 档位时，改为显示估算的体积与耗时。下载可选纯文本 `.txt` 或更小的压缩版 `.gz`，`.gz` 文件可直接拖回解密。
 - **跟随设备**：界面语言与明暗主题默认跟随系统设置，手动选择后会被记住，不再受系统变化影响。
 
 ## 数据风险须知
@@ -62,11 +64,11 @@ Released under the [MIT License](LICENSE). Vendored third-party libraries keep t
 
 ## 隐私说明
 
-加解密全程在你自己的浏览器内完成：没有账号、没有统计、没有服务端、没有数据上报。站点自身只使用 `localStorage` 保存两项偏好（语言、主题）。
+加解密全程在你自己的浏览器内完成：没有账号、没有统计、没有服务端、没有数据上报。站点自身只使用 `localStorage` 保存两项偏好（语言、主题）以及一小份耗时校准缓存（实测速度与 KDF 耗时，不含任何输入内容、文件或密码）。
 
 ## 浏览器支持
 
-各大现代浏览器（Chrome / Edge / Firefox / Safari）均可使用。Argon2id 选 1024/2048 MB 档位时建议在桌面设备使用，移动端系统可能在运行中回收该量级内存。
+各大现代浏览器（Chrome / Edge / Firefox / Safari）均可使用。Argon2id 选 1024/2048 MB 档位时建议在桌面设备使用，移动端系统可能在运行中回收该量级内存。在最重的三个 KDF 档位（Argon2id 1024/2048 MB 与 PBKDF2 50M）下，页面不做实时预览与后台耗时校准，改为显示估算的体积/耗时并附内存或耗时提示；点击加密/解密时照常执行。
 
 ## 开源协议
 
