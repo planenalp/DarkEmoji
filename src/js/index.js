@@ -4026,6 +4026,9 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
     };
 
     // Show initial progress immediately, without waiting for decryption to start
+    // v6.2: the whole main-thread prelude (input read + header parse) is instantaneous for any
+    // file size, so it occupies 1..3 only; decrypt()'s own mapping continues at 3..5 (KDF/hkdf)
+    // and the linear body band starts at 5.
     updateProgress(1, 'Processing...');
 
     let preDecodedInputForDecrypt = null; // Variable to store pre-decoded input for decryption
@@ -4037,33 +4040,33 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
 
     // In decrypt mode, try to extract and set parameters (only once)
     if (!isEncryptMode) {
-        // Progress to 3%: starting to prepare input decoding
-        updateProgress(2, 'Preparing to decode input');
+        // Progress to 1%: starting to prepare input decoding
+        updateProgress(1, 'Preparing to decode input');
         let inputContentForParamExtraction = '';
         if (currentModeState.cachedInputData && (currentModeState.cachedInputData.data || currentModeState.cachedInputData.isStreamedFile)) {
             if (currentModeState.cachedInputData.isStreamedFile) {
                 // Large-ciphertext streaming: recognize parameters from the file head only (header is at the front)
                 inputContentForParamExtraction = currentModeState.cachedInputData.headText || '';
                 preDecodedInputForDecrypt = null;
-                updateProgress(5, 'Extracting parameters from the file tail');
+                updateProgress(3, 'Extracting parameters from the file tail');
             } else if (currentModeState.cachedInputData.isPlainText) {
                 // A text file is already read as text (ciphertext .txt); use directly, no base64 decode needed
                 inputContentForParamExtraction = currentModeState.cachedInputData.data;
                 preDecodedInputForDecrypt = inputContentForParamExtraction;
-                updateProgress(5, 'Using text input');
+                updateProgress(3, 'Using text input');
             } else try {
                 // Decode asynchronously in the Worker to avoid UI jank
                 actionBtn.disabled = true; // disable the button while decoding
                 actionBtn.classList.add('is-loading');
                 updateSubtitle('Decoding file content...');
                 
-                // Progress to 5%: decoding
-                updateProgress(3, 'Decoding input file');
+                // Progress to 1%: decoding
+                updateProgress(1, 'Decoding input file');
 
                 inputContentForParamExtraction = await base64ToUnicodeInWorker(currentModeState.cachedInputData.data, (progress, subtask, extraInfo) => {
-                    // Decoding maps to 5%-10% of overall progress
+                    // Decoding maps to 1%-2% of overall progress (v6.2 prelude compression)
                     if (progress > 0) {
-                        const mappedProgress = 3 + Math.floor(progress * 0.03);
+                        const mappedProgress = 1 + Math.floor(progress * 0.01);
                         updateProgress(mappedProgress, 'decodingBase64', extraInfo);
                     }
                 });
@@ -4071,8 +4074,8 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 preDecodedInputForDecrypt = inputContentForParamExtraction; // Store for later use
                 updateSubtitle('File content decoded');
                 
-                // Progress to 10%: decoding done
-                updateProgress(6, 'Decoding complete');
+                // Progress to 2%: decoding done
+                updateProgress(2, 'Decoding complete');
 
             } catch (error) {
                 console.error("Worker decode of uploaded file content failed (param extraction):", error);
@@ -4089,8 +4092,8 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
             }
         } else {
             inputContentForParamExtraction = inputText.value;
-            // Progress to 10%: using input text directly, skip decoding
-            updateProgress(5, 'Using text input');
+            // Progress to 3%: using input text directly, skip decoding
+            updateProgress(3, 'Using text input');
         }
 
         // Continue only after successfully obtaining content for parameter extraction
@@ -4100,13 +4103,13 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 actionBtn.classList.add('is-loading');
                 updateSubtitle('Extracting encryption parameters...');
                 
-                // Progress to 12%: starting parameter extraction
-                updateProgress(5, 'Extracting parameters');
+                // Progress to 3%: starting parameter extraction
+                updateProgress(3, 'Extracting parameters');
         
                 const encryptionParams = await extractEncryptionParametersInWorker(inputContentForParamExtraction, (progress, subtask, extraInfo) => {
-                    // Parameter extraction maps to 12%-20% of overall progress
+                    // Parameter extraction maps to 3%-4% of overall progress (24-glyph header parse)
                     if (progress > 0) {
-                        const mappedProgress = 12 + Math.floor(progress * 0.08);
+                        const mappedProgress = 3 + Math.floor(progress * 0.01);
                         updateProgress(mappedProgress, subtask, extraInfo);
                     }
                     
@@ -4131,27 +4134,27 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                         showToast(window.getTranslation('toastPasswordIgnored'), 'info');
                     }
                     updateSubtitle('Encryption parameters extracted');
-                    // Progress to 20%: parameter extraction complete
-                    updateProgress(6, 'Parameters extracted');
+                    // Progress to 4%: parameter extraction complete
+                    updateProgress(4, 'Parameters extracted');
                      // Could cache a decoded copy here to avoid re-decoding
                     preDecodedInputForDecrypt = inputContentForParamExtraction;
         } else {
                     console.warn("Could not extract valid encryption parameters. Not an encrypted file, or unsupported format.");
                     // No more orange toast (too intrusive): log only; decryption still tries with the UI parameters
                     updateSubtitle('Parameter extraction failed');
-                    // Advance to 20% even when extraction fails
-                    updateProgress(6, 'Using default parameters');
+                    // Advance to 4% even when extraction fails
+                    updateProgress(4, 'Using default parameters');
                 }
             } catch (error) {
                 console.error("Error extracting encryption parameters:", error);
                 showToast(window.getTranslation('toastParamsExtractError'), 'error');
                 updateSubtitle('Parameter extraction error');
-                // On error, advance to 20% and continue
-                updateProgress(6, 'Extraction error, using defaults');
+                // On error, advance to 4% and continue
+                updateProgress(4, 'Extraction error, using defaults');
         }
         } else {
-            // Nothing to extract; still advance to 20%
-            updateProgress(6, 'Nothing to extract');
+            // Nothing to extract; still advance to 4%
+            updateProgress(4, 'Nothing to extract');
         }
         // After extraction/decode, restore the button (unless an error already returned early)
         actionBtn.disabled = false;
@@ -4163,7 +4166,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
         currentModeState.extractedSalt = null;
         preDecodedInputForDecrypt = null; // clear the pre-decoded input
         // Encrypt mode also shows initial progress immediately
-        updateProgress(1, 'Preparing to encrypt'); // show 5% initial progress
+        updateProgress(1, 'Preparing to encrypt'); // prelude band starts at 1 (v6.2 remap)
     }
 
     // Disable the button and show loading before actually running encrypt/decrypt

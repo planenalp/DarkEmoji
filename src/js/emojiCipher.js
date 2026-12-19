@@ -1232,14 +1232,19 @@ async function encrypt(input, password, options, onProgress = () => {}) {
     const __encT0 = performance.now();
     onProgress(0);
 
-    // Unified progress mapping: each stage is weighted by real cost (total 100), monotonically increasing
+    // Unified progress mapping: each stage is weighted by measured wall time (total 100),
+    // monotonically increasing. v6.2 remap (user-observed, 100MB photo / 1GB video): every stage
+    // before the streaming body (setup / KDF / hkdf) finishes within ~1s for any file size, so
+    // the pre-stream band is compressed 28% -> 7% and the linear byte-driven body owns 93%.
+    // Exception kept: with max KDF parameters (PBKDF2 50M / Argon2 2048MB) the key-derivation band
+    // (3..6%) absorbs the extra wall time, exactly as the high-parameter case is meant to feel.
     let overallProgress = 0;
     const STAGE_WEIGHTS = [
-        ['setup', 2],
-        ['pbkdf2', 18],
-        ['hkdf', 8],
-        ['stream', 68],
-        ['finalize', 4]
+        ['setup', 1],
+        ['pbkdf2', 3],
+        ['hkdf', 1],
+        ['stream', 93],
+        ['finalize', 2]
     ];
     const STAGE_OFFSETS = {};
     let weightAcc = 0;
@@ -1575,12 +1580,16 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
     onProgress(0);
 
     let decryptProgressHigh = 0;
+    // v6.2 remap (mirrors the encrypt-side STAGE_WEIGHTS): the pre-body stages (header parse,
+    // KDF, hkdf) finish within ~1s for any ciphertext size, so the old 0..26 prelude band is
+    // compressed into 0..5 and the linear byte-driven decode/decrypt body owns 5..97.
+    // The onProgress(26) marker after key derivation moves to 5 accordingly (see below).
     const DECRYPT_RANGES = {
-        header: [0, 4],
-        pbkdf2: [4, 18],
-        hkdf: [18, 26],
-        decrypt: [26, 96],
-        finalize: [96, 100]
+        header: [0, 1],
+        pbkdf2: [1, 4],
+        hkdf: [4, 5],
+        decrypt: [5, 97],
+        finalize: [97, 100]
     };
     const report = (task, progress, subtask, extraInfo) => {
         const range = DECRYPT_RANGES[task === 'baseNDecode' ? 'decrypt' : task];
@@ -1640,7 +1649,7 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
         }, (task, progress) => {
             report('hkdf', progress);
         }, ['hkdf']);
-        onProgress(26);
+        onProgress(5); // key derivation done -> the byte-driven body band starts at 5 (v6.2 remap)
 
         // 5. Decode + decrypt — one v7 pipeline for every size.
         // Both sources feed glyph text into the same session: a whole string is sliced into
