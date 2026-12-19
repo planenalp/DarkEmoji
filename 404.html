@@ -5,7 +5,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <!-- CSP: this page is fully self-contained (inline scripts/styles + data icon).
              Both inline scripts are allowed by their sha256 hashes — recompute them if either changes. -->
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GRUSfKUOw353Ybv2OgBBpN9BT2HxZQMnMnLhA7Ch+zA=' 'sha256-HFKv7L3Pmuvpdm1pQVcZ4hou46Z00yv6qa2jh04Qi+Y='; style-src 'unsafe-inline'; img-src data:; base-uri 'self'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GRUSfKUOw353Ybv2OgBBpN9BT2HxZQMnMnLhA7Ch+zA=' 'sha256-gwx9wl+zVhwUnOLIBo05Lqzvf5Qor3h359Onv8b2FBQ='; style-src 'unsafe-inline'; img-src data:; base-uri 'self'">
         <meta name="color-scheme" content="light dark">
         <title>404</title>
         <script>
@@ -145,6 +145,43 @@
         <p id="error-message">PAGE NOT FOUND</p>
 
         <script>
+            // i18n: same rule as the main page — a stored manual choice wins,
+            // otherwise auto-detect from the device language list; any
+            // unsupported language falls back to English. The page stays
+            // fully self-contained (dictionary embedded, no network request).
+            const MESSAGES404 = {
+                en: 'PAGE NOT FOUND',
+                'zh-Hans': '页面不存在',
+                'zh-Hant': '頁面不存在',
+                ja: 'ページが見つかりません',
+                ko: '페이지를 찾을 수 없습니다',
+                ru: 'СТРАНИЦА НЕ НАЙДЕНА'
+            };
+            function pickLanguage404() {
+                let saved = null;
+                try { saved = localStorage.getItem('language'); } catch (e) {}
+                // A stored choice always wins; an unknown stored value falls
+                // back to English (same as getTranslation on the main page).
+                if (saved) return Object.prototype.hasOwnProperty.call(MESSAGES404, saved) ? saved : 'en';
+                const prefs = navigator.languages || [navigator.language || navigator.userLanguage || ''];
+                for (const raw of prefs) {
+                    if (!raw) continue;
+                    const lower = String(raw).toLowerCase();
+                    if (lower.startsWith('zh')) {
+                        return /(tw|hk|mo|hant)/.test(lower) ? 'zh-Hant' : 'zh-Hans';
+                    }
+                    const base = lower.split('-')[0];
+                    if (base === 'ja') return 'ja';
+                    if (base === 'ko') return 'ko';
+                    if (base === 'ru') return 'ru';
+                    if (base === 'en') return 'en';
+                }
+                return 'en';
+            }
+            const lang404 = pickLanguage404();
+            document.documentElement.lang = lang404;
+            document.getElementById('error-message').textContent = MESSAGES404[lang404];
+
             // Viewport height calculation logic
             function setVh() {
                 const vh = window.innerHeight * 0.01;
