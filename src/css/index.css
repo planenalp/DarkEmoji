@@ -549,7 +549,9 @@ html.theme-bypass *::after {
 .footer .site-version {
     grid-column: 1 / -1;
     justify-self: center;
-    margin-top: 2px;
+    /* Clear the links' hover pill: their box ends 5px below the glyphs, so
+       this keeps ~10px of air between the pill edge and the small print. */
+    margin-top: 10px;
     font-size: 12px;
     line-height: 1.2;
     font-weight: 500;
