@@ -3,16 +3,22 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 信封 vN 不是软件发布版本（「信封 vN」= 密文格式号，写在密文头部第 1 个字节）；软件当前正式版本为 v1.0（产品版本号，与格式号无关）。
 
-## 2026-12-20 · 第二十五次推送（待推送 · 草稿）
+## 2026-12-20 · 第二十五次推送（03:2x，v1.0 正式发布）
 
-**页脚版权与 MIT 许可链接、正式版本号 v1.0、正式站 SEO / 图标补全、noscript 提示、theme-color 与 JSON-LD**
+**v1.0 正式发布：高成本 KDF 档位预测降级、下载文本扩展名白名单统一、进度条与解密回执、About 隐私政策 §12 与六语言校对、上线前审计清理、正式站 SEO / 图标 / 版权行 / theme-color / JSON-LD**
 
-- **页脚版权行**：`index.html` / `about.html` 页脚由单行 `v1.0` 扩为 `© 2025–2026 planenalp · MIT License · v1.0`（项目始于 2025 年，年份取 2025–2026 区间）——`MIT License` 链接到仓库 `LICENSE`（新标签页打开），把 MIT 要求的版权与许可声明直接放到站点上（原先只在仓库 `LICENSE` 与 README）。`LICENSE` 的版权行同步为 `Copyright (c) 2025-2026 planenalp`。样式沿用 `.site-version` 那行 12px 居中小字（与上方按钮行 `margin-top: 10px`，悬停胶囊底边到文字约 9px）；新增 `.footer .site-version a` 以更高特异性抵消页脚胶囊链接的 15px / 内边距 / 悬停填充 / 按压缩放，链接保持行内继承、下划线、聚焦小环，仅链接可点。
-- **正式版本号 v1.0**：两页页脚新增 `v1.0` 行；README 标题区标注版本；本文件头部说明软件当前正式版本为 v1.0（产品版本号，与信封格式号无关）。
-- **文档同步**：README「License / 开源协议」两节补版权人（© 2025–2026 planenalp）与页脚同款声明说明。
-- **正式站元数据与图标**：`index.html` / `about.html` 补 `meta description`、`canonical`、Open Graph 与 Twitter Card（`summary_large_image`，配 `assets/og-image.png` 1200×630 品牌图）、`apple-touch-icon` 与 `site.webmanifest` 链接；新增 `assets/icons/`（192 any、512 any、512 maskable、apple-touch-icon 180）、根目录 `favicon.ico`（16/32/48 三尺寸 PNG-in-ICO）、`robots.txt`、`sitemap.xml`（2 个 URL）；另在两页 `<noscript>` 顶部加中英双语提示条（`.noscript-notice` 样式，仅在禁用 JS 时显示）。404 页保持自包含未动。图标与 OG 图由无头 Chrome 从品牌 SVG 确定性渲染。
-- **theme-color 与 JSON-LD**：两页 `<head>` 加 `meta name="theme-color"`（深色 `#000000` / 浅色 `#face64`）；内联引导脚本在首屏按实际主题（存储优先，否则系统）写入 content 并重算两页 CSP 内联脚本 hash；`index.js` 的 `applyThemeAttribute` 与初始化同步更新（点击标题切换主题、无存储时跟随系统变化时一起变色；about 页主题由引导脚本静态决定）。两页内联 JSON-LD：index 为 `WebApplication`、about 为 `WebPage`（`isPartOf` WebSite）；实测 CSP 无违规（JSON-LD 为非执行数据块，无需 hash）。
-- **验证**：无头 Chrome 1280×900 / 390×780 × index/about 共 38 项全过（文本、链接 href/target、12px 行内样式、单行不换行无溢出、相对页脚居中、页脚对称不变、0 异常 0 失败请求）；元数据/资源轮 24 项全过（description / canonical / OG / Twitter 值精确，manifest 解析、图标与 OG 图 200 且尺寸正确，JS 关闭时两页 noscript 提示可见，0 异常 0 失败请求）；theme-color/JSON-LD 轮 15 项全过（系统亮/暗、存储手动覆盖系统、点击标题两次切换、自动跟随系统变化四条路径的 `data-theme` 与 meta 同步，CSP 违规 0，JSON-LD 解析正确，live preview 回归正常，0 异常 0 失败请求）。
+- **⚠ 格式：信封 v8 保持不变**（`ENVELOPE_VERSION=0x08`；本轮无任何加密格式、头字段或 `vectors.json` 变动，v8 密文双向兼容）。
+- **v1.0 正式版本与版权行**：软件正式版本号定为 **v1.0**（两页页脚 `.site-version`、README 中英标题、本文件头注）；两页页脚扩为 `© 2025–2026 planenalp · MIT License · v1.0`（2025 年建站，区间 2025–2026；`LICENSE` 版权行同步 `2025-2026`）；`MIT License` 链接仓库 `LICENSE`（新标签页），样式以 `.footer .site-version a` 抵消页脚胶囊规则。页脚三按钮与版权行间距：桌面 灰框→按钮 20px / 按钮→版权文字 10px（字形 9px），≤768px 两处同降 10px（`de00ff8`；中间曾试 20/20 对称，按用户决定 `32458be` 回滚）。
+- **高成本 KDF 档位预测降级（`8a706c5`）**：Argon2id 1024/2048 MB 与 PBKDF2 50M 三档下，实时预览与后台校准不再真跑 KDF（根治 iPhone 选 Argon2id 2048 秒刷新崩溃）；输入文字时输出框直接显示纯算术尺寸/耗时预测；预测末尾追加六语提示（`predArgonMemWarn`：约 1/2 GB 内存、低内存设备可能失败或崩溃；`predPbkdf2SlowWarn`：迭代次数极高、加解密耗时较长）；解密侧预测按密文头部 KDF 档追加同提示，并顺带修正 PBKDF2 解密固定耗时恒 250ms 默认（拼 `tierKey`）。全设备统一，无设备判断。
+- **下载文本扩展名白名单统一 + 删除 legacy base64 分支（`0a56c90`）**：解密下载侧原 63 项 `TEXT_LIKE_EXT` 改为共用加密侧 77 项 `TEXT_FILE_EXTENSIONS`，修 `sass/vue/svelte/kts/m/mm/cc/cxx/zsh/fish/graphql/gql/proto/sub` 等文本文件解密后点下载报「Base64 转换为二进制失败」；删除不可达 legacy base64 分支及死链（`base64ToBinary` / `_base64ToBinary_sync`、`emojiCipher.base64ToBinaryInWorker`、worker 两个 base64 任务、i18n `alertBase64ToBinaryFailed` ×6、notify 长键条目），重建 `worker-sources.js`。
+- **About / README 文案**：隐私说明独立为 §12「Privacy Policy」（六语，`99058e0`）；§5 `optKdf` 末尾补高成本三档不实时出密文预览的说明（六语）；§11 `privNote` 补 localStorage 校准缓存；§4 `procTrust` 六语「没有任何网络请求 / with no network requests」改为「整个加解密流程在浏览器内完成，不会向任何服务器发送你的数据」（`346dbd5`）；README 特性 / 隐私 / 浏览器支持同步高成本档、`.gz` 下载、校准缓存（`2a4035a`）；移除 beta 期「不向后兼容」声明（`669e919`）；六语言校对修 11 处（ru 乌克兰字母 `і` 与软音符、ja 汉字「解包」、ko `gzSizeB` 三处、ja/ko About 链接等，`69d902f`）。
+- **进度条 / 输入输出**：三个进度条控件图标 14→20→30→25px（`53c534d`/`d059b43`/`456ba07`）；两套手写进度条外壳收拢为共享 `createProgressBarShell()`（`64f719e`）；上传文件解密后的输出框 caption 末尾附还原文件尺寸（`c99171e`）；移除旧 `content.txt` 粘贴文本别名（`da38d0f`）。
+- **上线前审计与清理**：按扩充版清单执行两轮审计均 PASS WITH WARNINGS（BLOCKER 0）；删死代码 D1–D4（`language.js` 重复 `closeDropdowns` 死副本与 `window.currentLanguage` 死导出、`emojiCipher.js` `binaryToBase64InWorker`、`index.js` 4 行占位注释，`b928927`）；删 `dev/sw-stream-exp` 与失效 `dev/argon2-test.html`；`.gitignore` 增 `.env` / `.env.*` / `*.key` / `*.pem`（`d041452`）；清本地探针残留约 2.96 GB；回归清单更新为 53 回归 + 1 待办（H3 iPhone Safari CSP 真机复验，用户侧）。
+- **正式站 SEO / 图标 / 体验（`6685c6f`）**：两页补 `meta description`、`canonical`、Open Graph 与 Twitter Card（`summary_large_image`，配 `assets/og-image.png` 1200×630 品牌图）；新增 `assets/icons/`（apple-touch-icon 180、192 any、512 any、512 maskable）、根 `favicon.ico`（16/32/48 三尺寸 PNG-in-ICO）、`site.webmanifest`（standalone，含 maskable）、`robots.txt`、`sitemap.xml`（2 个 URL）；两页 `<noscript>` 顶部加中英双语提示条（`.noscript-notice`，仅禁用 JS 时显示）。404 页保持自包含未动。图标与 OG 图由无头 Chrome 从品牌 SVG 确定性渲染。
+- **theme-color 与 JSON-LD（`e118251`）**：两页 `meta name="theme-color"`（深色 `#000000` / 浅色 `#face64`）；内联引导脚本首屏按实际主题（存储优先，否则系统）写入并重算两页 CSP sha256（index `ON60…`、about `/AW/…`）；`index.js` 的 `applyThemeAttribute` 与初始化同步（点击标题切换、系统自动跟随、手动存储覆盖三路一致）。两页内联 JSON-LD：index `WebApplication`（类别 / 平台 / 免费 Offer / MIT license）、about `WebPage`（`isPartOf` WebSite）；实测 CSP 0 违规（非执行数据块无需 hash）。
+- **验证**：回归 **35/35**；`node --check` 9 个文件通过；`build_emoji.py` 幂等；无头 Chrome 各轮全过——高成本档 E2E 31 项、文档/页脚 38 项、元数据/图标/noscript 24 项、theme-color/JSON-LD 15 项、页脚间距 4 组（0 异常 0 失败请求、CSP 0 违规）；`vectors.json` 与上次推送零差异。
+- **发布物**：tag `v1.0` 与 GitHub Release；附件 `DarkEmoji-v1.0.zip`（`git archive` 生成，仅含仓库跟踪的 60 个上线文件，不含本地 `docs/`、`dev/`、`notes/`、`.workbuddy/`、`.git-local/` 等）以及 GitHub 自动生成的 Source code zip / tar.gz。
+
 
 ## 2026-12-19 · 第二十四次推送（14:3x，12:57 前的最后一版）
 
