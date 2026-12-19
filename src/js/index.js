@@ -2579,7 +2579,9 @@ async function downloadBlobCiphertext(blob) {
         a.click();
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-        setTimeout(() => downloadFileArea.classList.remove('is-processing'), 600);
+        // Same success feedback as every other download branch (the anchor click is
+        // synchronous, so the hand-off to the browser is complete at this point).
+        finishDownloadUI();
     } catch (e) {
         console.error('Blob download failed:', e);
         notify('alertDownloadFailed');
@@ -2614,7 +2616,9 @@ async function downloadChunkedCiphertext(chunks) {
         a.click();
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-        setTimeout(() => downloadFileArea.classList.remove('is-processing'), 600);
+        // Same success feedback as every other download branch (the anchor click is
+        // synchronous, so the hand-off to the browser is complete at this point).
+        finishDownloadUI();
     } catch (e) {
         console.error('Chunked download failed:', e);
         notify('alertDownloadFailed');
@@ -3218,7 +3222,10 @@ async function downloadCiphertextAsGzip(source) {
             resetBarToZero();
             dismissBarAfterReset(600);
             downloadFileArea.classList.remove('is-processing');
-            finishDownloadUI();
+            // Parity with a stopped encryption/decryption (failProgress): the bar walks back
+            // to 0% and NO success state is shown. A file the user cancelled was never
+            // produced (the writable is aborted, the partial .gz is discarded), so the
+            // download button must not flash the green "saved" state for it.
             return;
         }
         if (gzWritable) { const w = gzWritable; gzWritable = null; try { await w.abort(); } catch (e2) { /* ignore */ } }
