@@ -2056,10 +2056,11 @@ input[type="text"]:focus {
 }
 
 /* icons are inline SVG: fixed size, following currentColor (solid / inverted
-   on hover), so iOS does not render pause/stop as colored emoji */
+   on hover), so iOS does not render pause/stop as colored emoji.
+   20px inside the 34px button keeps ~7px clearance on every side. */
 .progress-ctrl-btn svg {
-    width: 14px;
-    height: 14px;
+    width: 20px;
+    height: 20px;
     display: block;
     fill: currentColor;
     stroke: none;
