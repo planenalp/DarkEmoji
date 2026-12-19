@@ -2420,21 +2420,32 @@ async function pickSaveWritable(suggestedName, types) {
         throw e;
     }
 }
-async function writeBlobPartsToWritable(writable, parts, chunkBytes = 8 * 1024 * 1024) {
+// onProgress(doneBytes, totalBytes), when given, sees every chunk that reached the
+// File System Access writable: the byte counter behind the download progress bar.
+// A cooperative stop is checked at each chunk boundary (the bar's stop button).
+async function writeBlobPartsToWritable(writable, parts, chunkBytes = 8 * 1024 * 1024, hooks = null) {
     let written = 0;
     const enc = new TextEncoder();
+    const total = hooks && hooks.totalBytes > 0 ? hooks.totalBytes : blobPartsBytes(parts);
+    const step = () => {
+        if (hooks && hooks.shouldStop && hooks.shouldStop()) throw new Error(DOWNLOAD_STOPPED);
+        if (hooks && hooks.onProgress) hooks.onProgress(written, total);
+    };
+    step();
     for (const p of parts) {
         if (typeof Blob !== 'undefined' && p instanceof Blob) {
             for (let off = 0; off < p.size; off += chunkBytes) {
                 const end = Math.min(off + chunkBytes, p.size);
                 await writable.write(new Uint8Array(await p.slice(off, end).arrayBuffer()));
                 written += end - off;
+                step();
             }
         } else if (p instanceof Uint8Array) {
             for (let off = 0; off < p.length; off += chunkBytes) {
                 const end = Math.min(off + chunkBytes, p.length);
                 await writable.write(p.subarray(off, end));
                 written += end - off;
+                step();
             }
         } else if (p instanceof ArrayBuffer) {
             const view = new Uint8Array(p);
@@ -2442,10 +2453,12 @@ async function writeBlobPartsToWritable(writable, parts, chunkBytes = 8 * 1024 *
                 const end = Math.min(off + chunkBytes, view.length);
                 await writable.write(view.subarray(off, end));
                 written += end - off;
+                step();
             }
         } else if (typeof p === 'string') {
             await writable.write(p);
             written += enc.encode(p).length;
+            step();
         } else if (p) {
             await writable.write(p);
         }
@@ -2463,12 +2476,54 @@ async function finalizePickedWritable(writable, label = 'Download') {
     await writable.close();
     console.info(`${label}: file finalized`);
 }
-async function saveBlobPartsWithPicker(parts, fileName, types) {
+// Cooperative-stop sentinel for a download job the user cancelled from the progress
+// bar. Like the encrypt/decrypt jobs' __STOPPED__ it is NOT a failure: the caller ends
+// the job silently (no alert) and shows no success state.
+const DOWNLOAD_STOPPED = '__DOWNLOAD_STOPPED__';
+function isDownloadStopError(error) {
+    return String((error && error.message) || error || '').includes(DOWNLOAD_STOPPED);
+}
+
+// Write bytes to an accepted save dialog behind the shared download progress bar.
+//   write(hooks)  -> performs the writes, reporting every byte through hooks.onProgress
+// After the last byte the bar enters the finalizing state (full, NOT green, text
+// 'progressFinalizing', controls disabled) and the file is closed: Chromium's close()
+// is the completion boundary (flush + commit + scan, measured ~19s on GB-scale files),
+// so the bar may only go green when it resolves. A failed/aborted close walks the bar
+// back to 0% and rethrows so the caller reports the real problem.
+async function saveWithProgress(dp, writable, write, label = 'Download') {
+    dp.showBar();          // the save dialog is accepted - the job (and the bar) start here
+    try {
+        await write({
+            onProgress: (done, total) => dp.showFeedProgress(done, total),
+            shouldStop: () => dp.state.cancelRequested
+        });
+        dp.beginFinalizing();
+        await writable.close();
+        console.info(`${label}: file finalized`);
+        dp.markPhaseDone();
+        dp.finishBar(true);
+    } catch (e) {
+        // The writable is left to the caller's abort(); the bar must not stay up.
+        dp.resetBarToZero();
+        dp.dismissBarAfterReset(600);
+        throw e;
+    }
+}
+
+async function saveBlobPartsWithPicker(parts, fileName, types, dp = null) {
     const writable = await pickSaveWritable(fileName, types);
     if (!writable) return false;
     try {
-        await writeBlobPartsToWritable(writable, parts);
-        await finalizePickedWritable(writable, 'Blob-parts save');
+        if (dp) {
+            await saveWithProgress(dp, writable,
+                (hooks) => writeBlobPartsToWritable(writable, parts, 8 * 1024 * 1024,
+                    { totalBytes: blobPartsBytes(parts), ...hooks }),
+                'Blob-parts save');
+        } else {
+            await writeBlobPartsToWritable(writable, parts);
+            await finalizePickedWritable(writable, 'Blob-parts save');
+        }
     } catch (e) {
         try { await writable.abort(); } catch (e2) { /* ignore */ }
         throw e;
@@ -2477,13 +2532,18 @@ async function saveBlobPartsWithPicker(parts, fileName, types) {
 }
 
 // Huge ciphertext download (Blob parts, no mega-Blob): stream straight to disk.
+// Streaming a multi-GB ciphertext to a chosen file is a long job: it runs behind the
+// shared download progress bar, which tracks the bytes that reached the file, then
+// holds the non-green 'finalizing' state across Chromium's close() and goes green only
+// when the file is committed and released.
 async function downloadBlobPartsCiphertext(parts) {
+    const dp = createDownloadProgress();
     try {
         const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
         if (typeof window.showSaveFilePicker === 'function') {
             const saved = await saveBlobPartsWithPicker(parts, name, [
                 { description: 'Text', accept: { 'text/plain': ['.txt'] } }
-            ]);
+            ], dp);
             if (!saved) {
                 downloadFileArea.classList.remove('is-processing');
                 return;
@@ -2492,8 +2552,15 @@ async function downloadBlobPartsCiphertext(parts) {
             return;
         }
         // Fallback for browsers without File System Access: assemble as the old path did.
+        // (No bar: assembling a Blob hands the file to the browser synchronously, and the
+        // browser's own download manager reports the save from there on.)
         downloadChunkedCiphertext(parts);
     } catch (e) {
+        if (isDownloadStopError(e)) {
+            // Bar already walked back to 0% in saveWithProgress: end silently, no green.
+            downloadFileArea.classList.remove('is-processing');
+            return;
+        }
         console.error('Blob-parts download failed:', e);
         notify('alertDownloadFailed');
         downloadFileArea.classList.remove('is-processing');
@@ -2502,18 +2569,41 @@ async function downloadBlobPartsCiphertext(parts) {
 
 // Write a compact ciphertext result (huge output) as UTF-8 glyph text to the chosen file.
 // Expansion is streaming: only a few MiB of glyph bytes are live at any moment.
-async function writeCompactGlyphsToWritable(writable, result) {
+// The expected final file size: the compact bytes expand to (totalBits / bitsPerChar)
+// glyphs, and each glyph costs an average of (sum of its UTF-8 lengths / alphabet size)
+// bytes. Exact enough for a byte-driven progress bar (it is a rate, not a byte count).
+function compactGlyphExpectedBytes(result) {
+    let compactBytes = result.compactBytes || 0;
+    if (!compactBytes) for (const pt of result.compactParts) compactBytes += pt.length;
+    let glyphSum = 0;
+    for (const g of result.alphabet) glyphSum += new TextEncoder().encode(g).length;
+    const avgGlyphBytes = glyphSum / result.alphabet.length;
+    return Math.round(compactBytes * 8 / result.bitsPerChar * avgGlyphBytes)
+        + (result.headerChars ? new TextEncoder().encode(result.headerChars).length : 0);
+}
+
+// onProgress(doneBytes, totalBytes) sees every glyph-text chunk that reached the
+// writable; a cooperative stop is checked per compact part (the bar's stop button).
+async function writeCompactGlyphsToWritable(writable, result, hooks = null) {
     let written = 0;
+    const total = (hooks && hooks.totalBytes > 0) ? hooks.totalBytes : compactGlyphExpectedBytes(result);
+    const step = () => {
+        if (hooks && hooks.shouldStop && hooks.shouldStop()) throw new Error(DOWNLOAD_STOPPED);
+        if (hooks && hooks.onProgress) hooks.onProgress(written, total);
+    };
     if (result.headerChars) {
         const h = new TextEncoder().encode(result.headerChars);
         await writable.write(h);
         written += h.length;
+        step();
     }
     const exp = createGlyphByteExpander(result.alphabet, result.bitsPerChar);
     for (const part of result.compactParts) {
+        step();
         for (const c of exp.push(part)) { await writable.write(c); written += c.length; }
     }
     for (const c of exp.finish()) { await writable.write(c); written += c.length; }
+    step();
     return written;
 }
 
@@ -2522,6 +2612,7 @@ async function downloadCompactCiphertext(result) {
     try {
         const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
         if (typeof window.showSaveFilePicker === 'function') {
+            const dp = createDownloadProgress();
             const writable = await pickSaveWritable(name, [
                 { description: 'Text', accept: { 'text/plain': ['.txt'] } }
             ]);
@@ -2530,8 +2621,12 @@ async function downloadCompactCiphertext(result) {
                 return;
             }
             try {
-                await writeCompactGlyphsToWritable(writable, result);
-                await finalizePickedWritable(writable, 'Compact download');
+                // Byte-driven bar over the streamed glyph expansion, finalizing across
+                // close(), green only on the committed file (see saveWithProgress).
+                await saveWithProgress(dp, writable,
+                    (hooks) => writeCompactGlyphsToWritable(writable, result,
+                        { totalBytes: compactGlyphExpectedBytes(result), ...hooks }),
+                    'Compact download');
             } catch (e) {
                 try { await writable.abort(); } catch (e2) { /* ignore */ }
                 throw e;
@@ -2556,6 +2651,10 @@ async function downloadCompactCiphertext(result) {
         setTimeout(() => URL.revokeObjectURL(url), 60000);
         finishDownloadUI();
     } catch (e) {
+        if (isDownloadStopError(e)) {
+            downloadFileArea.classList.remove('is-processing');
+            return;
+        }
         console.error('Compact download failed:', e);
         notify('alertDownloadFailed');
         downloadFileArea.classList.remove('is-processing');
@@ -2713,6 +2812,244 @@ document.addEventListener('pointerup', () => {
     document.querySelectorAll('.is-pressed').forEach((el) => el.classList.remove('is-pressed'));
 });
 
+// ── Shared DOWNLOAD progress bar ──────────────────────────────────────────────
+// The single progress-bar controller for every file-producing download job (the
+// compressed .gz download and the direct/restore downloads). It is deliberately the
+// SAME widget as the encrypt/decrypt bars: same container class and markup, same
+// bottom control row (resume / pause / stop), same smoothing (the displayed value
+// chases the target at a fixed rate so a fast stage never looks like a jump), same
+// rules for the two terminal states — green only after the job really produced the
+// file, and any stop/failure animates the bar back down to 0% instead of freezing it
+// at a fake percentage.
+//
+// PHASES (the target is the fraction of the work that is really done — the bar is
+// never allowed to appear in the job's last instants already at 100%):
+//   feed  : bytes/units accepted  / total            -> climbs to 99.5
+//   drain : an owed tail is draining                -> 99.5 -> 99.95
+//   done  : 100
+// For a File System Access write the caller then goes through the finalizing state
+// (see beginFinalizing): the bar is full but NOT green, the text reads
+// 'progressFinalizing' and the controls are disabled — the bytes are on disk while
+// Chromium's close() is still flushing/committing/scanning the file (measured ~19s on
+// GB-scale outputs). Only once close() resolves does finishBar(true) turn it green and
+// release the download button, so the bar never reports a save that is not over.
+//
+// showBar() is NOT called at construction: every caller mounts the bar at its own
+// "the work begins" instant (for a File System Access save that is right after the
+// save dialog, so a cancelled dialog never flashed a bar).
+function createDownloadProgress() {
+    const __lblResume = (window.getTranslation ? window.getTranslation('progressResume') : 'Resume');
+    const __lblPause = (window.getTranslation ? window.getTranslation('progressPause') : 'Pause');
+    const __lblStop = (window.getTranslation ? window.getTranslation('progressStop') : 'Stop');
+    const __lblFinalizing = (window.getTranslation ? window.getTranslation('progressFinalizing') : 'Finalizing file…');
+    const state = {
+        cancelRequested: false,   // stop button: the job must end (see GZIP_CANCELLED / isStopError)
+        frozen: false,            // pause button: the bar stops moving, the job keeps its state
+        failed: false,            // stop/failure: discard late progress (parity with __progressFailed)
+        finalizing: false,        // browser close() in flight: bytes written, file not yet committed/released
+        phase: 'feed',
+        fedFrac: 0,               // fraction of the source that entered the pipeline
+        drainOut: 0,              // bytes of the owed tail that have drained
+        tailEstimate: 0,          // what the pipeline still owed when feeding ended (measured)
+        targetPct: 0,             // where the job really is
+        displayedPct: 0,          // what the bar shows (chases targetPct)
+        animTimer: null,
+        barEl: null
+    };
+    const PROGRESS_TICK_MS = 60;  // same cadence/step as the encrypt/decrypt bars
+    const PROGRESS_MAX_STEP = 4;
+    const renderBar = () => {
+        if (!state.barEl) return;
+        const fill = state.barEl.querySelector('.progress-bar-fill');
+        const text = state.barEl.querySelector('.progress-text');
+        if (fill) fill.style.width = `${state.displayedPct}%`;
+        if (text && !state.finalizing) text.textContent = `${Math.floor(state.displayedPct)}%`;
+    };
+    const animateBar = () => {
+        if (state.animTimer || state.frozen || state.cancelRequested || state.failed) return;
+        state.animTimer = setInterval(() => {
+            const target = Math.min(100, Math.max(0, state.targetPct));
+            if (state.displayedPct >= target) { clearInterval(state.animTimer); state.animTimer = null; return; }
+            const gap = target - state.displayedPct;
+            const step = Math.min(gap, target >= 100 ? 12 : (gap > 30 ? PROGRESS_MAX_STEP * 1.5 : PROGRESS_MAX_STEP));
+            state.displayedPct = Math.min(target, state.displayedPct + step);
+            renderBar();
+        }, PROGRESS_TICK_MS);
+    };
+    // The bar's target, from the phase state. Monotonic (never walks back) exactly
+    // like updateProgress() in the encrypt/decrypt path.
+    const setTargetFromPhase = () => {
+        if (state.failed) return;   // a stopped/failed job must not push the walking-down bar back up
+        let v = 0;
+        if (state.phase === 'feed') v = state.fedFrac * 99.5;
+        else if (state.phase === 'drain') {
+            // What the pipeline still owes is not knowable in advance, so it is measured
+            // once when feeding ends; approach 100 asymptotically and let 'done' close the gap.
+            const x = Math.min(1, state.drainOut / Math.max(64, state.tailEstimate));
+            v = 99.5 + (1 - Math.exp(-3 * x)) * 0.5;
+        }
+        else if (state.phase === 'done') v = 100;
+        if (v <= state.targetPct) return;
+        state.targetPct = v;
+        animateBar();
+    };
+    const showBar = () => {
+        state.barEl = document.createElement('div');
+        state.barEl.className = 'progress-bar-container';
+        state.barEl.innerHTML = `
+            <div class="progress-bar">
+                <div class="progress-bar-fill" style="width: 0%"></div>
+            </div>
+            <div class="progress-text">0%</div>
+        `;
+        state.barEl.appendChild(createProgressControls({ resume: __lblResume, pause: __lblPause, stop: __lblStop }));
+        // State shows as a button highlight only (defaults to resume/playing)
+        const setControlActive = (action) => {
+            state.barEl.querySelectorAll('.progress-ctrl-btn').forEach((b) => {
+                b.classList.toggle('active', b.dataset.action === action);
+            });
+        };
+        state.barEl.querySelectorAll('.progress-ctrl-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                if (state.finalizing) return; // close() cannot be cancelled once started
+                const action = btn.dataset.action;
+                setControlActive(action);
+                if (action === 'pause') {
+                    state.frozen = true;
+                    if (state.animTimer) { clearInterval(state.animTimer); state.animTimer = null; }
+                } else if (action === 'resume') {
+                    state.frozen = false;
+                    animateBar();
+                } else if (action === 'stop') {
+                    if (state.animTimer) { clearInterval(state.animTimer); state.animTimer = null; }
+                    // Start the walk back to 0% AT THE CLICK INSTANT. Setting only
+                    // cancelRequested would leave the bar parked at its last value
+                    // until the job notices the cancel at the next work-unit boundary,
+                    // which reads as a dead bar.
+                    resetBarToZero();
+                }
+            });
+        });
+        // Same mount point as every other progress bar in the app
+        (document.querySelector('.container') || document.body).appendChild(state.barEl);
+        state.barEl.style.display = 'flex';
+        setTimeout(() => state.barEl && state.barEl.classList.add('visible'), 10);
+        return state.barEl;
+    };
+    // Stop/failure path: drop the green state and animate back to 0%, then remove.
+    // CRITICAL: the animation draws against the element it was handed (`el`), NOT
+    // against the `state.barEl` field. The callers detach it (set it to null) right
+    // after calling this, and renderBar() bails with `if (!state.barEl) return` — so a
+    // reset that routed through renderBar() painted zero frames and the bar visibly
+    // froze in place, then faded out. That is the "no walk-back-to-zero" symptom: the
+    // code existed all along and was silently neutralized by its own guard.
+    const resetBarToZero = () => {
+        // Idempotent: the stop button and the catch block both call it. When the walk
+        // down is already running, restarting it would add a fresh 500ms in the middle.
+        if (state.failed && state.animTimer) return;
+        if (state.animTimer) { clearInterval(state.animTimer); state.animTimer = null; }
+        state.failed = true;              // late progress must not revive the bar
+        state.frozen = false;
+        state.cancelRequested = true;     // stop == cancel (parity with the encrypt bar's stop)
+        state.finalizing = false;
+        state.targetPct = 0;
+        const el = state.barEl;
+        if (!el) return;
+        el.querySelector('.progress-bar-fill')?.classList.remove('completed');
+        el.querySelector('.progress-text')?.classList.remove('completed');
+        const start = state.displayedPct;
+        const paint = (v) => {
+            const fill = el.querySelector('.progress-bar-fill');
+            const text = el.querySelector('.progress-text');
+            if (fill) fill.style.width = `${v}%`;
+            if (text) text.textContent = `${Math.floor(v)}%`;
+        };
+        if (start <= 0) { paint(0); return; }
+        const startTime = Date.now();
+        const DURATION = 500;             // same 500ms ease-out as resetProgressToZero()
+        state.animTimer = setInterval(() => {
+            const k = Math.min(1, (Date.now() - startTime) / DURATION);
+            const eased = 1 - Math.pow(1 - k, 2);
+            // ceil so the ease-out tail does not show 0% early; 0% lands at the 500ms end
+            state.displayedPct = Math.ceil(start * (1 - eased));
+            paint(state.displayedPct);
+            if (k >= 1) { clearInterval(state.animTimer); state.animTimer = null; }
+        }, 30);
+    };
+    // Fade the bar out and remove it, N ms after a reset animation was started.
+    const dismissBarAfterReset = (delay) => {
+        const el = state.barEl; state.barEl = null;
+        if (!el) return;
+        setTimeout(() => {
+            el.classList.remove('visible');
+            setTimeout(() => el.remove(), 300);
+        }, delay);
+    };
+    // The green terminal state: 100% + completed, then removed. Called ONLY when the
+    // job really handed the finished file over (for a File System Access save: after
+    // close() resolved), never while the browser is still committing the file.
+    const finishBar = (ok) => {
+        if (!state.barEl) return;
+        if (ok) {
+            state.targetPct = 100;
+            state.displayedPct = 100;
+            renderBar();
+            state.barEl.querySelector('.progress-bar-fill')?.classList.add('completed');
+            state.barEl.querySelector('.progress-text')?.classList.add('completed');
+        }
+        if (state.animTimer) { clearInterval(state.animTimer); state.animTimer = null; }
+        const el = state.barEl; state.barEl = null;
+        setTimeout(() => {
+            el.classList.remove('visible');
+            setTimeout(() => el.remove(), 300);
+        }, 500);
+    };
+    // The byte units are on disk / the pipeline drained, the file is handed over, and
+    // the bar goes FULL but not green: the text shows 'progressFinalizing' and the
+    // controls are disabled. Used before a File System Access close() (which cannot be
+    // cancelled) and before the browser commits an anchor download.
+    const beginFinalizing = () => {
+        state.finalizing = true;
+        if (state.animTimer) { clearInterval(state.animTimer); state.animTimer = null; }
+        state.displayedPct = 100;
+        state.targetPct = 100;
+        if (state.barEl) {
+            const fill = state.barEl.querySelector('.progress-bar-fill');
+            const text = state.barEl.querySelector('.progress-text');
+            if (fill) fill.style.width = '100%';
+            if (text) text.textContent = __lblFinalizing;
+            state.barEl.querySelectorAll('.progress-ctrl-btn').forEach((b) => { b.disabled = true; });
+        }
+    };
+    // feed-phase progress from a done/total byte (or unit) count.
+    const showFeedProgress = (done, total) => {
+        if (!(total > 0)) return;
+        state.fedFrac = Math.min(1, done / total);
+        setTargetFromPhase();
+    };
+    // The feed is over; `tailBytes` is what the pipeline still owes (measured, not guessed).
+    const enterDrain = (tailBytes) => {
+        state.tailEstimate = tailBytes;
+        state.phase = 'drain';
+        setTargetFromPhase();
+    };
+    // The job produced its file: the target may go to 100.
+    const markPhaseDone = () => {
+        state.phase = 'done';
+        setTargetFromPhase();
+    };
+    const advanceDrain = (bytes) => {
+        state.drainOut += Math.max(0, bytes);
+        setTargetFromPhase();
+    };
+    return {
+        state,
+        showBar, renderBar, animateBar, setTargetFromPhase,
+        showFeedProgress, enterDrain, advanceDrain, markPhaseDone,
+        beginFinalizing, resetBarToZero, dismissBarAfterReset, finishBar
+    };
+}
+
 // Stream any ciphertext source (string | chunk array | Blob) through gzip and save as .gz.
 // Memory stays flat at any size: reads stream in ~4 MiB slices, compressed output streams
 // into Blob parts, and a bounded queue keeps the pipe under backpressure.
@@ -2743,184 +3080,30 @@ async function downloadCiphertextAsGzip(source) {
             return;
         }
     }
-    // ── Progress bar: deliberately the SAME widget as the encrypt/decrypt bars.
-    // Same container class and markup, same bottom control row (resume / pause /
-    // stop), same smoothing (the displayed value chases the target at a fixed rate
-    // so a fast stage never looks like a jump), same rules for the two terminal
-    // states: green only after the job really produced a file, and any stop/failure
-    // animates the bar back down to 0% instead of freezing it at a fake percentage.
-    // The target itself is the fraction of the SOURCE that has entered the
-    // compression pipe. That is an honest live measure: the writer is gated on
-    // desiredSize (backpressure), so bytes accepted ≈ bytes the engine has digested.
+    // ── Progress bar: the SAME widget as the encrypt/decrypt bars and the
+    // direct/restore downloads (shared controller: createDownloadProgress).
+    // The target is the fraction of the SOURCE that has entered the compression
+    // pipe — an honest live measure: the writer is gated on desiredSize
+    // (backpressure), so bytes accepted ≈ bytes the engine has digested.
     //   feed  : source bytes accepted / source total   -> climbs to 99.5
     //   drain : the engine's owed tail is draining      -> 99.5 -> 99.95
     //   done  : 100 (job produced the file)
-    const __lblResume = (window.getTranslation ? window.getTranslation('progressResume') : 'Resume');
-    const __lblPause = (window.getTranslation ? window.getTranslation('progressPause') : 'Pause');
-    const __lblStop = (window.getTranslation ? window.getTranslation('progressStop') : 'Stop');
-    const __lblFinalizing = (window.getTranslation ? window.getTranslation('progressFinalizing') : 'Finalizing file…');
-    let cancelRequested = false;      // stop button: aborts the job (see GZIP_CANCELLED)
-    let barPhase = 'feed';
-    let fedFrac = 0;
-    let drainOut = 0;
-    let tailEstimate = 0;
-    let barEl = null;
-    let targetPct = 0;                // where the job really is
-    let displayedPct = 0;             // what the bar shows (chases targetPct)
-    let animTimer = null;
-    let frozen = false;               // pause button: bar stops moving, job keeps its state
-    let barFailed = false;            // stop/failure: discard late progress (parity with __progressFailed)
-    let finalizing = false;           // browser close() in flight: file bytes are written but not yet committed/released
-    const PROGRESS_TICK_MS = 60;      // same cadence/step as the encrypt/decrypt bars
-    const PROGRESS_MAX_STEP = 4;
-    const renderBar = () => {
-        if (!barEl) return;
-        const fill = barEl.querySelector('.progress-bar-fill');
-        const text = barEl.querySelector('.progress-text');
-        if (fill) fill.style.width = `${displayedPct}%`;
-        if (text && !finalizing) text.textContent = `${Math.floor(displayedPct)}%`;
-    };
-    const animateBar = () => {
-        if (animTimer || frozen || cancelRequested || barFailed) return;
-        animTimer = setInterval(() => {
-            const target = Math.min(100, Math.max(0, targetPct));
-            if (displayedPct >= target) { clearInterval(animTimer); animTimer = null; return; }
-            const gap = target - displayedPct;
-            const step = Math.min(gap, target >= 100 ? 12 : (gap > 30 ? PROGRESS_MAX_STEP * 1.5 : PROGRESS_MAX_STEP));
-            displayedPct = Math.min(target, displayedPct + step);
-            renderBar();
-        }, PROGRESS_TICK_MS);
-    };
-    // The bar's target, from the phase state. Monotonic (never walks back) exactly
-    // like updateProgress() in the encrypt/decrypt path.
-    const setTargetFromPhase = () => {
-        if (barFailed) return;   // a stopped/failed job must not push the walking-down bar back up
-        let v = 0;
-        if (barPhase === 'feed') v = fedFrac * 99.5;
-        else if (barPhase === 'drain') {
-            // What the engine still owes is not knowable in advance (deflate flushes
-            // its last block on close), so it was measured once when feeding ended;
-            // approach 100 asymptotically and let 'done' close the gap.
-            const x = Math.min(1, drainOut / Math.max(64, tailEstimate));
-            v = 99.5 + (1 - Math.exp(-3 * x)) * 0.5;
-        }
-        else if (barPhase === 'done') v = 100;
-        if (v <= targetPct) return;
-        targetPct = v;
-        animateBar();
-    };
-    const showBar = () => {
-        barEl = document.createElement('div');
-        barEl.className = 'progress-bar-container';
-        barEl.innerHTML = `
-            <div class="progress-bar">
-                <div class="progress-bar-fill" style="width: 0%"></div>
-            </div>
-            <div class="progress-text">0%</div>
-        `;
-        barEl.appendChild(createProgressControls({ resume: __lblResume, pause: __lblPause, stop: __lblStop }));
-        // State shows as a button highlight only (defaults to resume/playing)
-        const setControlActive = (action) => {
-            barEl.querySelectorAll('.progress-ctrl-btn').forEach((b) => {
-                b.classList.toggle('active', b.dataset.action === action);
-            });
-        };
-        barEl.querySelectorAll('.progress-ctrl-btn').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                if (finalizing) return; // close() cannot be cancelled once started
-                const action = btn.dataset.action;
-                setControlActive(action);
-                if (action === 'pause') {
-                    frozen = true;
-                    if (animTimer) { clearInterval(animTimer); animTimer = null; }
-                } else if (action === 'resume') {
-                    frozen = false;
-                    animateBar();
-                } else if (action === 'stop') {
-                    if (animTimer) { clearInterval(animTimer); animTimer = null; }
-                    // Start the walk back to 0% AT THE CLICK INSTANT. Setting only
-                    // cancelRequested would leave the bar parked at its last value
-                    // until the feed loop notices the cancel at the next chunk
-                    // boundary (~1s for a 4 MiB chunk), which reads as a dead bar.
-                    resetBarToZero();
-                }
-            });
-        });
-        // Same mount point as every other progress bar in the app
-        (document.querySelector('.container') || document.body).appendChild(barEl);
-        barEl.style.display = 'flex';
-        setTimeout(() => barEl && barEl.classList.add('visible'), 10);
-        return barEl;
-    };
+    const dp = createDownloadProgress();
+    const state = dp.state;
+    const cancelRequested = () => state.cancelRequested;   // read-only view for the loops
+    const frozen = () => state.frozen;
+    const barPhase = () => state.phase;
+    const showBar = dp.showBar;
+    const setTargetFromPhase = dp.setTargetFromPhase;
+    const finishBar = dp.finishBar;
+    const resetBarToZero = dp.resetBarToZero;
+    const dismissBarAfterReset = dp.dismissBarAfterReset;
+    const beginFinalizing = dp.beginFinalizing;
     // THE CLICK INSTANT: the bar is mounted before any compression work exists.
     // Compression is the long step of this job, so creating the bar from the first
     // progress callback — the old behaviour — made it appear in the job's last
     // instants, i.e. after all the work the user could see was already finished.
     showBar();
-    // Stop/failure path: drop the green state and animate back to 0%, then remove.
-    // CRITICAL: the animation draws against the element it was handed (`el`), NOT
-    // against the `barEl` closure variable. The callers detach `barEl` (set it to null)
-    // right after calling this, and renderBar() bails with `if (!barEl) return` — so a
-    // reset that routed through renderBar() painted zero frames and the bar visibly
-    // froze in place, then faded out. That is the "no walk-back-to-zero" symptom: the
-    // code existed all along and was silently neutralized by its own guard.
-    const resetBarToZero = () => {
-        // Idempotent: the stop button and the catch block both call it. When the walk
-        // down is already running, restarting it would add a fresh 500ms in the middle.
-        if (barFailed && animTimer) return;
-        if (animTimer) { clearInterval(animTimer); animTimer = null; }
-        barFailed = true;             // late progress must not revive the bar
-        frozen = false;
-        cancelRequested = true;       // stop == cancel (parity with the encrypt bar's stop)
-        targetPct = 0;
-        const el = barEl;
-        if (!el) return;
-        el.querySelector('.progress-bar-fill')?.classList.remove('completed');
-        el.querySelector('.progress-text')?.classList.remove('completed');
-        const start = displayedPct;
-        const paint = (v) => {
-            const fill = el.querySelector('.progress-bar-fill');
-            const text = el.querySelector('.progress-text');
-            if (fill) fill.style.width = `${v}%`;
-            if (text) text.textContent = `${Math.floor(v)}%`;
-        };
-        if (start <= 0) { paint(0); return; }
-        const startTime = Date.now();
-        const DURATION = 500;         // same 500ms ease-out as resetProgressToZero()
-        animTimer = setInterval(() => {
-            const k = Math.min(1, (Date.now() - startTime) / DURATION);
-            const eased = 1 - Math.pow(1 - k, 2);
-            // ceil so the ease-out tail does not show 0% early; 0% lands at the 500ms end
-            displayedPct = Math.ceil(start * (1 - eased));
-            paint(displayedPct);
-            if (k >= 1) { clearInterval(animTimer); animTimer = null; }
-        }, 30);
-    };
-    // Fade the bar out and remove it, N ms after a reset animation was started.
-    const dismissBarAfterReset = (delay) => {
-        const el = barEl; barEl = null;
-        if (!el) return;
-        setTimeout(() => {
-            el.classList.remove('visible');
-            setTimeout(() => el.remove(), 300);
-        }, delay);
-    };
-    const finishBar = (ok) => {
-        if (!barEl) return;
-        if (ok) {
-            targetPct = 100;
-            displayedPct = 100;
-            renderBar();
-            barEl.querySelector('.progress-bar-fill')?.classList.add('completed');
-            barEl.querySelector('.progress-text')?.classList.add('completed');
-        }
-        if (animTimer) { clearInterval(animTimer); animTimer = null; }
-        const el = barEl; barEl = null;
-        setTimeout(() => {
-            el.classList.remove('visible');
-            setTimeout(() => el.remove(), 300);
-        }, 500);
-    };
     try {
 
         // Feed: async generator over the source
@@ -2930,14 +3113,14 @@ async function downloadCiphertextAsGzip(source) {
                 const exp = createGlyphByteExpander(compactSrc.alphabet, compactSrc.bitsPerChar);
                 if (compactSrc.headerChars) yield new TextEncoder().encode(compactSrc.headerChars);
                 for (const part of compactSrc.compactParts) {
-                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                     for (const c of exp.push(part)) {
-                        if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                        if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                         yield c;
                     }
                 }
                 for (const c of exp.finish()) {
-                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                     yield c;
                 }
                 return;
@@ -2945,28 +3128,28 @@ async function downloadCiphertextAsGzip(source) {
             if (typeof source === 'string') {
                 const STEP = 4 * 1024 * 1024;
                 for (let off = 0; off < source.length; off += STEP) {
-                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                     yield source.slice(off, Math.min(off + STEP, source.length));
                 }
             } else if (Array.isArray(source)) {
                 for (const c of source) {
-                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                     if (!c) continue;
                     if (typeof Blob !== 'undefined' && c instanceof Blob) {
                         // Each part is itself small (< ~512 MiB), so slicing it is safe.
                         for (let off = 0; off < c.size; off += GZ_CHUNK) {
-                            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                            if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                             yield new Uint8Array(await c.slice(off, Math.min(off + GZ_CHUNK, c.size)).arrayBuffer());
                         }
                     } else if (c instanceof Uint8Array) {
                         for (let off = 0; off < c.length; off += GZ_CHUNK) {
-                            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                            if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                             yield c.subarray(off, Math.min(off + GZ_CHUNK, c.length));
                         }
                     } else if (c instanceof ArrayBuffer) {
                         const view = new Uint8Array(c);
                         for (let off = 0; off < view.length; off += GZ_CHUNK) {
-                            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                            if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                             yield view.subarray(off, Math.min(off + GZ_CHUNK, view.length));
                         }
                     } else {
@@ -2975,13 +3158,13 @@ async function downloadCiphertextAsGzip(source) {
                 }
             } else if (typeof Blob !== 'undefined' && source instanceof Blob) {
                 for (let off = 0; off < source.size; off += GZ_CHUNK) {
-                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                     yield new Uint8Array(await source.slice(off, Math.min(off + GZ_CHUNK, source.size)).arrayBuffer());
                 }
             } else if (source && typeof source.stream === 'function') {
                 const rd = source.stream().getReader();
                 for (;;) {
-                    if (cancelRequested) { try { rd.cancel(); } catch (e) {} throw new Error('GZIP_CANCELLED'); }
+                    if (cancelRequested()) { try { rd.cancel(); } catch (e) {} throw new Error('GZIP_CANCELLED'); }
                     const { done, value } = await rd.read();
                     if (done) break;
                     if (value) yield value;
@@ -3051,12 +3234,12 @@ async function downloadCiphertextAsGzip(source) {
                 const m = e.data || {};
                 if (m.op === 'fed') {
                     sourceBytes = m.consumed;
-                    if (barPhase === 'feed' && rawTotal) { fedFrac = Math.min(1, m.consumed / rawTotal); setTargetFromPhase(); }
+                    if (barPhase() === 'feed' && rawTotal) dp.showFeedProgress(m.consumed, rawTotal);
                     if (ack) { const a = ack; ack = null; a.res(m); }
                 } else if (m.op === 'out') {
                     // Drain phase: the engine's output arrives in real pieces, which is
                     // the fine-grained counter once the source is gone.
-                    if (barPhase === 'drain') { drainOut += Math.max(0, m.outBytes - lastOut); setTargetFromPhase(); }
+                    if (barPhase() === 'drain') dp.advanceDrain(Math.max(0, m.outBytes - lastOut));
                     lastOut = m.outBytes;
                 } else if (m.op === 'chunk') {
                     // Streaming mode: write each compressed batch straight to the chosen file.
@@ -3087,16 +3270,14 @@ async function downloadCiphertextAsGzip(source) {
                     const bytes = typeof chunk === 'string' ? enc.encode(chunk) : chunk;
                     // Pause: a real pause, not a frozen picture — while paused the job
                     // stops handing bytes over, so the worker drains and idles.
-                    while (frozen && !cancelRequested) await new Promise(r => setTimeout(r, 60));
-                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    while (frozen() && !cancelRequested()) await new Promise(r => setTimeout(r, 60));
+                    if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                     await send({ op: 'feed', bytes, seq: ++seq, streamOut: streamingToFile });
                     if (jobErr) throw jobErr;
                 }
                 // The engine's owed tail (the buffered final deflate block + the 8-byte
                 // gzip trailer) is bounded by one chunk of output; measured by the worker.
-                tailEstimate = 256 * 1024;
-                barPhase = 'drain';
-                setTargetFromPhase();
+                dp.enterDrain(256 * 1024);
                 w.postMessage({ op: 'drain', seq: ++seq });
                 await waitDone();
                 await writeChain;
@@ -3108,7 +3289,7 @@ async function downloadCiphertextAsGzip(source) {
                 try { w.terminate(); } catch (e) { /* already gone */ }
                 gzWorker = null;
             }
-            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+            if (cancelRequested()) throw new Error('GZIP_CANCELLED');
             return gzBlob;
         };
         // Fallback: the same pipeline on the main thread. Identical bytes, identical
@@ -3128,33 +3309,31 @@ async function downloadCiphertextAsGzip(source) {
                     } else {
                         parts.push(value);
                     }
-                    if (barPhase === 'drain') { drainOut += value.length; setTargetFromPhase(); }
+                    if (barPhase() === 'drain') dp.advanceDrain(value.length);
                 }
             })();
             try {
                 for await (const chunk of feedChunks()) {
                     const bytes = typeof chunk === 'string' ? enc.encode(chunk) : chunk;
                     sourceBytes += bytes.length;
-                    while (frozen && !cancelRequested) await new Promise(r => setTimeout(r, 60));
-                    if (cancelRequested) throw new Error('GZIP_CANCELLED');
+                    while (frozen() && !cancelRequested()) await new Promise(r => setTimeout(r, 60));
+                    if (cancelRequested()) throw new Error('GZIP_CANCELLED');
                     await writer.write(bytes);
-                    if (rawTotal) { fedFrac = Math.min(1, sourceBytes / rawTotal); setTargetFromPhase(); }
+                    if (rawTotal) dp.showFeedProgress(sourceBytes, rawTotal);
                 }
-                tailEstimate = Math.max(64, (writer.desiredSize === null ? 0 : writer.desiredSize) + 16);
+                dp.enterDrain(Math.max(64, (writer.desiredSize === null ? 0 : writer.desiredSize) + 16));
                 await writer.close();
-                barPhase = 'drain';
-                setTargetFromPhase();
                 await pumpPromise;
             } catch (e) {
                 // A stream left half-fed must not keep its queue alive.
                 try { writer.abort().catch(() => {}); } catch (e2) { /* already closed */ }
                 throw e;
             }
-            if (cancelRequested) throw new Error('GZIP_CANCELLED');
+            if (cancelRequested()) throw new Error('GZIP_CANCELLED');
             return streamingToFile ? null : new Blob(parts, { type: 'application/gzip' });
         };
 
-        barPhase = 'feed';
+        state.phase = 'feed';
         const usedWorker = !!gzWorker;
         const gzBlob = usedWorker ? await runOnWorker() : await runOnMainThread();
         if (streamingToFile) {
@@ -3166,29 +3345,17 @@ async function downloadCiphertextAsGzip(source) {
             // shows a non-green "finalizing" state (controls disabled) and only reports
             // success — 100% green, bar hidden, button released — after close() resolves.
             console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB written, finalizing file...`);
-            finalizing = true;
-            if (animTimer) { clearInterval(animTimer); animTimer = null; }
-            displayedPct = 100;
-            targetPct = 100;
-            if (barEl) {
-                const fill = barEl.querySelector('.progress-bar-fill');
-                const text = barEl.querySelector('.progress-text');
-                if (fill) fill.style.width = '100%';
-                if (text) text.textContent = __lblFinalizing;
-                barEl.querySelectorAll('.progress-ctrl-btn').forEach((b) => { b.disabled = true; });
-            }
+            beginFinalizing();
             await gzWritable.close();
             gzWritable = null;
-            finalizing = false;
-            barPhase = 'done';
-            setTargetFromPhase();
+            state.finalizing = false;
+            dp.markPhaseDone();
             console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB finalized`);
             finishBar(true);
             finishDownloadUI();
             return;
         }
-        barPhase = 'done';
-        setTargetFromPhase();
+        dp.markPhaseDone();
         console.info(`gzip ciphertext download (${usedWorker ? 'worker' : 'main thread'}): ${(sourceBytes / 1048576).toFixed(1)} MiB -> ${(gzBlob.size / 1048576).toFixed(1)} MiB`);
 
         if (await iosShareViaSheet(gzBlob, name)) {
@@ -3212,12 +3379,12 @@ async function downloadCiphertextAsGzip(source) {
         finishBar(true);
         finishDownloadUI();
     } catch (e) {
-        finalizing = false;
+        state.finalizing = false;
         // The stop button: not a failure the user has to be warned about, and the bar
         // walks back down to 0% (same convention as a stopped encryption). The walk
         // usually already started at the click (see the stop handler); resetBarToZero
         // is idempotent and the removal below keeps its full 500ms window.
-        if (cancelRequested || String(e && e.message).includes('GZIP_CANCELLED')) {
+        if (state.cancelRequested || String(e && e.message).includes('GZIP_CANCELLED')) {
             if (gzWritable) { const w = gzWritable; gzWritable = null; try { await w.abort(); } catch (e2) { /* ignore */ } }
             resetBarToZero();
             dismissBarAfterReset(600);
@@ -3500,15 +3667,22 @@ function performDownloadRaw() {
                 fileName = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
             }
             
-            // Huge restored binary kept as Blob parts: stream straight to disk, never merge.
+            // Huge restored binary kept as Blob parts: stream straight to disk, never
+            // merge. A GB-scale restore runs behind the shared download progress bar
+            // (byte-tracked, then the non-green finalizing state across close()).
             if (isBase64Binary && binaryBlobParts) {
                 if (blobPartsBytes(binaryBlobParts) > SAFE_SINGLE_BLOB_BYTES && typeof window.showSaveFilePicker === 'function') {
+                    const dp = createDownloadProgress();
                     try {
-                        const saved = await saveBlobPartsWithPicker(binaryBlobParts, fileName, null);
+                        const saved = await saveBlobPartsWithPicker(binaryBlobParts, fileName, null, dp);
                         if (!saved) { downloadFileArea.classList.remove('is-processing'); return; }
                         finishDownloadUI();
                         return;
                     } catch (e) {
+                        if (isDownloadStopError(e)) {
+                            downloadFileArea.classList.remove('is-processing');
+                            return;
+                        }
                         console.error('Blob-parts download failed:', e);
                         notify('alertDownloadFailed');
                         downloadFileArea.classList.remove('is-processing');
