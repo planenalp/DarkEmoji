@@ -1557,30 +1557,6 @@ self.onmessage = async function(e) {
 
     // ======== Handle Base64 conversion tasks ========
 
-    // Basic task: Base64 to binary string
-    else if (data.task === 'base64ToBinaryTask') {
-      const { base64String } = data;
-      const binaryString = base64ToBinaryWorker(base64String);
-      self.postMessage({
-        success: true,
-        type: 'result',
-        task: 'base64ToBinaryTask',
-        result: binaryString
-      });
-    }
-
-    // Basic task: binary string to Base64
-    else if (data.task === 'binaryToBase64Task') {
-      const { binaryString } = data;
-      const base64String = binaryToBase64Worker(binaryString);
-      self.postMessage({
-        success: true,
-        type: 'result',
-        task: 'binaryToBase64Task',
-        result: base64String
-      });
-    }
-
     // Advanced task: Base64 to Unicode text (UTF-8 decode)
     else if (data.task === 'base64ToUnicodeTask') {
       const { base64String } = data;
@@ -1619,19 +1595,6 @@ function base64ToBinaryWorker(base64) {
     return atob(base64);
   } catch (error) {
     throw new Error('Worker: Failed to decode Base64 to binary data.');
-  }
-}
-
-/**
- * Basic function: binary string to Base64 (core)
- * @param {string} binaryString The binary string
- * @returns {string} The Base64-encoded string
- */
-function binaryToBase64Worker(binaryString) {
-  try {
-    return btoa(binaryString);
-  } catch (error) {
-    throw new Error('Worker: Failed to encode binary data to Base64.');
   }
 }
 

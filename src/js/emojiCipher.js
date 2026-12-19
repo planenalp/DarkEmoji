@@ -1,23 +1,6 @@
 // ======== Base64 / binary / Unicode conversion interfaces ========
 // These are browser-side interfaces; the actual work runs inside the Worker
 
-/**
- * Base interface: decode a Base64 string into a binary string in the Worker
- * @param {string} base64String The Base64 string to decode
- * @param {function} [onProgress] Optional progress callback
- * @returns {Promise<string>} The decoded binary string
- */
-async function base64ToBinaryInWorker(base64String, onProgress = () => {}) {
-  try {
-    return await callWorker('base64ToBinaryTask', {
-      base64String: base64String
-    }, onProgress);
-  } catch (error) {
-    console.error("Worker Base64-to-binary conversion failed:", error);
-    throw error;
-  }
-}
-
 const optionAlgorithmSelectionMap = {
   'AES-256-GCM': 'AES-256-GCM',
   'ChaCha20-Poly1305': 'ChaCha20-Poly1305'
@@ -1829,7 +1812,6 @@ async function base64ToUnicodeInWorker(base64String, onProgress = () => {}) {
 // these functions may need to be attached to the window object instead
 if (typeof window !== 'undefined') {
   window.base64ToUnicodeInWorker = base64ToUnicodeInWorker;
-  window.base64ToBinaryInWorker = base64ToBinaryInWorker;
   window.extractEncryptionParametersInWorker = extractEncryptionParametersInWorker;
   window.createWorkerCompat = createWorkerCompat; // used by index.js to create uploadWorker
 

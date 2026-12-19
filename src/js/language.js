@@ -81,7 +81,6 @@ const translations = {
         alertCopyFailed: 'Failed to copy.',
         alertCopyTooLarge:
             'This ciphertext is too long to copy safely ({0} characters). Please use Download to save it as a file, then drag that file into the decrypt area.',
-        alertBase64ToBinaryFailed: 'Failed to convert Base64 to binary data.',
         alertDownloadFailed: 'Download failed.',
         alertFileTypeNotTxt:
             'In decryption mode only .txt and .gz files are supported. Please drop a .txt or .gz file and try again.',
@@ -166,7 +165,6 @@ const translations = {
         alertCopyFailed: '复制失败。',
         alertCopyTooLarge:
             '密文过长（{0} 个字符），直接复制可能导致页面卡顿。请改用「下载」保存为文件，再把文件拖入解密窗口。',
-        alertBase64ToBinaryFailed: 'Base64 转换为二进制失败。',
         alertDownloadFailed: '下载失败。',
         alertFileTypeNotTxt: '解密模式仅支持 .txt 和 .gz 文件，请重新拖入 .txt 或 .gz 文件。',
         toastDecodeFileFailed: '解码文件内容失败，请检查文件格式或内容。',
@@ -250,7 +248,6 @@ const translations = {
         alertCopyFailed: '複製失敗。',
         alertCopyTooLarge:
             '密文過長（{0} 個字元），直接複製可能導致頁面卡頓。請改用「下載」儲存為檔案，再把檔案拖入解密視窗。',
-        alertBase64ToBinaryFailed: 'Base64 轉換為二進位失敗。',
         alertDownloadFailed: '下載失敗。',
         alertFileTypeNotTxt: '解密模式僅支援 .txt 和 .gz 檔案，請重新拖入 .txt 或 .gz 檔案。',
         toastDecodeFileFailed: '解碼檔案內容失敗，請檢查檔案格式或內容。',
@@ -337,7 +334,6 @@ const translations = {
         alertCopyFailed: 'コピーに失敗しました。',
         alertCopyTooLarge:
             '暗号文が長すぎるため（{0} 文字）、コピーするとページが固まるおそれがあります。「ダウンロード」でファイルとして保存し、そのファイルを復号エリアにドラッグしてください。',
-        alertBase64ToBinaryFailed: 'Base64 からバイナリへの変換に失敗しました。',
         alertDownloadFailed: 'ダウンロードに失敗しました。',
         alertFileTypeNotTxt:
             '復号モードでは .txt と .gz ファイルのみ対応しています。.txt または .gz ファイルをドロップし直してください。',
@@ -425,7 +421,6 @@ const translations = {
         alertCopyFailed: '복사하지 못했습니다.',
         alertCopyTooLarge:
             '암호문이 너무 길어({0}자) 복사하면 페이지가 멈출 수 있습니다. ‘다운로드’로 파일로 저장한 뒤 그 파일을 복호화 영역으로 끌어다 놓으세요.',
-        alertBase64ToBinaryFailed: 'Base64를 바이너리로 변환하지 못했습니다.',
         alertDownloadFailed: '다운로드에 실패했습니다.',
         alertFileTypeNotTxt: '복호화 모드에서는 .txt와 .gz 파일만 지원합니다. .txt 또는 .gz 파일을 다시 끌어다 놓으세요.',
         toastDecodeFileFailed: '파일 내용을 디코딩하지 못했습니다. 파일 형식이나 내용을 확인하세요.',
@@ -512,7 +507,6 @@ const translations = {
         alertCopyFailed: 'Не удалось скопировать.',
         alertCopyTooLarge:
             'Шифртекст слишком длинный ({0} символов), копирование может подвесить страницу. Скачайте его как файл и перетащите этот файл в область расшифровки.',
-        alertBase64ToBinaryFailed: 'Не удалось преобразовать Base64 в двоичные данные.',
         alertDownloadFailed: 'Не удалось скачать файл.',
         alertFileTypeNotTxt:
             'В режиме расшифровки поддерживаются только файлы .txt и .gz. Перетащите файл .txt или .gz ещё раз.',

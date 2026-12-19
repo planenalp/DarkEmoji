@@ -3611,17 +3611,10 @@ function performDownloadRaw() {
             
                 // Check the extension to determine file type and handling
                 const fileExt = fileName.split('.').pop().toLowerCase();
-                // Consistent with the decrypt side: only explicit text extensions are treated as text;
-                // everything else (heic/m4v/avif/jfif/dng/cr2/mts/apk/epub, etc.) is restored exactly as binary.
-                const TEXT_LIKE_EXT = new Set([
-                    'txt', 'text', 'md', 'markdown', 'rst', 'log', 'csv', 'tsv',
-                    'json', 'jsonl', 'xml', 'yml', 'yaml', 'toml', 'ini', 'conf', 'cfg', 'properties', 'env',
-                    'html', 'htm', 'xhtml', 'css', 'scss', 'less', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx',
-                    'py', 'rb', 'php', 'go', 'rs', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'hpp', 'cs',
-                    'sh', 'bash', 'bat', 'cmd', 'ps1', 'sql', 'tex', 'bib', 'diff', 'patch',
-                    'srt', 'vtt', 'ass', 'ssa', 'nfo', 'cue', 'rtf', 'adoc', 'org'
-                ]);
-                if (!TEXT_LIKE_EXT.has(fileExt) || isBase64Binary) {
+                // Only explicit text extensions are treated as text — the same shared whitelist
+                // encryption uses (TEXT_FILE_EXTENSIONS), so both sides always agree.
+                // Everything else (heic/m4v/avif/jfif/dng/cr2/mts/apk/epub, etc.) is restored as binary.
+                if (!TEXT_FILE_EXTENSIONS.has(fileExt) || isBase64Binary) {
                     // Set the isBase64Binary flag to ensure binary handling
                     isBase64Binary = true;
                     
@@ -3740,78 +3733,6 @@ function performDownloadRaw() {
                 // The decrypted output is raw bytes: Blob directly, no base64 (saves a 1.33x giant string).
                 // Streamed plaintext (v6) hands us the parts array as-is — no concatenation needed.
                 downloadBlob = new Blob(binaryParts || [binaryBytes], { type: fileType });
-            } else if (isBase64Binary) {
-                // Legacy path: content exists as a base64 string
-                try {
-                    
-                    // Ensure we have a valid Base64 string
-                    // First check the string looks like valid Base64
-                    let base64Content = contentToDownload;
-                    
-                    // Fix: custom safe Base64 decode (async)
-                    const safeBase64ToArrayBuffer = async (base64) => {
-                        try {
-                            // Try direct handling, which may work for simple Base64 strings
-                            const binaryString = await base64ToBinary(base64);
-                            const bytes = new Uint8Array(binaryString.length);
-                            for (let i = 0; i < binaryString.length; i++) {
-                                bytes[i] = binaryString.charCodeAt(i);
-                }
-                            return bytes;
-                        } catch (e) {
-                            console.warn("Standard Base64 decode failed, trying a more robust method:", e);
-                            
-                            // If the standard method fails, try TextDecoder/TextEncoder
-                            try {
-                                // First convert a possibly-Unicode string to the standard Base64 charset
-                                // Strip all non-Base64 characters
-                                base64 = base64.replace(/[^A-Za-z0-9+/=]/g, '');
-                                
-                                // Process in chunks to avoid memory issues on large files
-                                const chunks = [];
-                                const chunkSize = 1024 * 1024; // 1MB chunks
-                                
-                                for (let i = 0; i < base64.length; i += chunkSize) {
-                                    const chunk = base64.slice(i, i + chunkSize);
-                                    // Use standard atob decode (async)
-                                    const binaryChunk = await base64ToBinary(chunk);
-                                    const bytesChunk = new Uint8Array(binaryChunk.length);
-                                    for (let j = 0; j < binaryChunk.length; j++) {
-                                        bytesChunk[j] = binaryChunk.charCodeAt(j);
-                }
-                                    chunks.push(bytesChunk);
-                                }
-                                
-                                // Merge all chunks
-                                let totalLength = 0;
-                                for (const chunk of chunks) {
-                                    totalLength += chunk.length;
-                                }
-                                
-                                const result = new Uint8Array(totalLength);
-                                let offset = 0;
-                                for (const chunk of chunks) {
-                                    result.set(chunk, offset);
-                                    offset += chunk.length;
-                                }
-                                
-                                return result;
-                            } catch (innerError) {
-                                console.error("Robust Base64 decode also failed:", innerError);
-                                throw new Error(`Failed to decode Base64 content: ${innerError.message}`);
-                            }
-                        }
-                    };
-                    
-                    // Use the enhanced Base64 decode (async)
-                    const bytes = await safeBase64ToArrayBuffer(base64Content);
-                    downloadBlob = new Blob([bytes], { type: fileType });
-                } catch (error) {
-                    console.error("Base64-to-binary conversion failed:", error);
-                    notify('alertBase64ToBinaryFailed');
-                    downloadFileArea.classList.remove('is-processing');
-                    return;
-                }
             } else {
                 // For text files, create the Blob directly from the content
                 downloadBlob = new Blob([contentToDownload], { type: fileType });
@@ -5604,7 +5525,8 @@ function getSelectedOptionValue(optionType) {
 }
 
 // Whether an extension is plain text: encryption uses it to pick the container content type (text UTF-8 / binary).
-// Same criteria as the historical decrypt side: everything outside these extensions is binary.
+// Shared by encryption (container content type) and the decrypt download path (text vs binary restore);
+// everything outside these extensions is binary.
 const TEXT_FILE_EXTENSIONS = new Set([
     'txt', 'text', 'md', 'markdown', 'rst', 'log', 'csv', 'tsv',
     'json', 'jsonl', 'xml', 'yml', 'yaml', 'toml', 'ini', 'conf', 'cfg', 'properties', 'env',
@@ -5850,34 +5772,6 @@ function readFileInChunksRaw(file, chunkSize = 10 * 1024 * 1024) {
             reject(new Error(`Unexpected read path for a ${file.size}-byte file (chunkSize ${chunkSize})`));
         }
     });
-}
-
-
-
-function _base64ToBinary_sync(base64) {
-    try {
-        return atob(base64);
-    } catch (error) {
-        console.error("Error decoding Base64 to binary:", error);
-        throw new Error('Failed to decode Base64 to binary data.');
-    }
-}
-
-
-async function base64ToBinary(base64) {
-    try {
-        // Check whether window.base64ToBinaryInWorker exists
-        if (typeof window.base64ToBinaryInWorker === 'function') {
-            return await window.base64ToBinaryInWorker(base64);
-        } else {
-            console.warn("Worker base64ToBinaryInWorker unavailable, falling back to sync");
-            return _base64ToBinary_sync(base64);
-        }
-    } catch (error) {
-        console.error("Worker Base64-to-binary failed:", error);
-        console.warn("Falling back to the sync version");
-        return _base64ToBinary_sync(base64);
-    }
 }
 
 // Function to set UI options

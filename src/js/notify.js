@@ -99,7 +99,7 @@ window.showToast = showToast;
 // guaranteed to see it") is preserved for pointer devices without modality.
 const NOTIFY_LONG_KEYS = new Set([
     'alertFileTypeNotTxt', 'alertPasswordRequired', 'alertEncryptSelfCheckFailed',
-    'alertGzipUnsupported', 'alertBase64ToBinaryFailed',
+    'alertGzipUnsupported',
     'alertEncryptError', 'alertDecryptError', 'alertUnexpectedError'
 ]);
 // Raw-message path: composites like `${getTranslation('alertEncryptError')}:
