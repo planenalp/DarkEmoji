@@ -1813,7 +1813,13 @@ async function extractEncryptionParametersInWorker(inputContent, onProgress = ()
   try {
     onProgress(10, 'parsing_header');
     const alphabet = await getEnvelopeHeaderAlphabet();
-    const header = decodeEnvelopeHeader(inputContent || '', alphabet);
+    // Central paste sanitizer for the public-header parse. Both consumers (the decrypt-side
+    // Output prediction reading the live textarea, and the pre-decrypt parameter extraction)
+    // get the rich-text-editor treatment here: an editor-injected leading control char
+    // (Bilibili's U+200B case) shifts the 24-glyph header and makes decodeEnvelopeHeader
+    // return null, which used to leave the prediction silent while the decrypt path - which
+    // sanitizes at its own entry - succeeded. Sanitizing is a provable no-op on clean input.
+    const header = decodeEnvelopeHeader(sanitizePastedCiphertext(inputContent || ''), alphabet);
     onProgress(100, 'complete');
     if (!header) return null;
     return {

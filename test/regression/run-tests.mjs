@@ -906,6 +906,29 @@ async function main() {
     }
   });
 
+  test('消毒器：预测/预解析中央解析器同样免疫（B站脏串参数提取=干净串）', async () => {
+    // The decrypt-side Output prediction feeds the RAW textarea head into
+    // extractEncryptionParametersInWorker. Before central sanitizing it returned null on a
+    // header-contaminated string (prediction silently missing while the decrypt itself
+    // succeeded - the exact user-reported v6.3 gap).
+    const clean = await env.extractEncryptionParametersInWorker(sanCipher);
+    if (!clean) throw new Error('baseline extraction lost');
+    const dirty = FMT.ZWSP + sanCipher + ' \n';
+    const got = await env.extractEncryptionParametersInWorker(dirty);
+    if (!got) throw new Error('central parser not sanitized (prediction path gap)');
+    for (const k of ['selectedAlgorithm', 'selectedIterations', 'selectedBase', 'selectedEmojiVersion', 'selectedKdf', 'hasPassword']) {
+      assertEq(got[k], clean[k], `dirty-extraction ${k}`);
+    }
+    assertEq(got.header.bodyLength, clean.header.bodyLength, 'dirty-extraction bodyLength');
+    // And a tampered header must STILL be refused through this entry (no over-sanitizing).
+    const glyphs = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(sanCipher)].map(s => s.segment);
+    glyphs[5] = glyphs[5] === headerAlphabet[3] ? headerAlphabet[4] : headerAlphabet[3];
+    const tamperedParams = await env.extractEncryptionParametersInWorker(glyphs.join(''));
+    if (tamperedParams && tamperedParams.header.bodyLength === clean.header.bodyLength) {
+      throw new Error('tampered header must not extract identical parameters');
+    }
+  });
+
   // 顺序执行（worker 是单实例，避免并发串扰）
   let pass = 0;
   for (const t of tests) {
