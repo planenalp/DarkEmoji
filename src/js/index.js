@@ -3817,6 +3817,25 @@ function performDownloadRaw() {
     }, 10);
 }
 
+// Size tail of the restored-file caption. The input box labels an uploaded file as
+// "Uploaded [name] (NN.NN MB)" (sizeInMB = bytes / 1MiB, two decimals, no space);
+// the decrypt Output box uses the identical tail, so a restored file reads
+// "已还原 [movie.mp4] (123.45 MB)". Byte counts come from decrypt(): the worker's
+// decompressed total for streamed runs, the byte-array length (or the UTF-8 length
+// of the decoded text) for every run that lands in memory.
+function restoredCaptionSizeSuffix(byteCount) {
+    if (typeof byteCount !== 'number' || !(byteCount >= 0)) return '';
+    return ` (${(byteCount / (1024 * 1024)).toFixed(2)}MB)`;
+}
+
+// Build the "Restored [name] (NN.NNMB)" caption for one decrypt result, shared by
+// every display path (streamed / in-memory, current mode / mode-switched) so the
+// size tail can never drift between decryption shapes.
+function buildRestoredCaption(decryptResult) {
+    return window.getTranslation('restoredLabel', decryptResult.filename)
+        + restoredCaptionSizeSuffix(decryptResult.plainTotalBytes);
+}
+
 // Action button click handler
 actionBtn.addEventListener('click', async () => { // Make the handler async
     // Real operation starts: cancel any in-flight live preview; the real result takes over the Output box
@@ -4455,7 +4474,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                         outputCache.setOriginalText('');
                         outputCache.setIsBase64Binary(true);
                         outputCache.setCustomFilename(decryptResult.filename);
-                        const restoredMessage = window.getTranslation('restoredLabel', decryptResult.filename);
+                        const restoredMessage = buildRestoredCaption(decryptResult);
                         outputText.value = restoredMessage;
                         decryptState.output = restoredMessage;
                     } else {
@@ -4480,7 +4499,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                         outputText.value = decryptResult.content;
                         decryptState.output = decryptResult.content; // save full content for display
                     } else {
-                        const restoredMessage = window.getTranslation('restoredLabel', decryptResult.filename);
+                        const restoredMessage = buildRestoredCaption(decryptResult);
                         outputText.value = restoredMessage;
                         decryptState.output = restoredMessage; // save the restore info to state
                     }
@@ -4500,7 +4519,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                         outputCache.setOriginalText('');
                         outputCache.setIsBase64Binary(true);
                         outputCache.setCustomFilename(decryptResult.filename);
-                        decryptState.output = window.getTranslation('restoredLabel', decryptResult.filename);
+                        decryptState.output = buildRestoredCaption(decryptResult);
                     } else {
                     decryptState.outputBytes = decryptResult.bytes || null;
                     decryptState.cachedOutputData = {
@@ -4518,7 +4537,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     if (PASTED_TEXT_NAMES.has(decryptResult.filename) && !decryptResult.isBase64Binary) {
                         decryptState.output = decryptResult.content;
                     } else {
-                        decryptState.output = window.getTranslation('restoredLabel', decryptResult.filename);
+                        decryptState.output = buildRestoredCaption(decryptResult);
                     }
                     }
                 }

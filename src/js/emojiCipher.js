@@ -1752,15 +1752,23 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
                 bytesParts,
                 bytesBlob,
                 bytesTotal: result.bytes || 0,
+                // Exact decompressed byte count the worker counted while streaming
+                // (contentTotal); the UI shows it as the size tail of the restored-file caption.
+                plainTotalBytes: result.bytes || 0,
                 filename: result.filename,
                 isBase64Binary: !!result.isBinary,
                 compressionInfo: result.compressionInfo || null
             };
         }
 
+        const __plainBytes = result.contentBytes || null;
         return {
             content: result.content,
-            bytes: result.contentBytes || null,
+            bytes: __plainBytes,
+            // Exact size of the restored payload for every non-streamed shape: the
+            // byte array's length, else the UTF-8 length of the decoded text.
+            plainTotalBytes: __plainBytes ? __plainBytes.length
+                : (typeof result.content === 'string' ? new TextEncoder().encode(result.content).length : 0),
             filename: result.filename,
             isBase64Binary: !!result.isBinary,
             compressionInfo: result.compressionInfo || null
