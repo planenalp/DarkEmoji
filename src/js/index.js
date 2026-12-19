@@ -2833,9 +2833,6 @@ document.addEventListener('pointerup', () => {
 // "the work begins" instant (for a File System Access save that is right after the
 // save dialog, so a cancelled dialog never flashed a bar).
 function createDownloadProgress() {
-    const __lblResume = (window.getTranslation ? window.getTranslation('progressResume') : 'Resume');
-    const __lblPause = (window.getTranslation ? window.getTranslation('progressPause') : 'Pause');
-    const __lblStop = (window.getTranslation ? window.getTranslation('progressStop') : 'Stop');
     const __lblFinalizing = (window.getTranslation ? window.getTranslation('progressFinalizing') : 'Finalizing file…');
     const state = {
         cancelRequested: false,   // stop button: the job must end (see GZIP_CANCELLED / isStopError)
@@ -2889,15 +2886,7 @@ function createDownloadProgress() {
         animateBar();
     };
     const showBar = () => {
-        state.barEl = document.createElement('div');
-        state.barEl.className = 'progress-bar-container';
-        state.barEl.innerHTML = `
-            <div class="progress-bar">
-                <div class="progress-bar-fill" style="width: 0%"></div>
-            </div>
-            <div class="progress-text">0%</div>
-        `;
-        state.barEl.appendChild(createProgressControls({ resume: __lblResume, pause: __lblPause, stop: __lblStop }));
+        state.barEl = createProgressBarShell();
         // State shows as a button highlight only (defaults to resume/playing)
         const setControlActive = (action) => {
             state.barEl.querySelectorAll('.progress-ctrl-btn').forEach((b) => {
@@ -3967,19 +3956,7 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
         
         if (!progressElement) {
             // Create and insert the progress bar element - remove the subtask-text element
-            progressElement = document.createElement('div');
-            progressElement.className = 'progress-bar-container';
-            // Control-button accessible names/hover follow the language (read once at creation)
-            const __lblResume = (window.getTranslation ? window.getTranslation('progressResume') : 'Resume');
-            const __lblPause = (window.getTranslation ? window.getTranslation('progressPause') : 'Pause');
-            const __lblStop = (window.getTranslation ? window.getTranslation('progressStop') : 'Stop');
-            progressElement.innerHTML = `
-                <div class="progress-bar">
-                    <div class="progress-bar-fill" style="width: 0%"></div>
-                </div>
-                <div class="progress-text">0%</div>
-            `;
-            progressElement.appendChild(createProgressControls({ resume: __lblResume, pause: __lblPause, stop: __lblStop }));
+            progressElement = createProgressBarShell();
             // State is expressed by button highlight only: default play/resume; clicking highlights that one
             const setControlActive = (action) => {
                 progressElement.querySelectorAll('.progress-ctrl-btn').forEach(b => {
@@ -5601,6 +5578,27 @@ const PROGRESS_CTRL_ICONS = {
     pause: '<svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><rect x="6.4" y="4.8" width="4" height="14.4" rx="1.2"/><rect x="13.6" y="4.8" width="4" height="14.4" rx="1.2"/></svg>',
     stop: '<svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><rect x="5.6" y="5.6" width="12.8" height="12.8" rx="2.2"/></svg>'
 };
+
+// One bar = the fill/text shell plus the three control buttons. Both bar creators
+// (createDownloadProgress and the encrypt/decrypt run bar in updateProgress) build
+// through this, so the DOM structure lives in exactly one place.
+function createProgressBarShell() {
+    const container = document.createElement('div');
+    container.className = 'progress-bar-container';
+    container.innerHTML = `
+        <div class="progress-bar">
+            <div class="progress-bar-fill" style="width: 0%"></div>
+        </div>
+        <div class="progress-text">0%</div>
+    `;
+    // Control-button accessible names/hover follow the language (read once at creation)
+    container.appendChild(createProgressControls({
+        resume: window.getTranslation ? window.getTranslation('progressResume') : 'Resume',
+        pause: window.getTranslation ? window.getTranslation('progressPause') : 'Pause',
+        stop: window.getTranslation ? window.getTranslation('progressStop') : 'Stop'
+    }));
+    return container;
+}
 
 function createProgressControls(labels, activeAction = 'resume') {
     const wrap = document.createElement('div');
