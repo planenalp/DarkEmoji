@@ -5,7 +5,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <!-- CSP: this page is fully self-contained (inline scripts/styles + data icon).
              Both inline scripts are allowed by their sha256 hashes — recompute them if either changes. -->
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GRUSfKUOw353Ybv2OgBBpN9BT2HxZQMnMnLhA7Ch+zA=' 'sha256-gwx9wl+zVhwUnOLIBo05Lqzvf5Qor3h359Onv8b2FBQ='; style-src 'unsafe-inline'; img-src data:; base-uri 'self'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GRUSfKUOw353Ybv2OgBBpN9BT2HxZQMnMnLhA7Ch+zA=' 'sha256-m4D7vPwcy/Px/ohc68lOLtJ0PUdMc5eHrcLlzwoLRLs='; style-src 'unsafe-inline'; img-src data:; base-uri 'self'">
         <meta name="color-scheme" content="light dark">
         <title>404</title>
         <script>
@@ -23,6 +23,7 @@
             /* Viewport height handling */
             html, body {
                 margin: 0;
+                width: 100%;
                 height: calc(var(--vh, 1vh) * 100);
                 display: flex;
                 flex-direction: column; /* vertical stack */
@@ -204,7 +205,11 @@
             let currentThemeIndex = 0;
 
             function applyTheme(theme) {
-                // Set background color synchronously and trigger the CSS transition
+                // Paint the theme on the root canvas as well as on the body:
+                // the head script paints <html> once before first paint, so if
+                // applyTheme changed only <body>, a theme switch would repaint
+                // a narrow column instead of the whole page.
+                document.documentElement.style.backgroundColor = theme.background;
                 document.body.style.backgroundColor = theme.background;
 
                 // Apply text colors
