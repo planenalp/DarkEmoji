@@ -32,7 +32,7 @@ Any modern evergreen browser (Chrome / Edge / Firefox / Safari). Argon2id with 1
 
 ## License
 
-Copyright © 2026 planenalp. Released under the [MIT License](LICENSE); the site footer carries the same notice (© 2026 planenalp · MIT License · v1.0), with the license name linking to this repository's LICENSE. Vendored third-party libraries keep their own licenses and attribution (@noble/ciphers: MIT; argon2-browser WASM bundle: MIT, based on the Apache-2.0/MIT dual-licensed PHC reference implementation).
+Copyright © 2025–2026 planenalp. Released under the [MIT License](LICENSE); the site footer carries the same notice (© 2025–2026 planenalp · MIT License · v1.0), with the license name linking to this repository's LICENSE. Vendored third-party libraries keep their own licenses and attribution (@noble/ciphers: MIT; argon2-browser WASM bundle: MIT, based on the Apache-2.0/MIT dual-licensed PHC reference implementation).
 
 ---
 
@@ -72,4 +72,4 @@ Copyright © 2026 planenalp. Released under the [MIT License](LICENSE); the site
 
 ## 开源协议
 
-版权所有 © 2026 planenalp。本项目基于 [MIT 协议](LICENSE) 发布；页面页脚也标注同一行（© 2026 planenalp · MIT License · v1.0，其中协议名链接到本仓库 LICENSE）。内置第三方库保留各自协议与署名（@noble/ciphers：MIT；argon2-browser WASM 打包：MIT，底层为 Apache-2.0/MIT 双协议的 PHC 官方参考实现）。
+版权所有 © 2025–2026 planenalp。本项目基于 [MIT 协议](LICENSE) 发布；页面页脚也标注同一行（© 2025–2026 planenalp · MIT License · v1.0，其中协议名链接到本仓库 LICENSE）。内置第三方库保留各自协议与署名（@noble/ciphers：MIT；argon2-browser WASM 打包：MIT，底层为 Apache-2.0/MIT 双协议的 PHC 官方参考实现）。
