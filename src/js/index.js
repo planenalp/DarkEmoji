@@ -2408,17 +2408,22 @@ function blobPartsBytes(parts) {
     for (const p of parts) n += (typeof Blob !== 'undefined' && p instanceof Blob) ? p.size : (p && (p.byteLength || p.length)) || 0;
     return n;
 }
-async function pickSaveWritable(suggestedName, types) {
+async function pickSaveTarget(suggestedName, types) {
     if (typeof window.showSaveFilePicker !== 'function') return null;
     try {
         const opts = { suggestedName };
         if (types) opts.types = types;
         const handle = await window.showSaveFilePicker(opts);
-        return await handle.createWritable();
+        const writable = await handle.createWritable();
+        return { handle, writable };
     } catch (e) {
         if (e && e.name === 'AbortError') return null; // user cancelled the dialog
         throw e;
     }
+}
+async function pickSaveWritable(suggestedName, types) {
+    const target = await pickSaveTarget(suggestedName, types);
+    return target ? target.writable : null;
 }
 async function writeBlobPartsToWritable(writable, parts, chunkBytes = 8 * 1024 * 1024) {
     for (const p of parts) {
@@ -2697,15 +2702,18 @@ async function downloadCiphertextAsGzip(source) {
     const sourceBlobParts = isBlobParts(source) ? source : null;
     const streamingToFile = !!(sourceBlobParts || compactSrc) && typeof window.showSaveFilePicker === 'function';
     let gzWritable = null;
+    let gzHandle = null;
     if (streamingToFile) {
         try {
-            gzWritable = await pickSaveWritable(name, [
+            const target = await pickSaveTarget(name, [
                 { description: 'Gzip archive', accept: { 'application/gzip': ['.gz'] } }
             ]);
-            if (!gzWritable) {
+            if (!target) {
                 downloadFileArea.classList.remove('is-processing');
                 return;
             }
+            gzHandle = target.handle;
+            gzWritable = target.writable;
         } catch (e) {
             console.error('Gzip save picker failed:', e);
             downloadFileArea.classList.remove('is-processing');
@@ -2958,6 +2966,7 @@ async function downloadCiphertextAsGzip(source) {
 
         const enc = new TextEncoder();
         let sourceBytes = 0;
+        let gzBytesWritten = 0; // compressed bytes handed to the FSA writable (final .gz size)
         // Progress denominator in UTF-8 bytes: Blob parts know their real sizes; compact
         // results estimate the expanded glyph text from their cipher-byte total; for
         // string/chunk sources the recorded length is UTF-16 units (~3.4 bytes/unit).
@@ -3030,7 +3039,10 @@ async function downloadCiphertextAsGzip(source) {
                     const bytes = new Uint8Array(m.bytes);
                     writeChain = writeChain.then(async () => {
                         if (!writeError && gzWritable) {
-                            try { await gzWritable.write(bytes); } catch (err) { writeError = err; }
+                            try {
+                                await gzWritable.write(bytes);
+                                gzBytesWritten += bytes.length;
+                            } catch (err) { writeError = err; }
                         }
                         w.postMessage({ op: 'chunkAck' });
                     });
@@ -3090,6 +3102,7 @@ async function downloadCiphertextAsGzip(source) {
                     if (done) break;
                     if (streamingToFile) {
                         await gzWritable.write(value);
+                        gzBytesWritten += value.length;
                     } else {
                         parts.push(value);
                     }
@@ -3123,17 +3136,53 @@ async function downloadCiphertextAsGzip(source) {
         const usedWorker = !!gzWorker;
         const gzBlob = usedWorker ? await runOnWorker() : await runOnMainThread();
         if (streamingToFile) {
-            // Keep the bar in its finalizing (drain) state while the browser commits the
-            // file. On multi-GB outputs close() (flush + commit) can take noticeable time;
-            // jumping to 100% before it resolves looks like a finished bar that never closes.
+            // close() can stay pending long after Chromium has renamed the .crswap into the
+            // final .gz (observed ~19 s on multi-GB outputs, e.g. Safe Browsing post-write
+            // checks). Watch the picked handle and finish as soon as the target file is
+            // visible at its exact expected size; close() is still awaited so a real close
+            // failure remains authoritative.
             console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB written, closing file...`);
-            await gzWritable.close();
+            const expectedBytes = gzBytesWritten;
+            let uiFinished = false;
+            const finishStreamedUI = (label) => {
+                if (uiFinished) return;
+                uiFinished = true;
+                barPhase = 'done';
+                setTargetFromPhase();
+                console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB${label ? ' (' + label + ')' : ''}`);
+                finishBar(true);
+                finishDownloadUI();
+            };
+            const closePromise = gzWritable.close();
+            let stopWatch = false;
+            const watcher = (async () => {
+                if (!gzHandle || typeof gzHandle.getFile !== 'function' || expectedBytes <= 0) return;
+                while (!stopWatch && !uiFinished) {
+                    await new Promise((r) => setTimeout(r, 150));
+                    if (stopWatch || uiFinished) break;
+                    try {
+                        const f = await gzHandle.getFile();
+                        if (f.size === expectedBytes) {
+                            finishStreamedUI('file committed');
+                            break;
+                        }
+                    } catch (e) { /* target not visible yet, keep waiting */ }
+                }
+            })();
+            try {
+                await closePromise;
+            } catch (e) {
+                stopWatch = true;
+                throw e;
+            } finally {
+                stopWatch = true;
+            }
             gzWritable = null;
-            barPhase = 'done';
-            setTargetFromPhase();
-            console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB`);
-            finishBar(true);
-            finishDownloadUI();
+            if (uiFinished) {
+                console.info('gzip ciphertext download (streamed to disk): close() resolved after commit');
+                return;
+            }
+            finishStreamedUI('');
             return;
         }
         barPhase = 'done';
@@ -3154,9 +3203,12 @@ async function downloadCiphertextAsGzip(source) {
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
             rebuildFileInput();
-            finishBar(true);
-            finishDownloadUI();
         }, 100);
+        // The hand-off to the browser is done now: finish the bar synchronously so the
+        // completed state is never racing the job's resolved promise (the 500 ms hide
+        // delay inside finishBar still lets the green 100% state be seen).
+        finishBar(true);
+        finishDownloadUI();
     } catch (e) {
         // The stop button: not a failure the user has to be warned about, and the bar
         // walks back down to 0% (same convention as a stopped encryption). The walk
