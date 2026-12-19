@@ -1166,19 +1166,7 @@ function onInputCleared() {
 
 // A new file was chosen (or the old input is being replaced): retire queued/in-flight
 // previews and predictions, drop the stale result, and blank the Output box immediately.
-// A freshly saved file can still be busy inside the browser for a moment (close/flush
-// or scanning in flight); the slice reader retries NotReadableError and calls this hook
-// so the user gets one non-blocking hint per operation instead of a silent pause.
-let __fileBusyToastShown = false;
-function onTransientFileReadRetry() {
-    if (__fileBusyToastShown) return;
-    __fileBusyToastShown = true;
-    try { showToast(window.getTranslation('toastFileBusyWaiting'), 'info'); } catch (e) { /* ignore */ }
-}
-if (typeof window !== 'undefined') window.__onTransientFileReadRetry = onTransientFileReadRetry;
-
 function beginFreshInput() {
-    __fileBusyToastShown = false;
     cancelPendingPredictions();
     __livePreviewToken++;
     if (__livePreviewTimer) { clearTimeout(__livePreviewTimer); __livePreviewTimer = null; }
@@ -2070,61 +2058,12 @@ function setFileDragState(active) {
     if (fileDropArea) fileDropArea.classList.toggle('highlight', active);
 }
 
-// A File reference obtained from a drop can become stale while the browser is still
-// finalizing the (just downloaded) file: later reads then fail with NotReadableError.
-// The drop event's FileSystemFileHandle can hand out a fresh File reference on demand.
-async function getDroppedFileHandle(data) {
-    if (!data) return null;
-    if (data.fileHandle) return data.fileHandle;
-    if (!data.fileHandlePromise) return null;
-    try {
-        const h = await data.fileHandlePromise;
-        data.fileHandlePromise = null;
-        if (h && h.kind === 'file') data.fileHandle = h;
-    } catch (e) { data.fileHandlePromise = null; }
-    return data.fileHandle || null;
-}
-
-async function refreshInputFileFromHandle(state) {
-    const data = state && state.cachedInputData;
-    if (!data) return null;
-    const handle = await getDroppedFileHandle(data);
-    if (!handle || typeof handle.getFile !== 'function') return null;
-    try {
-        const fresh = await handle.getFile();
-        if (!fresh || !data.file || fresh.size !== data.file.size) return null;
-        console.info('Input file reference refreshed after a transient read failure:', fresh.name);
-        return fresh;
-    } catch (e) {
-        console.warn('Refreshing input file from drop handle failed:', e);
-        return null;
-    }
-}
-
 async function handleFileDrop(e) {
     e.preventDefault();
     fileDragDepth = 0;
     setFileDragState(false);
 
     const file = e.dataTransfer.files[0];
-    // Capture the FileSystemHandle synchronously inside the drop event (needs the
-    // event's activation). Used only if the File we get goes stale mid-decrypt.
-    let dropHandlePromise = null;
-    try {
-        const items = e.dataTransfer && e.dataTransfer.items;
-        if (items) {
-            for (let i = 0; i < items.length; i++) {
-                const it = items[i];
-                if (it.kind === 'file' && typeof it.getAsFileSystemHandle === 'function') {
-                    dropHandlePromise = it.getAsFileSystemHandle();
-                    if (dropHandlePromise && typeof dropHandlePromise.catch === 'function') {
-                        dropHandlePromise = dropHandlePromise.catch(() => null);
-                    }
-                    break;
-                }
-            }
-        }
-    } catch (err) { dropHandlePromise = null; }
     if (file) {
         // Add processing state for visual feedback
         fileDropArea.classList.add('is-processing');
@@ -2136,30 +2075,10 @@ async function handleFileDrop(e) {
         // any previous result belongs to the OLD input — drop it and blank the box now.
         beginFreshInput();
 
-        // Refreshable read source for the initial read: if the File reference goes stale
-        // while the browser finishes finalizing the dropped file, the drop handle hands
-        // out a fresh File instead of failing with NotReadableError.
-        let dropSource = null;
-        if (dropHandlePromise) {
-            dropSource = {
-                file,
-                refreshFile: async () => {
-                    try {
-                        const h = await dropHandlePromise;
-                        if (!h || h.kind !== 'file' || typeof h.getFile !== 'function') return null;
-                        const fresh = await h.getFile();
-                        return fresh && fresh.size === file.size ? fresh : null;
-                    } catch (e) { return null; }
-                }
-            };
-        }
-
         if (isEncryptMode) {
             try {
                 // Read the file in segments
-                const processedData = await readFileInChunks(file, undefined, dropSource);
-                if (dropSource && dropSource.file !== file) processedData.file = dropSource.file;
-                if (dropHandlePromise) processedData.fileHandlePromise = dropHandlePromise;
+                const processedData = await readFileInChunks(file);
                 currentState.cachedInputData = processedData;
                 // New file: the previous ciphertext is stale (otherwise the box keeps the old one and prediction is skipped)
                 if (isEncryptMode) {
@@ -2186,9 +2105,7 @@ async function handleFileDrop(e) {
             // Decrypt Mode: only .txt and .gz ciphertext containers are accepted
             if (fileExtension === 'txt' || fileExtension === 'gz') {
                     try {
-                    const processedData = await readFileInChunks(file, undefined, dropSource);
-                    if (dropSource && dropSource.file !== file) processedData.file = dropSource.file;
-                    if (dropHandlePromise) processedData.fileHandlePromise = dropHandlePromise;
+                    const processedData = await readFileInChunks(file);
                     currentState.cachedInputData = processedData;
                     inputText.value = `Uploaded [${processedData.filename}] (${processedData.sizeInMB}MB)`;
                     inputText.readOnly = true;
@@ -2228,7 +2145,6 @@ async function handleFileDrop(e) {
 
 async function onFileInputChange(e) {
     const file = e.target.files[0];
-    const dropHandlePromise = null;
     if (file) {
         // Add processing state for visual feedback
         fileDropArea.classList.add('is-processing');
@@ -2244,7 +2160,6 @@ async function onFileInputChange(e) {
             try {
                 // Read the file in segments
                 const processedData = await readFileInChunks(file);
-                if (dropHandlePromise) processedData.fileHandlePromise = dropHandlePromise;
                 currentState.cachedInputData = processedData;
                 // New file: the previous ciphertext is stale (otherwise the box keeps the old one and prediction is skipped)
                 if (isEncryptMode) {
@@ -2272,7 +2187,6 @@ async function onFileInputChange(e) {
             if (fileExtension === 'txt' || fileExtension === 'gz') {
                     try {
                     const processedData = await readFileInChunks(file);
-                    if (dropHandlePromise) processedData.fileHandlePromise = dropHandlePromise;
                     currentState.cachedInputData = processedData;
                     if (isEncryptMode) {
                         invalidateEncryptResult();
@@ -2494,14 +2408,13 @@ function blobPartsBytes(parts) {
     for (const p of parts) n += (typeof Blob !== 'undefined' && p instanceof Blob) ? p.size : (p && (p.byteLength || p.length)) || 0;
     return n;
 }
-async function pickSaveTarget(suggestedName, types) {
+async function pickSaveWritable(suggestedName, types) {
     if (typeof window.showSaveFilePicker !== 'function') return null;
     try {
         const opts = { suggestedName };
         if (types) opts.types = types;
         const handle = await window.showSaveFilePicker(opts);
-        const writable = await handle.createWritable();
-        return { handle, writable };
+        return await handle.createWritable();
     } catch (e) {
         if (e && e.name === 'AbortError') return null; // user cancelled the dialog
         throw e;
@@ -2540,57 +2453,22 @@ async function writeBlobPartsToWritable(writable, parts, chunkBytes = 8 * 1024 *
     return written;
 }
 
-// Close a picked writable and resolve when the final file is visibly committed. Chromium's
-// close() promise can stay pending long after the .crswap was renamed to the final name
-// (post-write Safe Browsing checks on multi-GB files); polling the picked handle's getFile()
-// lets the UI finish as soon as the target file has the exact expected size. Falls back to
-// waiting for close() when the handle cannot be inspected.
-function finishPickedWritable(handle, writable, expectedBytes, label = 'Download') {
-    const closeResult = writable.close().then(() => ({ ok: true }), (error) => ({ ok: false, error }));
-    if (!handle || typeof handle.getFile !== 'function' || !(expectedBytes > 0)) {
-        return closeResult.then((r) => {
-            if (!r.ok) throw r.error;
-            return { closePending: false };
-        });
-    }
-    return new Promise((resolve, reject) => {
-        let done = false;
-        let timer = null;
-        const stop = () => { if (timer) { clearTimeout(timer); timer = null; } };
-        const settleAtCommit = () => {
-            if (done) return;
-            done = true;
-            stop();
-            resolve({ closePending: true });
-            closeResult.then((r) => {
-                if (!r.ok) console.error(`${label}: close() failed after the file was committed:`, r.error);
-            });
-        };
-        const watch = async () => {
-            if (done) return;
-            try {
-                const f = await handle.getFile();
-                if (f.size === expectedBytes) { settleAtCommit(); return; }
-            } catch (e) { /* target not visible yet, keep polling */ }
-            if (!done) timer = setTimeout(watch, 150);
-        };
-        timer = setTimeout(watch, 150);
-        closeResult.then((r) => {
-            if (done) return;
-            done = true;
-            stop();
-            if (r.ok) resolve({ closePending: false });
-            else reject(r.error);
-        });
-    });
+// close() is the browser's completion boundary for a File System Access write. Only after
+// it resolves is the file fully flushed, committed and released by the browser, so it can
+// be opened/dragged by other apps or read back immediately. Finishing the UI earlier (e.g.
+// when the target path first appears) leaves the file busy and later reads fail with
+// NotReadableError, so callers must await this before reporting success.
+async function finalizePickedWritable(writable, label = 'Download') {
+    console.info(`${label}: finalizing file...`);
+    await writable.close();
+    console.info(`${label}: file finalized`);
 }
 async function saveBlobPartsWithPicker(parts, fileName, types) {
-    const target = await pickSaveTarget(fileName, types);
-    if (!target) return false;
-    const { handle, writable } = target;
+    const writable = await pickSaveWritable(fileName, types);
+    if (!writable) return false;
     try {
-        const written = await writeBlobPartsToWritable(writable, parts);
-        await finishPickedWritable(handle, writable, written, 'Blob-parts save');
+        await writeBlobPartsToWritable(writable, parts);
+        await finalizePickedWritable(writable, 'Blob-parts save');
     } catch (e) {
         try { await writable.abort(); } catch (e2) { /* ignore */ }
         throw e;
@@ -2644,17 +2522,16 @@ async function downloadCompactCiphertext(result) {
     try {
         const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
         if (typeof window.showSaveFilePicker === 'function') {
-            const target = await pickSaveTarget(name, [
+            const writable = await pickSaveWritable(name, [
                 { description: 'Text', accept: { 'text/plain': ['.txt'] } }
             ]);
-            if (!target) {
+            if (!writable) {
                 downloadFileArea.classList.remove('is-processing');
                 return;
             }
-            const { handle, writable } = target;
             try {
-                const written = await writeCompactGlyphsToWritable(writable, result);
-                await finishPickedWritable(handle, writable, written, 'Compact download');
+                await writeCompactGlyphsToWritable(writable, result);
+                await finalizePickedWritable(writable, 'Compact download');
             } catch (e) {
                 try { await writable.abort(); } catch (e2) { /* ignore */ }
                 throw e;
@@ -2846,18 +2723,15 @@ async function downloadCiphertextAsGzip(source) {
     const sourceBlobParts = isBlobParts(source) ? source : null;
     const streamingToFile = !!(sourceBlobParts || compactSrc) && typeof window.showSaveFilePicker === 'function';
     let gzWritable = null;
-    let gzHandle = null;
     if (streamingToFile) {
         try {
-            const target = await pickSaveTarget(name, [
+            gzWritable = await pickSaveWritable(name, [
                 { description: 'Gzip archive', accept: { 'application/gzip': ['.gz'] } }
             ]);
-            if (!target) {
+            if (!gzWritable) {
                 downloadFileArea.classList.remove('is-processing');
                 return;
             }
-            gzHandle = target.handle;
-            gzWritable = target.writable;
         } catch (e) {
             console.error('Gzip save picker failed:', e);
             downloadFileArea.classList.remove('is-processing');
@@ -2880,6 +2754,7 @@ async function downloadCiphertextAsGzip(source) {
     const __lblResume = (window.getTranslation ? window.getTranslation('progressResume') : 'Resume');
     const __lblPause = (window.getTranslation ? window.getTranslation('progressPause') : 'Pause');
     const __lblStop = (window.getTranslation ? window.getTranslation('progressStop') : 'Stop');
+    const __lblFinalizing = (window.getTranslation ? window.getTranslation('progressFinalizing') : 'Finalizing file…');
     let cancelRequested = false;      // stop button: aborts the job (see GZIP_CANCELLED)
     let barPhase = 'feed';
     let fedFrac = 0;
@@ -2891,6 +2766,7 @@ async function downloadCiphertextAsGzip(source) {
     let animTimer = null;
     let frozen = false;               // pause button: bar stops moving, job keeps its state
     let barFailed = false;            // stop/failure: discard late progress (parity with __progressFailed)
+    let finalizing = false;           // browser close() in flight: file bytes are written but not yet committed/released
     const PROGRESS_TICK_MS = 60;      // same cadence/step as the encrypt/decrypt bars
     const PROGRESS_MAX_STEP = 4;
     const renderBar = () => {
@@ -2898,7 +2774,7 @@ async function downloadCiphertextAsGzip(source) {
         const fill = barEl.querySelector('.progress-bar-fill');
         const text = barEl.querySelector('.progress-text');
         if (fill) fill.style.width = `${displayedPct}%`;
-        if (text) text.textContent = `${Math.floor(displayedPct)}%`;
+        if (text && !finalizing) text.textContent = `${Math.floor(displayedPct)}%`;
     };
     const animateBar = () => {
         if (animTimer || frozen || cancelRequested || barFailed) return;
@@ -2947,6 +2823,7 @@ async function downloadCiphertextAsGzip(source) {
         };
         barEl.querySelectorAll('.progress-ctrl-btn').forEach((btn) => {
             btn.addEventListener('click', () => {
+                if (finalizing) return; // close() cannot be cancelled once started
                 const action = btn.dataset.action;
                 setControlActive(action);
                 if (action === 'pause') {
@@ -3110,7 +2987,6 @@ async function downloadCiphertextAsGzip(source) {
 
         const enc = new TextEncoder();
         let sourceBytes = 0;
-        let gzBytesWritten = 0; // compressed bytes handed to the FSA writable (final .gz size)
         // Progress denominator in UTF-8 bytes: Blob parts know their real sizes; compact
         // results estimate the expanded glyph text from their cipher-byte total; for
         // string/chunk sources the recorded length is UTF-16 units (~3.4 bytes/unit).
@@ -3185,7 +3061,6 @@ async function downloadCiphertextAsGzip(source) {
                         if (!writeError && gzWritable) {
                             try {
                                 await gzWritable.write(bytes);
-                                gzBytesWritten += bytes.length;
                             } catch (err) { writeError = err; }
                         }
                         w.postMessage({ op: 'chunkAck' });
@@ -3246,7 +3121,6 @@ async function downloadCiphertextAsGzip(source) {
                     if (done) break;
                     if (streamingToFile) {
                         await gzWritable.write(value);
-                        gzBytesWritten += value.length;
                     } else {
                         parts.push(value);
                     }
@@ -3280,53 +3154,33 @@ async function downloadCiphertextAsGzip(source) {
         const usedWorker = !!gzWorker;
         const gzBlob = usedWorker ? await runOnWorker() : await runOnMainThread();
         if (streamingToFile) {
-            // close() can stay pending long after Chromium has renamed the .crswap into the
-            // final .gz (observed ~19 s on multi-GB outputs, e.g. Safe Browsing post-write
-            // checks). Watch the picked handle and finish as soon as the target file is
-            // visible at its exact expected size; close() is still awaited so a real close
-            // failure remains authoritative.
-            console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB written, closing file...`);
-            const expectedBytes = gzBytesWritten;
-            let uiFinished = false;
-            const finishStreamedUI = (label) => {
-                if (uiFinished) return;
-                uiFinished = true;
-                barPhase = 'done';
-                setTargetFromPhase();
-                console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB${label ? ' (' + label + ')' : ''}`);
-                finishBar(true);
-                finishDownloadUI();
-            };
-            const closePromise = gzWritable.close();
-            let stopWatch = false;
-            const watcher = (async () => {
-                if (!gzHandle || typeof gzHandle.getFile !== 'function' || expectedBytes <= 0) return;
-                while (!stopWatch && !uiFinished) {
-                    await new Promise((r) => setTimeout(r, 150));
-                    if (stopWatch || uiFinished) break;
-                    try {
-                        const f = await gzHandle.getFile();
-                        if (f.size === expectedBytes) {
-                            finishStreamedUI('file committed');
-                            break;
-                        }
-                    } catch (e) { /* target not visible yet, keep waiting */ }
-                }
-            })();
-            try {
-                await closePromise;
-            } catch (e) {
-                stopWatch = true;
-                throw e;
-            } finally {
-                stopWatch = true;
+            // close() is the browser's completion boundary. When all bytes are written the
+            // target path may already show its full size while Chromium is still flushing /
+            // committing / scanning it (close() can stay pending for many seconds on GB-scale
+            // outputs). Until close() resolves the file is still held by the browser and
+            // reading it from outside fails with NotReadableError, so the bar explicitly
+            // shows a non-green "finalizing" state (controls disabled) and only reports
+            // success — 100% green, bar hidden, button released — after close() resolves.
+            console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB written, finalizing file...`);
+            finalizing = true;
+            if (animTimer) { clearInterval(animTimer); animTimer = null; }
+            displayedPct = 100;
+            targetPct = 100;
+            if (barEl) {
+                const fill = barEl.querySelector('.progress-bar-fill');
+                const text = barEl.querySelector('.progress-text');
+                if (fill) fill.style.width = '100%';
+                if (text) text.textContent = __lblFinalizing;
+                barEl.querySelectorAll('.progress-ctrl-btn').forEach((b) => { b.disabled = true; });
             }
+            await gzWritable.close();
             gzWritable = null;
-            if (uiFinished) {
-                console.info('gzip ciphertext download (streamed to disk): close() resolved after commit');
-                return;
-            }
-            finishStreamedUI('');
+            finalizing = false;
+            barPhase = 'done';
+            setTargetFromPhase();
+            console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB finalized`);
+            finishBar(true);
+            finishDownloadUI();
             return;
         }
         barPhase = 'done';
@@ -3354,6 +3208,7 @@ async function downloadCiphertextAsGzip(source) {
         finishBar(true);
         finishDownloadUI();
     } catch (e) {
+        finalizing = false;
         // The stop button: not a failure the user has to be warned about, and the bar
         // walks back down to 0% (same convention as a stopped encryption). The walk
         // usually already started at the click (see the stop handler); resetBarToZero
@@ -3795,7 +3650,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
     __livePreviewToken++;
     __livePreviewActive = false;
     // Reset the worker's control flags (clear any stop/pause left from the previous operation)
-    __fileBusyToastShown = false;
     if (typeof window.__sendWorkerControl === 'function') window.__sendWorkerControl('reset');
     collapseAllTextareas();
     if (!inputText.value.trim()) {
@@ -4346,22 +4200,11 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
             let streamSourceForDecrypt = null;
             if (decryptState.cachedInputData && decryptState.cachedInputData.isStreamedFile) {
                 // Streaming decrypt: content is read from the File into the worker in chunks; the main thread never holds it all
-                const dc = decryptState.cachedInputData;
                 streamSourceForDecrypt = {
-                    file: dc.file,
-                    totalBytes: dc.file.size,
-                    headText: dc.headText || '',
-                    decompressGzip: !!dc.decompressGzip,
-                    // The File taken at drop time can go stale mid-read when the browser
-                    // finishes finalizing a just-downloaded file: re-acquire a fresh File
-                    // from the drop handle when the reader hits NotReadableError.
-                    refreshFile: async () => {
-                        const fresh = await refreshInputFileFromHandle(decryptState);
-                        if (!fresh) return null;
-                        dc.file = fresh;
-                        streamSourceForDecrypt.totalBytes = fresh.size;
-                        return fresh;
-                    }
+                    file: decryptState.cachedInputData.file,
+                    totalBytes: decryptState.cachedInputData.file.size,
+                    headText: decryptState.cachedInputData.headText || '',
+                    decompressGzip: !!decryptState.cachedInputData.decompressGzip
                 };
                 inputToDecrypt = ''; // placeholder only, not used in actual decryption
             } else if (preDecodedInputForDecrypt !== null) {
@@ -4530,9 +4373,8 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                     return;
                 }
 
-                // The input file stayed unreadable even after the retry window (e.g. still
-                // locked by the browser or permission revoked): report the real problem
-                // instead of blaming the password/ciphertext.
+                // The input file could not be read at all (locked/removed/permission):
+                // report the real problem instead of blaming the password/ciphertext.
                 if (error && error.name === 'NotReadableError') {
                     notify('alertReadFileError', error.message || String(error));
                     if (startingMode === 'decrypt' && !isEncryptMode) restoreDecryptPrediction();
@@ -5594,13 +5436,12 @@ function isStopError(error) {
 // Function to read a file in segments
 // Async wrapper: transparently inflates gzipped ciphertext (.gz downloads, detected by
 // extension OR the 1F 8B magic) before the decrypt pipeline sees it. Encrypt mode never touches this.
-async function readFileInChunks(file, chunkSize = 10 * 1024 * 1024, refreshSource = null) {
-    const readTarget = refreshSource || file;
+async function readFileInChunks(file, chunkSize = 10 * 1024 * 1024) {
     if (!isEncryptMode) {
         let isGz = /\.gz$/i.test(file.name);
         if (!isGz) {
             try {
-                const u = new Uint8Array(await window.readFileSliceBufferWithRetry(readTarget, 0, Math.min(2, file.size), { totalMs: 20000 }));
+                const u = new Uint8Array(await file.slice(0, 2).arrayBuffer());
                 isGz = u.length === 2 && u[0] === 0x1F && u[1] === 0x8B;
             } catch (e) { isGz = false; }
         }
@@ -5618,7 +5459,7 @@ async function readFileInChunks(file, chunkSize = 10 * 1024 * 1024, refreshSourc
                     const ds = new DecompressionStream('gzip');
                     const w = ds.writable.getWriter();
                     const rd = ds.readable.getReader();
-                    w.write(new Uint8Array(await window.readFileSliceBufferWithRetry(readTarget, 0, Math.min(65536, file.size), { totalMs: 60000 })));
+                    w.write(new Uint8Array(await file.slice(0, 65536).arrayBuffer()));
                     // Deliberately truncated input: the stream errors AFTER yielding its prefix —
                     // expected, the prefix is everything parameter extraction needs.
                     w.close().catch(() => {});
@@ -5638,7 +5479,7 @@ async function readFileInChunks(file, chunkSize = 10 * 1024 * 1024, refreshSourc
             // Small gz ciphertext: inflate fully here, with a gzip-bomb cap (our own outputs
             // inflate to ~2x; a hostile few-MB .gz could claim gigabytes).
             const GZ_INFLATE_CAP = 512 * 1024 * 1024;
-            let bytes = new Uint8Array(await window.readFileSliceBufferWithRetry(readTarget, 0, file.size, { totalMs: 60000 }));
+            let bytes = new Uint8Array(await file.arrayBuffer());
             if (bytes[0] === 0x1F && bytes[1] === 0x8B) {
                 const ds = new DecompressionStream('gzip');
                 const w = ds.writable.getWriter();
@@ -5670,10 +5511,10 @@ async function readFileInChunks(file, chunkSize = 10 * 1024 * 1024, refreshSourc
             };
         }
     }
-    return readFileInChunksRaw(file, chunkSize, readTarget);
+    return readFileInChunksRaw(file, chunkSize);
 }
 
-function readFileInChunksRaw(file, chunkSize = 10 * 1024 * 1024, readTarget = file) {
+function readFileInChunksRaw(file, chunkSize = 10 * 1024 * 1024) {
     return new Promise((resolve, reject) => {
         // Large-file handling begins
 
@@ -5683,6 +5524,7 @@ function readFileInChunksRaw(file, chunkSize = 10 * 1024 * 1024, readTarget = fi
         // Get the file extension
         const fileExtension = file.name.split('.').pop().toLowerCase();
         const isTextFile = isTextFileName(file.name);
+        const reader = new FileReader();
         const result = {
             filename: file.name,
             file: file,
@@ -5712,13 +5554,16 @@ function readFileInChunksRaw(file, chunkSize = 10 * 1024 * 1024, readTarget = fi
         if (!isEncryptMode && isTextFile && file.size > STREAM_TEXT_THRESHOLD) {
             // The public header is at the front: read a small head slice to recognize params/password flag
             const headBytes = Math.min(64 * 1024, file.size);
-            window.readFileSliceTextWithRetry(readTarget, 0, headBytes, { totalMs: 60000 }).then((headText) => {
+            const reader2 = new FileReader();
+            reader2.onload = () => {
                 result.data = null;
                 result.isStreamedFile = true;
                 result.file = file;
-                result.headText = String(headText || '');
+                result.headText = String(reader2.result || '');
                 resolve(result);
-            }, (error) => reject(error || new Error('Failed to read file head')));
+            };
+            reader2.onerror = () => reject(reader2.error || new Error('Failed to read file head'));
+            reader2.readAsText(file.slice(0, headBytes), 'utf-8');
             return;
         }
 
@@ -5727,25 +5572,28 @@ function readFileInChunksRaw(file, chunkSize = 10 * 1024 * 1024, readTarget = fi
             if (!isEncryptMode && isTextFile) {
                 // Text files (e.g. a ciphertext .txt) are read as text directly:
                 // base64 costs +33% and then decode back; for large ciphertexts that's a whole extra copy in memory.
-                window.readFileSliceTextWithRetry(readTarget, 0, file.size, { totalMs: 60000 }).then((text) => {
-                    result.data = text;
+                reader.onload = (e) => {
+                    result.data = e.target.result;
                     result.isPlainText = true;
                     resolve(result);
-                }, (error) => reject(error || new Error('Failed to read text file')));
+                };
+                reader.onerror = () => reject(reader.error || new Error('Failed to read text file'));
+                reader.readAsText(file, 'utf-8');
                 return;
             }
 
-            window.readFileSliceBufferWithRetry(readTarget, 0, file.size, { totalMs: 60000 }).then((buf) => {
+            reader.onload = (e) => {
                 try {
                     result.data = null;
-                    result.bytes = new Uint8Array(buf);
+                    result.bytes = new Uint8Array(e.target.result);
                     result.isText = isTextFile;
                     resolve(result);
                 } catch (error) {
                     console.error('Error processing file bytes:', error);
                     reject(error);
                 }
-            }, (error) => reject(error || new Error('Failed to read file')));
+            };
+            reader.readAsArrayBuffer(file);
         } else {
             /* Defensive net. This replaces the old "chunked read -> join into ONE
                Uint8Array/string" branch, removed as dead code: every file bigger
