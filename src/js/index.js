@@ -772,6 +772,31 @@ function currentKdfConfigKey() {
     if (/^Argon2id-\d+$/.test(kdf)) return kdf;
     return `PBKDF2|${getSelectedOptionValue('iterations')}`;
 }
+// High-cost KDF tiers: Argon2id 1024/2048 MiB (1-2 GiB of memory for a single derivation;
+// low-memory devices may fail or crash) and PBKDF2 50M iterations (several seconds per
+// derivation). On these tiers the live preview and the background calibration never run a
+// real KDF: the Output box shows the arithmetic size/time prediction only, with the tier
+// warning appended. One uniform rule on every device (no device detection).
+// Keys match currentKdfConfigKey(); the decrypt side composes 'PBKDF2|' + header.iterationKey.
+const HIGH_COST_KDF_TIERS = {
+    'Argon2id-1024': 'argon-1g',
+    'Argon2id-2048': 'argon-2g',
+    'PBKDF2|Iterations-50M': 'pbkdf2-50m',
+};
+function highCostKdfTier(kdfKey) {
+    return HIGH_COST_KDF_TIERS[kdfKey] || null;
+}
+function currentHighCostKdfTier() {
+    return highCostKdfTier(currentKdfConfigKey());
+}
+// Factual warning copy appended to predictions: both Argon2id tiers share one key ({0} = the
+// memory size in GB), PBKDF2 50M has its own.
+function highCostKdfWarning(tier) {
+    if (tier === 'argon-1g') return window.getTranslation('predArgonMemWarn', '1');
+    if (tier === 'argon-2g') return window.getTranslation('predArgonMemWarn', '2');
+    if (tier === 'pbkdf2-50m') return window.getTranslation('predPbkdf2SlowWarn');
+    return '';
+}
 function fixedCostEstimateMs(key) {
     const m = measuredFixedMs(key);
     if (m !== null) return m;
@@ -854,10 +879,11 @@ async function timedEncrypt(bytes) {
 }
 async function runCalibrationBenchmark(sampleBytes, measureThroughput) {
     const key = currentKdfConfigKey();
+    if (highCostKdfTier(key)) return; // high-cost tiers never run a real KDF here (see ensureCalibration)
     if (measuredFixedMs(key) === null) {
-        // Empty payload through the same pipeline = pure fixed cost (KDF + setup).
-        // Heavy KDF configs (50M iterations / Argon2id-1024) make this run genuinely slow —
-        // that IS the cost the user is about to pay; it is measured once, then cached.
+        // Empty payload through the same pipeline = pure fixed cost (KDF + setup), measured
+        // once per config and cached. High-cost tiers never reach this line (guard above):
+        // their KDF cost stays the arithmetic estimate in fixedCostEstimateMs().
         const fixedMs = await timedEncrypt(new Uint8Array(0));
         if (fixedMs > 50 && fixedMs < 600000) __calib.fixedMs[key] = fixedMs;
     }
@@ -887,6 +913,8 @@ async function runCalibrationBenchmark(sampleBytes, measureThroughput) {
 }
 function ensureCalibration(fileForSample) {
     const key = currentKdfConfigKey();
+    // High-cost tiers: arithmetic prediction only — no benchmark KDF run in the background
+    if (highCostKdfTier(key)) return;
     const needFixed = measuredFixedMs(key) === null;
     const needThroughput = !__calibPromise && __calib.source !== 'real' && __calib.source !== 'bench';
     if (!needFixed && !needThroughput) return;
@@ -915,21 +943,29 @@ function ensureCalibration(fileForSample) {
 }
 
 async function updateEncryptedSizePrediction() {
-    // Show the prediction only in "encrypt mode + file uploaded + no encryption result yet"
-    // Don't overwrite the output box when an encryption result (single or chunked) already exists
+    // Show the prediction in "encrypt mode + input present + no encryption result yet":
+    // uploaded files always; typed text only on high-cost KDF tiers (all other tiers keep the
+    // real live preview there). Never overwrite the box when a ciphertext already exists.
     const cachedInput = encryptState.cachedInputData;
-    // Large streamed files carry neither data nor bytes (only the File handle) — still predictable.
-    if (!isEncryptMode || !cachedInput || (!cachedInput.data && !cachedInput.bytes && !cachedInput.file)) return;
+    // Typed text has no cachedInputData (an uploaded file shows a read-only "Uploaded [...]" caption)
+    const isPlainText = !cachedInput && !inputText.readOnly && inputText.value.trim().length > 0;
+    if (!isEncryptMode) return;
+    if (!cachedInput) {
+        if (!isPlainText || !currentHighCostKdfTier()) return;
+    } else if (!cachedInput.data && !cachedInput.bytes && !cachedInput.file) {
+        return; // Large streamed files carry neither data nor bytes (only the File handle) — still predictable.
+    }
     if (hasEncryptCipherResult()) return;
 
     const seq = ++__predictSeq;
     // True only while this run is still for the same mode/input and no result took the box.
+    // (For typed text every edit re-schedules a prediction, which bumps __predictSeq.)
     const stillCurrent = () => isEncryptMode && seq === __predictSeq
         && encryptState.cachedInputData === cachedInput && !hasEncryptCipherResult();
     const { baseValue } = getPredictionOptions();
-    const file = encryptState.cachedInputData.file || null;
-    ensureCalibration(file);
-    let est = encryptState.cachedInputData.estimatedCompressed; // { payload, skipCompress }
+    const file = cachedInput ? (cachedInput.file || null) : null;
+    if (cachedInput) ensureCalibration(file);
+    let est = cachedInput ? cachedInput.estimatedCompressed : undefined; // { payload, skipCompress }
 
     if (file && est === undefined) {
         est = await estimateCompressedBytes(file);
@@ -937,11 +973,13 @@ async function updateEncryptedSizePrediction() {
         encryptState.cachedInputData.estimatedCompressed = est;
     }
     if (est === undefined) {
-        // No original file reference: estimate from the cached text/byte length
-        const rawLen = cachedInput.bytes
-            ? cachedInput.bytes.length
-            : new TextEncoder().encode(cachedInput.data || '').length;
-        est = { payload: rawLen + 6 + (String(cachedInput.filename || '').length * 3), skipCompress: false };
+        // No original file reference: estimate from the text/byte length. Typed text uses the
+        // same formula with the default filename (the encrypt pipeline names it Text.txt).
+        const src = cachedInput || { data: inputText.value, filename: 'Text.txt' };
+        const rawLen = src.bytes
+            ? src.bytes.length
+            : new TextEncoder().encode(src.data || '').length;
+        est = { payload: rawLen + 6 + (String(src.filename || '').length * 3), skipCompress: false };
     }
     if (!stillCurrent()) return; // input/mode moved on while awaiting
 
@@ -985,6 +1023,9 @@ async function updateEncryptedSizePrediction() {
         window.getTranslation('predLineRaw', fmtMB(rawBytes), formatDurationShort(encMs)),
         window.getTranslation('predLineGz', fmtMB(gzBytes), formatDurationShort(encMs + gzMs)),
     ];
+    // High-cost tiers: append the factual warning about this tier's memory/time cost
+    const warning = highCostKdfWarning(currentHighCostKdfTier());
+    if (warning) lines.push(warning);
     const text = lines.join('\n');
     // Cache for the compress-download estimate shown in the menu/progress (same numbers)
     encryptState.predictedCipherBytes = rawBytes;
@@ -1051,8 +1092,12 @@ async function updateDecryptTimePrediction() {
     // no alert. A plain .txt upload therefore stays completely silent.
     if (!header || !(header.bodyLength > 0)) return;
 
-    const kdfKey = header.kdfKey;                              // 'Argon2id-256' | 'PBKDF2|Iterations-1M'
-    const kdfMs = fixedCostEstimateMs(kdfKey);
+    const kdfKey = header.kdfKey;                              // 'Argon2id-256' | 'PBKDF2'
+    // Same tier key shape as the encrypt side ('PBKDF2|Iterations-50M'): the fixed-cost
+    // arithmetic and the high-cost tier lookup both key off it (PBKDF2 iterations live in
+    // header.iterationKey, not in header.kdfKey).
+    const tierKey = kdfKey === 'PBKDF2' ? `PBKDF2|${header.iterationKey}` : kdfKey;
+    const kdfMs = fixedCostEstimateMs(tierKey);
     const streamMs = (header.bodyLength / __calib.decBps) * 1000;
     // The inflate arm is unknowable pre-decrypt (the method byte is encrypted) and its
     // ceiling is a few percent of the stream term, so it is folded into the band.
@@ -1072,6 +1117,9 @@ async function updateDecryptTimePrediction() {
         window.getTranslation('decPredLine', fmtMB(lo), fmtMB(hi), timeText),
     ];
     if (header.hasPassword) lines.push(window.getTranslation('decPredNeedsPassword'));
+    // High-cost KDF tier announced by the header: append the same factual warning
+    const warning = highCostKdfWarning(highCostKdfTier(tierKey));
+    if (warning) lines.push(warning);
     // A password the user has not typed yet cannot change these numbers (see above).
     const text = lines.join('\n');
     if (outputText.value === text) return;
@@ -1135,6 +1183,13 @@ let __livePreviewPromise = null;
 function scheduleLiveEmojiPreview() {
     if (__livePreviewTimer) clearTimeout(__livePreviewTimer);
     __livePreviewToken++; // invalidate the still-running preview
+    // High-cost KDF tiers: a preview would run the real KDF (seconds, or gigabytes of memory
+    // that low-memory devices may not survive) — skip it and show the arithmetic size/time
+    // prediction instead (updateEncryptedSizePrediction appends the tier warning).
+    if (currentHighCostKdfTier()) {
+        scheduleEncryptedSizePrediction();
+        return;
+    }
     // Debounce 100ms to coalesce keystrokes. 0 works too (no queue when busy), but every keypress triggers a full encrypt;
     // ~30-60ms at 100k iterations and tens of seconds at 50M — pure waste that also occupies the worker.
     __livePreviewTimer = setTimeout(() => {
@@ -1264,6 +1319,7 @@ async function settleLivePreview() {
 
 async function runLiveEmojiPreview(token) {
     if (!isEncryptMode) return;
+    if (currentHighCostKdfTier()) { scheduleEncryptedSizePrediction(); return; } // high-cost tiers: prediction only, never a real KDF
     if (encryptState.cachedInputData) return;        // file uploaded: use the size prediction
     if (actionBtn.disabled) return;                  // a real encrypt/decrypt is in progress
     if (__livePreviewBusy) {                         // previous run unfinished: don't queue, flag for a re-run
