@@ -3,6 +3,15 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 信封 vN 不是软件发布版本（「信封 vN」= 密文格式号，写在密文头部第 1 个字节）；软件当前正式版本为 v1.0（产品版本号，与格式号无关）。
 
+## 2026-12-20 · 第二十九次推送（07:3x，v1.0 修订 4 —— 404 主题模式与全站同步，版本仍为 v1.0）
+
+**v1.0 第四次同日修订：404 页主题不再随机——与主页/About 同规则（手动存储优先、否则系统偏好、默认深色），点击空白切换并持久化同一 `localStorage.theme`，无手动选择时实时跟随系统，跨标签同步，`meta theme-color` 联动；`v1.0` 标签与 Release 再次平移，`DarkEmoji-v1.0.zip` 重传（源码 zip/tar.gz 仍由 GitHub 自动生成）**
+
+- **⚠ 格式：信封 v8 保持不变**（`ENVELOPE_VERSION=0x08`；`vectors.json` 零差异）。软件版本仍为 **v1.0**（页脚/README/头注未变）；`c43607d` 算入 v1.0，`v1.0` tag 与 GitHub Release 同步平移至本次提交，附件重建替换。
+- **404 主题全站同步（`c43607d`）**：`<head>` 脚本改为与 index/about 完全相同的主题规则（`localStorage.theme` 手动选择优先，否则 `prefers-color-scheme`，默认深色），首帧设置 `data-theme`、`meta theme-color`（新增）并预绘 `<html>` 背景；`applyTheme()` 同步绘 `html`/`body`、`data-theme` 与 `theme-color`；点击空白调用 `setThemeByName(..., true)` 持久化 `localStorage.theme`（与主页标题切换共用同一键，跨页生效）；无存储时监听 `matchMedia('(prefers-color-scheme: dark)')` 实时跟随系统（同 `index.js`），并监听 `storage` 事件做跨标签同步；两段内联脚本 sha256 重算并更新 CSP（head `sha256-tYuNplZ…`、body `sha256-McoFVuZJ…`）。
+- **验证**：无头 Chrome 11/11 通过（无存储/系统浅深、存储覆盖系统、系统实时切换、404 点击空白切深色并持久化→index 打开即深色、index 点标题切浅色→404 打开即浅色、ru 语言正常、0 CSP/console 报错）；三页冒烟全 200 / 0 异常（系统浅色下 index/about/404 三页 `data-theme=light` 一致）；回归 **46/46**；`node --check` 8/8；`build_emoji.py` 幂等；上线前审计第五轮 PASS WITH WARNINGS（BLOCKER 0；报告与隔离清单仅本地 `docs/`，无新增隔离项）。
+
+
 ## 2026-12-20 · 第二十八次推送（07:2x，v1.0 修订 3 —— 404 整页换色与 Logo 回主页修正，版本仍为 v1.0）
 
 **v1.0 第三次同日修订：修复 404 页点击空白只在 Logo 宽度竖条换色（改为整页画布随主题切换）、404 Logo 链接由写死域名改为 `index.html`（与 About 底部 Logo 一致）；`v1.0` 标签与 Release 再次平移至本次提交，`DarkEmoji-v1.0.zip` 重传**
