@@ -134,8 +134,7 @@ const encryptState = { input: '', output: '', password: '', cachedInputData: nul
 const SAFE_SINGLE_BLOB_BYTES = 384 * 1024 * 1024;
 // Pasted-text (no real file) encryption stores this filename in the envelope header;
 // decryption shows the body inline for it (a real uploaded file shows "restored: name" instead).
-// 'content.txt' = the pre-2026-12-17 name, kept so ciphertext made before the rename still displays inline.
-const PASTED_TEXT_NAMES = new Set(['Text.txt', 'content.txt']);
+const PASTED_TEXT_NAMES = new Set(['Text.txt']);
 const decryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null, outputBytes: null };
 
 // Separate progress element variables for encrypt and decrypt state
