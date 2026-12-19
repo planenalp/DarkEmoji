@@ -2421,39 +2421,90 @@ async function pickSaveTarget(suggestedName, types) {
         throw e;
     }
 }
-async function pickSaveWritable(suggestedName, types) {
-    const target = await pickSaveTarget(suggestedName, types);
-    return target ? target.writable : null;
-}
 async function writeBlobPartsToWritable(writable, parts, chunkBytes = 8 * 1024 * 1024) {
+    let written = 0;
+    const enc = new TextEncoder();
     for (const p of parts) {
         if (typeof Blob !== 'undefined' && p instanceof Blob) {
             for (let off = 0; off < p.size; off += chunkBytes) {
                 const end = Math.min(off + chunkBytes, p.size);
                 await writable.write(new Uint8Array(await p.slice(off, end).arrayBuffer()));
+                written += end - off;
             }
         } else if (p instanceof Uint8Array) {
             for (let off = 0; off < p.length; off += chunkBytes) {
-                await writable.write(p.subarray(off, Math.min(off + chunkBytes, p.length)));
+                const end = Math.min(off + chunkBytes, p.length);
+                await writable.write(p.subarray(off, end));
+                written += end - off;
             }
         } else if (p instanceof ArrayBuffer) {
             const view = new Uint8Array(p);
             for (let off = 0; off < view.length; off += chunkBytes) {
-                await writable.write(view.subarray(off, Math.min(off + chunkBytes, view.length)));
+                const end = Math.min(off + chunkBytes, view.length);
+                await writable.write(view.subarray(off, end));
+                written += end - off;
             }
         } else if (typeof p === 'string') {
             await writable.write(p);
-        } else {
+            written += enc.encode(p).length;
+        } else if (p) {
             await writable.write(p);
         }
     }
+    return written;
+}
+
+// Close a picked writable and resolve when the final file is visibly committed. Chromium's
+// close() promise can stay pending long after the .crswap was renamed to the final name
+// (post-write Safe Browsing checks on multi-GB files); polling the picked handle's getFile()
+// lets the UI finish as soon as the target file has the exact expected size. Falls back to
+// waiting for close() when the handle cannot be inspected.
+function finishPickedWritable(handle, writable, expectedBytes, label = 'Download') {
+    const closeResult = writable.close().then(() => ({ ok: true }), (error) => ({ ok: false, error }));
+    if (!handle || typeof handle.getFile !== 'function' || !(expectedBytes > 0)) {
+        return closeResult.then((r) => {
+            if (!r.ok) throw r.error;
+            return { closePending: false };
+        });
+    }
+    return new Promise((resolve, reject) => {
+        let done = false;
+        let timer = null;
+        const stop = () => { if (timer) { clearTimeout(timer); timer = null; } };
+        const settleAtCommit = () => {
+            if (done) return;
+            done = true;
+            stop();
+            resolve({ closePending: true });
+            closeResult.then((r) => {
+                if (!r.ok) console.error(`${label}: close() failed after the file was committed:`, r.error);
+            });
+        };
+        const watch = async () => {
+            if (done) return;
+            try {
+                const f = await handle.getFile();
+                if (f.size === expectedBytes) { settleAtCommit(); return; }
+            } catch (e) { /* target not visible yet, keep polling */ }
+            if (!done) timer = setTimeout(watch, 150);
+        };
+        timer = setTimeout(watch, 150);
+        closeResult.then((r) => {
+            if (done) return;
+            done = true;
+            stop();
+            if (r.ok) resolve({ closePending: false });
+            else reject(r.error);
+        });
+    });
 }
 async function saveBlobPartsWithPicker(parts, fileName, types) {
-    const writable = await pickSaveWritable(fileName, types);
-    if (!writable) return false;
+    const target = await pickSaveTarget(fileName, types);
+    if (!target) return false;
+    const { handle, writable } = target;
     try {
-        await writeBlobPartsToWritable(writable, parts);
-        await writable.close();
+        const written = await writeBlobPartsToWritable(writable, parts);
+        await finishPickedWritable(handle, writable, written, 'Blob-parts save');
     } catch (e) {
         try { await writable.abort(); } catch (e2) { /* ignore */ }
         throw e;
@@ -2488,12 +2539,18 @@ async function downloadBlobPartsCiphertext(parts) {
 // Write a compact ciphertext result (huge output) as UTF-8 glyph text to the chosen file.
 // Expansion is streaming: only a few MiB of glyph bytes are live at any moment.
 async function writeCompactGlyphsToWritable(writable, result) {
-    if (result.headerChars) await writable.write(new TextEncoder().encode(result.headerChars));
+    let written = 0;
+    if (result.headerChars) {
+        const h = new TextEncoder().encode(result.headerChars);
+        await writable.write(h);
+        written += h.length;
+    }
     const exp = createGlyphByteExpander(result.alphabet, result.bitsPerChar);
     for (const part of result.compactParts) {
-        for (const c of exp.push(part)) await writable.write(c);
+        for (const c of exp.push(part)) { await writable.write(c); written += c.length; }
     }
-    for (const c of exp.finish()) await writable.write(c);
+    for (const c of exp.finish()) { await writable.write(c); written += c.length; }
+    return written;
 }
 
 // Huge ciphertext kept as compact cipher bytes: expand to glyph text while writing to disk.
@@ -2501,16 +2558,17 @@ async function downloadCompactCiphertext(result) {
     try {
         const name = resolveDownloadFilename(DOWNLOAD_FILENAME_TEMPLATE);
         if (typeof window.showSaveFilePicker === 'function') {
-            const writable = await pickSaveWritable(name, [
+            const target = await pickSaveTarget(name, [
                 { description: 'Text', accept: { 'text/plain': ['.txt'] } }
             ]);
-            if (!writable) {
+            if (!target) {
                 downloadFileArea.classList.remove('is-processing');
                 return;
             }
+            const { handle, writable } = target;
             try {
-                await writeCompactGlyphsToWritable(writable, result);
-                await writable.close();
+                const written = await writeCompactGlyphsToWritable(writable, result);
+                await finishPickedWritable(handle, writable, written, 'Compact download');
             } catch (e) {
                 try { await writable.abort(); } catch (e2) { /* ignore */ }
                 throw e;
