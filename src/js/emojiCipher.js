@@ -1187,53 +1187,190 @@ function decodeBase64ToBytesLocal(base64) {
 }
 
 // ---------------------------------------------------------------------------
-// Paste-sanitizer: strips invisible *formatting control* characters that rich
-// text editors (contenteditable composers such as Bilibili's, OneNote, Word,
-// chat rich inputs) inject around text pasted into them. Real case: Bilibili's
-// composer added a leading U+200B (zero-width space) at position 0. Landing
-// inside the 24-glyph public header, it shifts the whole header sequence by one
-// glyph, so version/base/bodyLength decode to garbage and the header parser
-// rejects the ciphertext (INVALID_CIPHER) - even though the cipher body is
-// bit-perfect and the string is pixel-identical on screen.
+// Paste resilience: code-point "gates" for the DECRYPT side (v6.4).
 //
-// Safety proof (verified against every shipped alphabet: header-alphabet.json
-// + all 13 Emoji-vX.json libs, see test/_paste_cmp/scan_whitelist.mjs):
-//  * none of the whitelisted codepoints occurs inside ANY glyph of ANY alphabet,
-//    so stripping them can never alter a legal DarkEmoji ciphertext;
-//  * none of them ever appears inside a multi-codepoint glyph (ZWJ sequences,
-//    VS16 forms, keycaps, flags, skin tones), so a strip can never split one;
-//  * load-bearing characters are deliberately NOT whitelisted and pass through
-//    untouched: ZWJ U+200D, VS16 U+FE0F, emoji modifiers U+1F3FB..U+1F3FF, keycap
-//    U+20E3 (all confirmed present in the shipped alphabets).
+// A gate is the set of Unicode code points used by the glyphs of one or more alphabets.
+// Filtering text through a gate keeps every code point that can appear inside a glyph of
+// those alphabets and drops everything else (zero-width controls, bidi marks, foreign
+// letters, whitespace...). It is provably a no-op on any legal ciphertext: every glyph of
+// the gated alphabet is built ONLY from code points inside the set.
+//
+// Two gates, layered:
+//   header gate  = code points of the public header alphabet (1024 glyphs, fixed)
+//   body gate    = code points of THIS ciphertext's own alphabet (the 1024 glyphs chosen by
+//                  the key, derived after the header is parsed) unioned with the header gate
+// The header parse gates with the header gate only; the decode stream gates with the body
+// gate. The worker decoder's own "skip unknown glyph" semantics stays as layer 2 and AEAD as
+// layer 3 - a gate never weakens tamper detection (in-alphabet glyphs pass through untouched).
 // ---------------------------------------------------------------------------
+
+// Detection lexicon ONLY (never applied to user data): invisible format-control characters
+// that rich-text editors inject around copied text. Used to COUNT for the encrypt-side
+// notice ("this input contains N invisible format characters - encrypted as-is").
 const PASTE_FORMAT_CONTROL_RE = /[\u00AD\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
 
-// Strip ONLY the invisible formatting controls (no trimming). Used for text the user
-// wants encrypted: leading/trailing whitespace there is real content and must survive.
-function stripFormatControls(text) {
-  if (typeof text !== 'string' || text.length === 0) return text;
-  return text.replace(PASTE_FORMAT_CONTROL_RE, '');
+function countFormatControls(text) {
+  if (typeof text !== 'string' || text.length === 0) return 0;
+  const m = text.match(PASTE_FORMAT_CONTROL_RE);
+  return m ? m.length : 0;
 }
 
-// Full paste sanitizer for pasted CIPHERTEXT (and filenames): outer-whitespace trim +
-// control strip. The trim is safe on ciphertext strings because the full V8 trim()
-// whitespace set (37 codepoints) is proven absent from every shipped alphabet, so it can
-// only ever remove non-glyph noise that an editor appended.
-function sanitizePastedCiphertext(text) {
-  if (typeof text !== 'string' || text.length === 0) return text;
-  return stripFormatControls(text).trim();
+// Collect the set of code points used by a glyph list.
+function codepointsOfGlyphs(glyphs) {
+  const set = new Set();
+  if (Array.isArray(glyphs)) {
+    for (const g of glyphs) {
+      if (typeof g !== 'string' || !g) continue;
+      for (const ch of g) set.add(ch.codePointAt(0));
+    }
+  }
+  return set;
+}
+
+// Strip code points not in `cpSet`. Returns { text, removed }; when nothing is removed the
+// original string is returned (no copy). A surrogate pair whose two halves were split by an
+// injected control character (high + junk + low) is rejoined: the junk is dropped and the
+// pair kept (split-glyph rescue). Lone surrogates are treated as outsiders and dropped.
+function gateStripText(text, cpSet) {
+  if (typeof text !== 'string' || text.length === 0) return { text: typeof text === 'string' ? text : '', removed: 0 };
+  let removed = 0;
+  let out = '';
+  let last = 0;
+  const n = text.length;
+  for (let i = 0; i < n;) {
+    const cu = text.charCodeAt(i);
+    if (cu >= 0xD800 && cu <= 0xDBFF) {
+      // Split-pair rescue: high surrogate ... junk (outsiders) ... low surrogate.
+      let j = i + 1;
+      while (j < n) {
+        const cj = text.charCodeAt(j);
+        if (cj >= 0xDC00 && cj <= 0xDFFF) break;     // low surrogate found
+        if (cj >= 0xD800 && cj <= 0xDBFF) break;     // another high surrogate: not a pair
+        if (cpSet.has(cj)) break;                    // an in-gate BMP char: pair is not joined
+        j++;
+      }
+      if (j < n && j > i + 1) {
+        const cj = text.charCodeAt(j);
+        if (cj >= 0xDC00 && cj <= 0xDFFF) {
+          // emit [high, low] as one code point; count the junk between as removed
+          out += text.slice(last, i) + text[i] + text[j];
+          removed += (j - i - 1);
+          i = j + 1;
+          last = i;
+          continue;
+        }
+      }
+    }
+    let cp, w;
+    if (cu >= 0xD800 && cu <= 0xDBFF && i + 1 < n) {
+      const cu2 = text.charCodeAt(i + 1);
+      if (cu2 >= 0xDC00 && cu2 <= 0xDFFF) { cp = text.codePointAt(i); w = 2; }
+    }
+    if (cp === undefined) { cp = cu; w = 1; }
+    if (!cpSet.has(cp)) {
+      out += text.slice(last, i);
+      removed++;
+      last = i + w;
+    }
+    i += w;
+  }
+  if (removed === 0) return { text, removed: 0 };
+  out += text.slice(last);
+  return { text: out, removed };
+}
+
+// Count code points not in `cpSet` (same scan as gateStripText, no copy). A high surrogate
+// at the very end of the sample (a pair cut by a slice edge) is ignored, not counted.
+function countGateOutsiders(text, cpSet) {
+  if (typeof text !== 'string' || !text) return 0;
+  let n = 0;
+  for (let i = 0; i < text.length;) {
+    const cu = text.charCodeAt(i);
+    if (cu >= 0xD800 && cu <= 0xDBFF) {
+      if (i + 1 >= text.length) break;
+      const cp = text.codePointAt(i);
+      if (!cpSet.has(cp)) n++;
+      i += 2;
+      continue;
+    }
+    if (!cpSet.has(cu)) n++;
+    i++;
+  }
+  return n;
+}
+
+// Header gate: code points of the public header alphabet (fixed 1024 glyphs).
+let __headerGateCpsPromise = null;
+function getHeaderGateCps() {
+  if (!__headerGateCpsPromise) {
+    __headerGateCpsPromise = getEnvelopeHeaderAlphabet()
+      .then((alpha) => codepointsOfGlyphs(alpha))
+      .catch((e) => { __headerGateCpsPromise = null; throw e; });
+  }
+  return __headerGateCpsPromise;
+}
+
+// Version gate (used for paste-edge cleaning and for the "cleaned N" notice count):
+// header alphabet code points UNION the code points of every glyph in the given version
+// library (a superset of any per-message 1024-glyph alphabet, so it never damages a glyph).
+const __versionGateCache = new Map();
+async function getVersionGateCps(versionKey) {
+  if (!__versionGateCache.has(versionKey)) {
+    const set = new Set(await getHeaderGateCps());
+    const lib = await loadEmojiLibrary(versionKey);
+    const libCps = codepointsOfGlyphs(lib);
+    for (const cp of libCps) set.add(cp);
+    __versionGateCache.set(versionKey, set);
+  }
+  return __versionGateCache.get(versionKey);
+}
+
+// Per-message stream gate for decrypt(): header gate UNION the code points of the 1024 body
+// glyphs chosen by the key (realIndices into emojiLibrary). The header glyphs (skipped by the
+// worker decoder via skipChars) only survive this gate because the header gate is included.
+async function buildStreamGateCps(realIndices, emojiLibrary) {
+  const set = new Set(await getHeaderGateCps());
+  if (Array.isArray(realIndices) && Array.isArray(emojiLibrary)) {
+    for (const idx of realIndices) {
+      const g = emojiLibrary[idx];
+      if (typeof g === 'string') for (const ch of g) set.add(ch.codePointAt(0));
+    }
+  }
+  return set;
+}
+
+// Parse the public header from possibly-contaminated text: gate with the header alphabet's
+// code points first (a leading U+200B etc. is dropped, so the first 24 glyphs are again the
+// real header glyphs), then decode. Shared by decrypt() and the parameter extraction.
+const HEAD_GATE_SAMPLE_CHARS = 2048;
+async function parseHeaderFromText(text) {
+  const alphabet = await getEnvelopeHeaderAlphabet();
+  const gate = await getHeaderGateCps();
+  const src = typeof text === 'string' ? text : '';
+  const sample = src.length > HEAD_GATE_SAMPLE_CHARS ? src.slice(0, HEAD_GATE_SAMPLE_CHARS) : src;
+  return decodeEnvelopeHeader(gateStripText(sample, gate).text, alphabet);
+}
+
+// Paste-edge cleaning for the decrypt input box: clean a pasted ciphertext the moment it
+// enters the box, so every downstream reader (prediction, decrypt, copy) sees clean text.
+// Recognises the ciphertext by parsing its header (gated); non-ciphertext is left untouched.
+// Gate = version gate of the declared version (see getVersionGateCps).
+async function cleanPastedCiphertext(raw) {
+  if (typeof raw !== 'string' || !raw) return { text: raw || '', removed: 0 };
+  try {
+    const header = await parseHeaderFromText(raw);
+    if (!header) return { text: raw, removed: 0 };
+    const gate = await getVersionGateCps(header.versionKey);
+    return gateStripText(raw, gate);
+  } catch (e) {
+    return { text: raw, removed: 0 };
+  }
 }
 
 async function encrypt(input, password, options, onProgress = () => {}) {
-    // Symmetric paste sanitizing (see stripFormatControls): text pasted into the
-    // encrypt box gets the format-control strip, so the live preview and the real run
-    // always encrypt the exact same string. NO trimming here - leading/trailing spaces
-    // and newlines in the user's text are real content and must survive into the body.
-    // File payloads (bytes/base64) are untouched by design.
-    if (input && typeof input === 'object') {
-        if (typeof input.text === 'string') input = { ...input, text: stripFormatControls(input.text) };
-        if (typeof input.filename === 'string') input = { ...input, filename: stripFormatControls(input.filename) };
-    }
+    // Encrypt side: NO sanitizing, ever. User text is open-domain content (control characters
+    // can be legitimate, e.g. soft hyphens or bidi marks in documents); the UI only COUNTS
+    // invisible format controls for a notice. File payloads are untouched by design.
     const __encT0 = performance.now();
     onProgress(0);
 
@@ -1572,15 +1709,10 @@ function makeGzTextInflater() {
  * @returns {Promise<{content:string, filename:string, isBase64Binary:boolean}>}
  */
 async function decrypt(finalEmojiString, password, options, onProgress = () => {}, envelope = null, streamSource = null) {
-    // Paste sanitizer for the ciphertext string (see sanitizePastedCiphertext). Rich text
-    // editors wrap pasted text with invisible formatting controls (real-world case: a
-    // leading U+200B from the Bilibili composer landing at header position 0 and breaking
-    // the 24-glyph public header). Only the pasted-string path is sanitized; streamed
-    // ciphertext files are this site's own bytes and carry no editor-injected controls.
-    // A clean string costs no copy: trim()/replace() return the original when nothing matched.
-    if (typeof finalEmojiString === 'string' && finalEmojiString) {
-        finalEmojiString = sanitizePastedCiphertext(finalEmojiString);
-    }
+    // v6.4: no eager paste sanitizing here. Cleaning happens through the code-point gates:
+    //  - header parse: header-alphabet gate (parseHeaderFromText)
+    //  - decode stream: per-message gate built after the key derivation (buildStreamGateCps)
+    // Both are provably no-ops on any legal ciphertext (see the gate comment above).
     // Ensure the persistent Worker is initialized to reduce jank during decryption
     if (!persistentWorker || !workerReady) {
         await initializePersistentWorker();
@@ -1617,16 +1749,14 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
     };
 
     try {
-        // 1. Parse the public header (first 24 glyphs; streaming uses the file's head text)
+        // 1. Parse the public header (first 24 glyphs; streaming uses the file's head text).
+        // parseHeaderFromText gates the sample with the header alphabet's code points first,
+        // so editor-injected controls (a leading U+200B etc.) cannot shift the 24 header glyphs.
         let header = envelope;
         if (!header) {
-            const alphabet = await getEnvelopeHeaderAlphabet();
-            // Sanitize the small head sample as well: covers a ciphertext file that was saved
-            // out of a rich text editor (a leading U+200B baked into the file). Body chunks
-            // need no strip - format controls outside the alphabet are skipped by the decoder.
-            const source = sanitizePastedCiphertext(finalEmojiString || (streamSource && streamSource.headText) || '');
-            if (!source) throw new Error('No ciphertext content to parse');
-            header = decodeEnvelopeHeader(source, alphabet);
+            const headSource = finalEmojiString || (streamSource && streamSource.headText) || '';
+            if (!headSource) throw new Error('No ciphertext content to parse');
+            header = await parseHeaderFromText(headSource);
         }
         if (!header) throw new Error('INVALID_CIPHER');
         report('header', 100);
@@ -1698,6 +1828,11 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
             }, () => {});
 
             const TEXT_CHUNK_CHARS = 8 * 1024 * 1024;
+            // v6.4 per-message body gate: code points of THIS ciphertext's header alphabet +
+            // the 1024 body glyphs selected by the key. Junk characters (zero-width controls,
+            // foreign letters, whitespace...) are dropped before the decoder sees them; every
+            // glyph of this ciphertext passes untouched (its code points are inside the set).
+            const streamGateCps = await buildStreamGateCps(derivedKeysAndSeeds.emojiSeedRealIndices, emojiLibrary);
             if (streamSource) {
                 const gzInflator = streamSource.decompressGzip ? makeGzTextInflater() : null;
                 const chunkBytes = gzInflator ? 2 * 1024 * 1024 : 8 * 1024 * 1024; // 8MB text or 2MB gz raw per disk slice
@@ -1706,7 +1841,11 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
                 const totalBytes = streamSource.totalBytes || 0;
                 const pushText = async (text) => {
                     if (!text) return;
-                    const r = await callWorker('decryptStreamChunk', { chunk: text }, () => {});
+                    // TextDecoder with stream:true never splits a code point across chunks, so
+                    // gating each chunk independently is safe (surrogate pairs stay intact).
+                    const gated = gateStripText(text, streamGateCps).text;
+                    if (!gated) return;
+                    const r = await callWorker('decryptStreamChunk', { chunk: gated }, () => {});
                     if (r && typeof r.pct === 'number') report('decrypt', r.pct, 'streamDecrypting');
                 };
                 while (offset < totalBytes) {
@@ -1729,7 +1868,7 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
                 // Flush a dangling partial codepoint: impossible for legal UTF-8 text files, but
                 // a truncated file must fail on the length check, not silently drop the tail.
             } else {
-                const src = finalEmojiString || '';
+                const src = gateStripText(finalEmojiString || '', streamGateCps).text;
                 for (let off = 0; off < src.length; off += TEXT_CHUNK_CHARS) {
                     const r = await callWorker('decryptStreamChunk', {
                         chunk: src.slice(off, Math.min(off + TEXT_CHUNK_CHARS, src.length))
@@ -1812,16 +1951,23 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
 async function extractEncryptionParametersInWorker(inputContent, onProgress = () => {}) {
   try {
     onProgress(10, 'parsing_header');
-    const alphabet = await getEnvelopeHeaderAlphabet();
-    // Central paste sanitizer for the public-header parse. Both consumers (the decrypt-side
-    // Output prediction reading the live textarea, and the pre-decrypt parameter extraction)
-    // get the rich-text-editor treatment here: an editor-injected leading control char
-    // (Bilibili's U+200B case) shifts the 24-glyph header and makes decodeEnvelopeHeader
-    // return null, which used to leave the prediction silent while the decrypt path - which
-    // sanitizes at its own entry - succeeded. Sanitizing is a provable no-op on clean input.
-    const header = decodeEnvelopeHeader(sanitizePastedCiphertext(inputContent || ''), alphabet);
+    const text = typeof inputContent === 'string' ? inputContent : '';
+    // v6.4: header parse through the code-point gate (header alphabet's code points only).
+    // This is the single entry shared by the Output prediction and the pre-decrypt parameter
+    // extraction: an editor-injected leading U+200B can no longer shift the 24 header glyphs
+    // (the v6.3 symptom: prediction silent while the decrypt path succeeded).
+    const header = await parseHeaderFromText(text);
     onProgress(100, 'complete');
     if (!header) return null;
+    // Advisory count for the Output-box notice: code points in the sample that the decrypt
+    // gates clean (anything outside header alphabet + declared version library). 0 for any
+    // clean ciphertext - the gates are provably a no-op on legal input.
+    let cleanedCount = 0;
+    try {
+      const gate = await getVersionGateCps(header.versionKey);
+      const sample = text.length > 200000 ? text.slice(0, 200000) : text;
+      cleanedCount = countGateOutsiders(sample, gate);
+    } catch (e) { /* the notice count is advisory only */ }
     return {
       selectedAlgorithm: header.algorithmKey,
       selectedIterations: header.iterationKey,
@@ -1831,7 +1977,8 @@ async function extractEncryptionParametersInWorker(inputContent, onProgress = ()
       // Argon2id (e.g. Maximum) instead of falling back to PBKDF2.
       selectedKdf: header.kdfKey,
       hasPassword: header.hasPassword,
-      header
+      header,
+      cleanedCount
     };
   } catch (error) {
     console.error("Failed to parse ciphertext header:", error);
@@ -1879,6 +2026,11 @@ if (typeof window !== 'undefined') {
   window.base64ToUnicodeInWorker = base64ToUnicodeInWorker;
   window.extractEncryptionParametersInWorker = extractEncryptionParametersInWorker;
   window.createWorkerCompat = createWorkerCompat; // used by index.js to create uploadWorker
+  // v6.4 paste resilience helpers used by index.js:
+  //  - cleanPastedCiphertext: paste-edge cleaning of the decrypt input box
+  //  - countFormatControls: encrypt-side detection lexicon (count only, never modifies data)
+  window.cleanPastedCiphertext = cleanPastedCiphertext;
+  window.countFormatControls = countFormatControls;
 
   // Send pause/resume/stop control to the persistent worker
   window.__sendWorkerControl = function (action) {

@@ -63,7 +63,8 @@ function loadEnvelope() {
   optionAlgorithmSelectionMap, optionIterationsCountMap, optionBaseValueMap,
   ENVELOPE_ALGORITHM_KEYS, ENVELOPE_ITERATION_KEYS, ENVELOPE_BASE_KEYS,
   ENVELOPE_KDF_KEYS, ENVELOPE_VERSION_KEYS, extractEncryptionParametersInWorker,
-  makeGzTextInflater, sanitizePastedCiphertext, stripFormatControls
+  makeGzTextInflater, parseHeaderFromText, gateStripText, countGateOutsiders,
+  cleanPastedCiphertext, getVersionGateCps, buildStreamGateCps, countFormatControls
 };`;
   // loadEmojiLibrary's Node branch calls require('fs'); expose it to the Function scope.
   globalThis.require = globalThis.require || createRequire(import.meta.url);
@@ -113,10 +114,7 @@ function loadLib(versionKey) {
 
 // ---------- 复刻主线程 encrypt 流水线（v6：驱动 encryptStreamInit/Feed/Final） ----------
 async function pipelineEncrypt({ password, algorithm, iterations, baseN, versionKey, salt, iv, filename, text, base64, isBinary, method, sc }) {
-  // Mirror the production paste sanitizer (emojiCipher.encrypt entry): the real encrypt()
-  // strips format controls from input.text / input.filename WITHOUT trimming.
-  if (typeof text === 'string') text = env.stripFormatControls(text);
-  if (typeof filename === 'string') filename = env.stripFormatControls(filename);
+  // v6.4: the encrypt side never sanitizes user data - nothing to mirror here.
   salt = typeof salt === 'string' ? fromHex(salt) : salt;
   iv = typeof iv === 'string' ? fromHex(iv) : iv;
   const algoIndex = env.ENVELOPE_ALGORITHM_KEYS.indexOf(algorithm);
@@ -172,8 +170,10 @@ async function pipelineEncrypt({ password, algorithm, iterations, baseN, version
 }
 
 // ---------- 复刻主线程 decrypt 流水线（v6：驱动 decryptStreamInit/Chunk/Final） ----------
+// v6.4: mirrors the production gates - header parsed through parseHeaderFromText (header
+// alphabet code-point gate) and the decode stream gated with buildStreamGateCps.
 async function pipelineDecrypt(cipherText, password) {
-  const header = env.decodeEnvelopeHeader(cipherText, headerAlphabet);
+  const header = await env.parseHeaderFromText(cipherText);
   if (!header) throw new Error('INVALID_CIPHER');
   if (header.hasPassword && (!password || password.length === 0)) throw new Error('PASSWORD_REQUIRED');
   const effectivePassword = header.hasPassword ? password : env.NO_PASSWORD_SECRET;
@@ -199,7 +199,8 @@ async function pipelineDecrypt(cipherText, password) {
     baseN: header.baseN, hasPassword: header.hasPassword, emojiLibrary, realIndices: emojiSeedRealIndices,
     skipChars: env.ENVELOPE_HEADER_CHARS, bodyLength: header.bodyLength,
   });
-  const body = cipherText.slice(0); // 含头部，worker 自己跳过 24 头字形
+  const gateCps = await env.buildStreamGateCps(emojiSeedRealIndices, emojiLibrary);
+  const body = env.gateStripText(cipherText, gateCps).text; // 含头部，worker 自己跳过 24 头字形
   const CH = 8 * 1024 * 1024;
   for (let off = 0; off < body.length; off += CH) {
     await callTask({ task: 'decryptStreamChunk', chunk: body.slice(off, Math.min(off + CH, body.length)) });
@@ -827,12 +828,12 @@ async function main() {
     if (decoded !== null) throw new Error('flags high bit not rejected');
   });
 
-  // ---------- Paste sanitizer (rich-text-editor format-control injection) ----------
-  // Real-world case: the Bilibili composer (a contenteditable DIV) prefixes pasted text
-  // with a U+200B zero-width space. Landing at header position 0 it shifts the 24-glyph
-  // public header, parameter extraction fails and the ciphertext is rejected, even though
-  // the body is bit-perfect. The sanitizer strips only characters proven absent from every
-  // alphabet (header + all 13 version libs, see test/_paste_cmp/scan_whitelist.mjs).
+  // ---------- Paste resilience: code-point gates (v6.4) ----------
+  // A gate keeps only code points that can appear inside glyphs of the relevant alphabets
+  // (header alphabet gate + per-message body gate), so anything an editor injected around
+  // the ciphertext (zero-width controls, bidi marks, whitespace, foreign letters) is dropped
+  // while every glyph of the ciphertext passes untouched. The suite proves both directions:
+  // contaminants are cleaned, and in-alphabet characters are NEVER touched (fail-closed stays).
   const FMT = { ZWSP: '\u200B', ZWNJ: '\u200C', SHY: '\u00AD', WJ: '\u2060', BOM: '\uFEFF', LRE: '\u202A', LRI: '\u202D', PDF: '\u200E' };
   const { cipherText: sanCipher } = await pipelineEncrypt({
     password: 'pw-sanitize', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
@@ -840,93 +841,130 @@ async function main() {
     filename: 'san.txt', text: 'sanitize me',
   });
 
-  test('消毒器：合法密文消毒后逐字符恒等（对任何已生成密文零影响）', async () => {
-    if (env.sanitizePastedCiphertext(sanCipher) !== sanCipher) {
-      throw new Error('sanitizer altered a clean ciphertext (must be a no-op)');
+  test('门禁：B站形态（头前 ZWSP + 尾部空格/换行）直接可解，外来字符计数=3', async () => {
+    const dirty = FMT.ZWSP + sanCipher + ' \n';
+    // Raw dirty string: header gate + body gate clean it inside the decrypt pipeline.
+    const res = await pipelineDecrypt(dirty, 'pw-sanitize');
+    assertEq(res.content, 'sanitize me', 'Bilibili-shaped ciphertext decrypts through gates');
+    // The notice count (what extractEncryptionParametersInWorker reports as cleanedCount).
+    const gate = await env.getVersionGateCps('Emoji-v12.0');
+    assertEq(env.countGateOutsiders(dirty, gate), 3, 'cleanedCount = ZWSP + space + LF');
+    assertEq(env.countGateOutsiders(sanCipher, gate), 0, 'clean ciphertext counts 0');
+  });
+
+  test('门禁：合法密文过版本门逐字符恒等（零改动）', async () => {
+    const gate = await env.getVersionGateCps('Emoji-v12.0');
+    const r = env.gateStripText(sanCipher, gate);
+    if (r.text !== sanCipher || r.removed !== 0) {
+      throw new Error(`gate altered a clean ciphertext (removed=${r.removed})`);
     }
   });
 
-  test('消毒器：B站形态（头前 ZWSP + 尾部空格/换行）消毒后可解', async () => {
-    const dirty = FMT.ZWSP + sanCipher + ' \n';
-    let threw = false;
-    try { await pipelineDecrypt(dirty, 'pw-sanitize'); } catch (e) { threw = true; }
-    if (!threw) throw new Error('un-sanitized header-contaminated ciphertext must fail');
-    const res = await pipelineDecrypt(env.sanitizePastedCiphertext(dirty), 'pw-sanitize');
-    assertEq(res.content, 'sanitize me', 'Bilibili-shaped ciphertext decrypts after sanitizing');
-  });
-
-  test('消毒器：白名单控制符（ZWSP/ZWNJ/软连/WJ/BOM/LRI/LRE/PDF）全部剥离', async () => {
-    const dirty = FMT.BOM + FMT.LRE + FMT.ZWSP + sanCipher.slice(0, 24)
+  test('门禁：隐形控制符（含 206A 算符 / 180E 蒙古分隔符等旧白名单缺口）全部剥离', async () => {
+    const controls = FMT.BOM + FMT.LRE + FMT.ZWSP + '\u206A\u206D\u180E\u0600' + sanCipher.slice(0, 24)
       + FMT.WJ + sanCipher.slice(24, 40) + FMT.SHY + sanCipher.slice(40)
       + FMT.ZWNJ + FMT.LRI + FMT.PDF + '\r\n \t';
-    const res = await pipelineDecrypt(env.sanitizePastedCiphertext(dirty), 'pw-sanitize');
-    assertEq(res.content, 'sanitize me', 'all whitelisted controls stripped');
+    const gate = await env.getVersionGateCps('Emoji-v12.0');
+    const r = env.gateStripText(controls, gate);
+    if (r.text !== sanCipher) throw new Error('not all foreign controls were stripped');
+    if (r.removed < 12) throw new Error('removed count too small: ' + r.removed);
+    const res = await pipelineDecrypt(controls, 'pw-sanitize');
+    assertEq(res.content, 'sanitize me', 'controls-laden ciphertext decrypts through gates');
   });
 
-  test('消毒器：承载载荷字符零接触（VS16/ZWJ/肤色修饰符/键帽符 原样保留）', async () => {
+  test('门禁：承载载荷字符零接触（VS16/ZWJ/肤色修饰符/键帽符 保留）', async () => {
     const loadBearing = '\uFE0F\u200D\u{1F3FB}\u{1F3FF}\u20E3';
-    if (env.sanitizePastedCiphertext(loadBearing) !== loadBearing) {
-      throw new Error('sanitizer touched a load-bearing character');
+    const gate = await env.getVersionGateCps('Emoji-v12.0');
+    const r = env.gateStripText(loadBearing, gate);
+    if (r.text !== loadBearing || r.removed !== 0) {
+      throw new Error('gate touched a load-bearing character');
     }
-    // Must survive as string content (never stripped as if it were a control char)
-    const sample = sanCipher + loadBearing;
-    const cleaned = env.sanitizePastedCiphertext(sample);
-    if (!cleaned.endsWith(loadBearing)) throw new Error('load-bearing tail was eaten');
   });
 
-  test('消毒器：表外字形不被消毒器伪造为可解（真实密文头污染仍须 fail-closed）', async () => {
-    // A real (non-whitelisted) glyph inserted into the header must NOT be sanitized away:
-    // the AEAD fail-closed path has to keep rejecting tampered headers.
+  test('门禁：v11 专属字形（肤色修饰符等，v18 已无）经 v11 门零接触', async () => {
+    const v11 = loadLib('Emoji-v11.0');
+    const gate11 = await env.getVersionGateCps('Emoji-v11.0');
+    const skin = v11.filter((g) => /[\u{1F3FB}-\u{1F3FF}]/u.test(g)).slice(0, 8);
+    if (!skin.length) throw new Error('no skin-tone glyph found in v11 lib');
+    for (const g of skin) {
+      const r = env.gateStripText(g, gate11);
+      if (r.text !== g || r.removed !== 0) throw new Error('v11 gate altered a v11 glyph');
+    }
+  });
+
+  test('门禁：代理对被劈裂（字形裂成两半）时门删控制符后字形复原', async () => {
+    // Insert ZWSP between the high and low surrogate of the first astral glyph.
+    const pairIdx = sanCipher.search(/[\uD800-\uDBFF][\uDC00-\uDFFF]/);
+    if (pairIdx < 0) throw new Error('no surrogate pair in sample');
+    const split = sanCipher.slice(0, pairIdx + 1) + FMT.ZWSP + sanCipher.slice(pairIdx + 1);
+    const gate = await env.getVersionGateCps('Emoji-v12.0');
+    const r = env.gateStripText(split, gate);
+    if (r.text !== sanCipher) throw new Error('surrogate-split ciphertext not restored');
+    const res = await pipelineDecrypt(split, 'pw-sanitize');
+    assertEq(res.content, 'sanitize me', 'surrogate-split ciphertext decrypts');
+  });
+
+  test('门禁：真字形篡改仍 fail-closed（门只删表外码点，不动字表内字形）', async () => {
     const glyphs = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(sanCipher)].map(s => s.segment);
     const tampered = glyphs.slice(0, 12).concat([headerAlphabet[0]], glyphs.slice(12)).join('');
-    const clean = env.sanitizePastedCiphertext(tampered);
-    if (clean !== tampered) throw new Error('sanitizer removed a real glyph (must only strip controls)');
+    const gate = await env.getVersionGateCps('Emoji-v12.0');
+    if (env.gateStripText(tampered, gate).text !== tampered) {
+      throw new Error('gate removed an in-alphabet glyph (must only strip foreign code points)');
+    }
     let threw = false;
-    try { await pipelineDecrypt(clean, 'pw-sanitize'); } catch (e) { threw = true; }
+    try { await pipelineDecrypt(tampered, 'pw-sanitize'); } catch (e) { threw = true; }
     if (!threw) throw new Error('tampered header must fail closed');
   });
 
-  test('加密侧对称消毒：文本含控制符时产物=干净文本产物（字节级恒等）', async () => {
-    // Same input, one copy wrapped in invisible controls => byte-identical ciphertext.
-    const base = {
+  test('加密侧零消毒：原文中的控制字符原样进入密文并原样还原', async () => {
+    // NB: a LEADING BOM is stripped by TextDecoder itself on decrypt (pre-existing platform
+    // behavior, unrelated to gates), so the BOM sits mid-text here.
+    const text = 'x' + FMT.BOM + FMT.ZWSP + '  spaced  \n' + FMT.WJ;
+    const { cipherText } = await pipelineEncrypt({
       password: 'pw-sym', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: fromHex('11223344556677889900AABBCCDDEEFF'), iv: fromHex('0102030405060708090A0B0C'),
-      filename: 'sym.txt',
-    };
-    const clean = await pipelineEncrypt({ ...base, text: '  hello world\n' });
-    const dirty = await pipelineEncrypt({ ...base, text: FMT.BOM + FMT.ZWSP + '  hello world\n' + FMT.WJ });
-    if (clean.cipherText !== dirty.cipherText) {
-      throw new Error('encrypt-side sanitizing is not applied symmetrically');
-    }
-    // The strip must NEVER trim: user text keeps every real leading/trailing space.
-    const wsA = await pipelineEncrypt({ ...base, text: '  spaced  ' });
-    const wsB = await pipelineEncrypt({ ...base, text: 'spaced' });
-    if (wsA.cipherText === wsB.cipherText) {
-      throw new Error('leading/trailing whitespace in text was trimmed (data loss!)');
-    }
+      filename: 'sym.txt', text,
+    });
+    const res = await pipelineDecrypt(cipherText, 'pw-sym');
+    assertEq(res.content, text, 'user text with controls round-trips byte-identically (no sanitize)');
   });
 
-  test('消毒器：预测/预解析中央解析器同样免疫（B站脏串参数提取=干净串）', async () => {
-    // The decrypt-side Output prediction feeds the RAW textarea head into
-    // extractEncryptionParametersInWorker. Before central sanitizing it returned null on a
-    // header-contaminated string (prediction silently missing while the decrypt itself
-    // succeeded - the exact user-reported v6.3 gap).
+  test('消毒词表仅用于报数：countFormatControls 只数不改', async () => {
+    assertEq(env.countFormatControls('a' + FMT.ZWSP + 'b' + FMT.WJ + FMT.BOM), 3, 'count whitelist controls');
+    assertEq(env.countFormatControls('plain text'), 0, 'plain text counts 0');
+    assertEq(env.countFormatControls(sanCipher), 0, 'clean ciphertext counts 0');
+  });
+
+  test('门禁：预测/预解析中央解析器同样免疫（B站脏串参数提取=干净串，且报数=3）', async () => {
     const clean = await env.extractEncryptionParametersInWorker(sanCipher);
     if (!clean) throw new Error('baseline extraction lost');
     const dirty = FMT.ZWSP + sanCipher + ' \n';
     const got = await env.extractEncryptionParametersInWorker(dirty);
-    if (!got) throw new Error('central parser not sanitized (prediction path gap)');
+    if (!got) throw new Error('central parser not gated (prediction path gap)');
     for (const k of ['selectedAlgorithm', 'selectedIterations', 'selectedBase', 'selectedEmojiVersion', 'selectedKdf', 'hasPassword']) {
       assertEq(got[k], clean[k], `dirty-extraction ${k}`);
     }
     assertEq(got.header.bodyLength, clean.header.bodyLength, 'dirty-extraction bodyLength');
-    // And a tampered header must STILL be refused through this entry (no over-sanitizing).
+    assertEq(got.cleanedCount, 3, 'dirty-extraction cleanedCount');
+    assertEq(clean.cleanedCount, 0, 'clean-extraction cleanedCount');
+    // And a tampered header must STILL be refused through this entry (no over-cleaning).
     const glyphs = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(sanCipher)].map(s => s.segment);
     glyphs[5] = glyphs[5] === headerAlphabet[3] ? headerAlphabet[4] : headerAlphabet[3];
     const tamperedParams = await env.extractEncryptionParametersInWorker(glyphs.join(''));
     if (tamperedParams && tamperedParams.header.bodyLength === clean.header.bodyLength) {
       throw new Error('tampered header must not extract identical parameters');
     }
+  });
+
+  test('粘贴口清洗：cleanPastedCiphertext 认得密文并清理，非密文原样返回', async () => {
+    const dirty = FMT.ZWSP + sanCipher + ' \n';
+    const r = await env.cleanPastedCiphertext(dirty);
+    assertEq(r.text, sanCipher, 'paste-edge cleaning restores the exact ciphertext');
+    assertEq(r.removed, 3, 'paste-edge cleaning reports removed count');
+    const notCipher = 'just some words \u200B';
+    const r2 = await env.cleanPastedCiphertext(notCipher);
+    assertEq(r2.text, notCipher, 'non-ciphertext is left untouched');
+    assertEq(r2.removed, 0, 'non-ciphertext removed count is 0');
   });
 
   // 顺序执行（worker 是单实例，避免并发串扰）

@@ -136,6 +136,9 @@ const SAFE_SINGLE_BLOB_BYTES = 384 * 1024 * 1024;
 // decryption shows the body inline for it (a real uploaded file shows "restored: name" instead).
 const PASTED_TEXT_NAMES = new Set(['Text.txt']);
 const decryptState = { input: '', output: '', password: '', cachedInputData: null, fullEncryptedOutput: null, outputBytes: null };
+// v6.4: count of foreign characters removed by the paste-edge cleaner on the latest decrypt
+// paste (shown as a notice line in the decrypt prediction). Reset on any trusted input.
+let __pasteCleanedCount = 0;
 
 // Separate progress element variables for encrypt and decrypt state
 let encryptProgressElement = null; 
@@ -1023,6 +1026,12 @@ async function updateEncryptedSizePrediction() {
         window.getTranslation('predLineRaw', fmtMB(rawBytes), formatDurationShort(encMs)),
         window.getTranslation('predLineGz', fmtMB(gzBytes), formatDurationShort(encMs + gzMs)),
     ];
+    // v6.4 encrypt-side notice (report only, NEVER sanitize): if the typed text contains
+    // invisible format characters, tell the user they will be encrypted as-is.
+    if (isPlainText && typeof window.countFormatControls === 'function') {
+        const dirtyCount = window.countFormatControls(inputText.value);
+        if (dirtyCount > 0) lines.push(window.getTranslation('encPredDirty', dirtyCount));
+    }
     // High-cost tiers: append the factual warning about this tier's memory/time cost
     const warning = highCostKdfWarning(currentHighCostKdfTier());
     if (warning) lines.push(warning);
@@ -1116,6 +1125,11 @@ async function updateDecryptTimePrediction() {
         window.getTranslation('decPredTitle'),
         window.getTranslation('decPredLine', fmtMB(lo), fmtMB(hi), timeText),
     ];
+    // v6.4 notice: the input carried foreign characters (invisible formatting etc.) that the
+    // code-point gate cleaned automatically. Count comes from the header parse (dirty text
+    // still sitting in the box) or from the paste-edge cleaner (box already cleaned).
+    const cleanedCount = (params && params.cleanedCount) || __pasteCleanedCount || 0;
+    if (cleanedCount > 0) lines.push(window.getTranslation('decPredCleaned', cleanedCount));
     if (header.hasPassword) lines.push(window.getTranslation('decPredNeedsPassword'));
     // High-cost KDF tier announced by the header: append the same factual warning
     const warning = highCostKdfWarning(highCostKdfTier(tierKey));
@@ -1386,6 +1400,14 @@ async function runLiveEmojiPreview(token) {
     } else {
         outputText.value = head;   // within 50000: show in full
     }
+    // v6.4 encrypt-side notice (report only - the input is NEVER modified): if the typed
+    // text contains invisible format characters, say so above the preview line.
+    if (typeof window.countFormatControls === 'function') {
+        const dirtyCount = window.countFormatControls(text);
+        if (dirtyCount > 0) {
+            outputText.value = window.getTranslation('encPredDirty', dirtyCount) + '\n' + outputText.value;
+        }
+    }
 
     // The preview is itself a valid ciphertext: write it to state so copy/download work directly (no extra Encrypt click)
     encryptState.fullEncryptedOutput = isChunked ? null : result;
@@ -1580,9 +1602,19 @@ async function pasteFromClipboard(textarea) {
             // Check if text was actually read (clipboard might be empty or denied)
             if (typeof text === 'string') {
                 clearProcessing();
-                textarea.value = text;
+                let finalText = text;
+                let removed = 0;
+                // v6.4 paste-edge cleaning: same treatment as a native paste in the decrypt box.
+                if (textarea === inputText && !isEncryptMode && typeof window.cleanPastedCiphertext === 'function') {
+                    try {
+                        const res = await window.cleanPastedCiphertext(text);
+                        if (res && typeof res.text === 'string') { finalText = res.text; removed = res.removed || 0; }
+                    } catch (err) { /* keep raw clipboard text */ }
+                }
+                textarea.value = finalText;
                 // Manually trigger input event AFTER changing value
                 textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                if (textarea === inputText && !isEncryptMode) __pasteCleanedCount = removed;
                 return true; // Indicate success
             }
             
@@ -1985,6 +2017,7 @@ inputText.addEventListener('input', () => {
 inputText.addEventListener('input', () => {
     const currentState = isEncryptMode ? encryptState : decryptState;
     currentState.cachedInputData = null;
+    __pasteCleanedCount = 0; // the cleaned-paste notice is for the exact text it produced
     if (!inputText.value.trim()) {
         // Input cleared: clear output in sync
         onInputCleared();
@@ -2007,6 +2040,48 @@ inputText.addEventListener('input', () => {
         outputText.value = '';
         scheduleDecryptTimePrediction();
     }
+});
+
+// v6.4 paste-edge cleaning (decrypt input only): when clipboard text is pasted into the
+// DECRYPT box, run it through the code-point gate BEFORE it enters the textarea, so the
+// box (and every later reader: prediction, decrypt, copy) only ever sees clean text.
+// The encrypt box is NEVER modified on paste - the encrypt side only counts invisible
+// format characters for a notice (encPredDirty).
+inputText.addEventListener('paste', (e) => {
+    if (isEncryptMode) return;                                   // encrypt box: let native paste run
+    if (typeof window.cleanPastedCiphertext !== 'function') return;
+    const cd = e.clipboardData || window.clipboardData;
+    const raw = cd && typeof cd.getData === 'function' ? cd.getData('text/plain') : '';
+    if (!raw) return;                                            // non-text paste: default behavior
+    e.preventDefault();
+    const start = inputText.selectionStart;
+    const end = inputText.selectionEnd;
+    window.cleanPastedCiphertext(raw).then((res) => {
+        // Mode flipped while cleaning: insert the raw clipboard text unconditionally.
+        if (isEncryptMode) {
+            const v = inputText.value;
+            const s = Math.min(start, v.length), t = Math.min(Math.max(end, s), v.length);
+            inputText.value = v.slice(0, s) + raw + v.slice(t);
+            inputText.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+        }
+        const text = res && typeof res.text === 'string' ? res.text : raw;
+        const removed = res && res.removed ? res.removed : 0;
+        const v = inputText.value;
+        const s = Math.min(start, v.length), t = Math.min(Math.max(end, s), v.length);
+        inputText.value = v.slice(0, s) + text + v.slice(t);
+        const pos = s + text.length;
+        try { inputText.setSelectionRange(pos, pos); } catch (err) { /* ignore */ }
+        // Input event first (its handler resets __pasteCleanedCount), then the notice count.
+        inputText.dispatchEvent(new Event('input', { bubbles: true }));
+        __pasteCleanedCount = removed;
+    }).catch(() => {
+        // Cleaning failed: fall back to a plain insertion of the raw clipboard text.
+        const v = inputText.value;
+        const s = Math.min(start, v.length), t = Math.min(Math.max(end, s), v.length);
+        inputText.value = v.slice(0, s) + raw + v.slice(t);
+        inputText.dispatchEvent(new Event('input', { bubbles: true }));
+    });
 });
 
 // Ensure all button clicks prevent default behavior and focus loss
@@ -4054,11 +4129,10 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 return; // stop further actions
             }
         } else {
-            // Sanitize the pasted ciphertext before the 24-glyph header parse (see
-            // sanitizePastedCiphertext in emojiCipher.js): a rich text editor (Bilibili,
-            // OneNote, Word...) can prefix invisible formatting controls (a leading U+200B
-            // was the real-world case) which shift the header and break parameter extraction.
-            inputContentForParamExtraction = sanitizePastedCiphertext(inputText.value);
+            // v6.4: raw textarea text; extractEncryptionParametersInWorker gates the header
+            // sample internally (header alphabet code points) so editor-injected controls
+            // cannot shift the 24 header glyphs.
+            inputContentForParamExtraction = inputText.value;
             // Progress to 3%: using input text directly, skip decoding
             updateProgress(3, 'Using text input');
         }
