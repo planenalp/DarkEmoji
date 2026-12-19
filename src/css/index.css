@@ -543,6 +543,31 @@ html.theme-bypass *::after {
     -webkit-user-select: none;
     pointer-events: none;
 }
+/* The one interactive piece in that quiet line: the MIT License link.
+   The rule below has higher specificity than the footer's pill links
+   (.footer a), so it cancels their 15px size, padding, hover fill and
+   press scale instead of turning the copyright line into a big button. */
+.footer .site-version a {
+    display: inline;
+    padding: 0;
+    font-size: inherit;
+    font-weight: inherit;
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    pointer-events: auto;
+}
+.footer .site-version a:hover,
+.footer .site-version a:focus-visible,
+.footer .site-version a:active {
+    background: none;
+    color: var(--title-color);
+    transform: none;
+}
+.footer .site-version a:focus-visible {
+    box-shadow: 0 0 0 2px var(--button-hover);
+    border-radius: 2px;
+}
 .footer a {
     white-space: nowrap; /* labels never fold into two lines on phones */
 }
