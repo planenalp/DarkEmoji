@@ -2471,10 +2471,8 @@ async function writeBlobPartsToWritable(writable, parts, chunkBytes = 8 * 1024 *
 // be opened/dragged by other apps or read back immediately. Finishing the UI earlier (e.g.
 // when the target path first appears) leaves the file busy and later reads fail with
 // NotReadableError, so callers must await this before reporting success.
-async function finalizePickedWritable(writable, label = 'Download') {
-    console.info(`${label}: finalizing file...`);
+async function finalizePickedWritable(writable) {
     await writable.close();
-    console.info(`${label}: file finalized`);
 }
 // Cooperative-stop sentinel for a download job the user cancelled from the progress
 // bar. Like the encrypt/decrypt jobs' __STOPPED__ it is NOT a failure: the caller ends
@@ -2491,7 +2489,7 @@ function isDownloadStopError(error) {
 // is the completion boundary (flush + commit + scan, measured ~19s on GB-scale files),
 // so the bar may only go green when it resolves. A failed/aborted close walks the bar
 // back to 0% and rethrows so the caller reports the real problem.
-async function saveWithProgress(dp, writable, write, label = 'Download') {
+async function saveWithProgress(dp, writable, write) {
     dp.showBar();          // the save dialog is accepted - the job (and the bar) start here
     try {
         await write({
@@ -2500,7 +2498,6 @@ async function saveWithProgress(dp, writable, write, label = 'Download') {
         });
         dp.beginFinalizing();
         await writable.close();
-        console.info(`${label}: file finalized`);
         dp.markPhaseDone();
         dp.finishBar(true);
     } catch (e) {
@@ -2518,11 +2515,10 @@ async function saveBlobPartsWithPicker(parts, fileName, types, dp = null) {
         if (dp) {
             await saveWithProgress(dp, writable,
                 (hooks) => writeBlobPartsToWritable(writable, parts, 8 * 1024 * 1024,
-                    { totalBytes: blobPartsBytes(parts), ...hooks }),
-                'Blob-parts save');
+                    { totalBytes: blobPartsBytes(parts), ...hooks }));
         } else {
             await writeBlobPartsToWritable(writable, parts);
-            await finalizePickedWritable(writable, 'Blob-parts save');
+            await finalizePickedWritable(writable);
         }
     } catch (e) {
         try { await writable.abort(); } catch (e2) { /* ignore */ }
@@ -2625,8 +2621,7 @@ async function downloadCompactCiphertext(result) {
                 // close(), green only on the committed file (see saveWithProgress).
                 await saveWithProgress(dp, writable,
                     (hooks) => writeCompactGlyphsToWritable(writable, result,
-                        { totalBytes: compactGlyphExpectedBytes(result), ...hooks }),
-                    'Compact download');
+                        { totalBytes: compactGlyphExpectedBytes(result), ...hooks }));
             } catch (e) {
                 try { await writable.abort(); } catch (e2) { /* ignore */ }
                 throw e;
@@ -3344,19 +3339,16 @@ async function downloadCiphertextAsGzip(source) {
             // reading it from outside fails with NotReadableError, so the bar explicitly
             // shows a non-green "finalizing" state (controls disabled) and only reports
             // success — 100% green, bar hidden, button released — after close() resolves.
-            console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB written, finalizing file...`);
             beginFinalizing();
             await gzWritable.close();
             gzWritable = null;
             state.finalizing = false;
             dp.markPhaseDone();
-            console.info(`gzip ciphertext download (streamed to disk): ${(sourceBytes / 1048576).toFixed(1)} MiB finalized`);
             finishBar(true);
             finishDownloadUI();
             return;
         }
         dp.markPhaseDone();
-        console.info(`gzip ciphertext download (${usedWorker ? 'worker' : 'main thread'}): ${(sourceBytes / 1048576).toFixed(1)} MiB -> ${(gzBlob.size / 1048576).toFixed(1)} MiB`);
 
         if (await iosShareViaSheet(gzBlob, name)) {
             finishBar(true);
@@ -3947,7 +3939,6 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
         if (__progressFailed) return;
         // Ensure progress only ever increases, unless it's the final 100% which should always be shown.
         if (progress < currentProgressValue && progress < 100) {
-            // console.warn(`Progress jump back attempt ignored: current ${currentProgressValue}%, new ${progress}%`);
             return; // Ignore progress updates that would cause a jump back, unless it's 100%
         }
         currentProgressValue = Math.max(currentProgressValue, progress); // Update to the new highest progress reported
