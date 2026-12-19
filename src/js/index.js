@@ -5393,16 +5393,12 @@ updatePasswordVisibilityState();
 
 // Update password visibility state when clearing
 passwordButtons.clear.addEventListener('click', () => {
-    // ... existing code ...
     updatePasswordVisibilityState();
-    // ... existing code ...
 });
 
 // Update password visibility state when generating
 passwordButtons.generate.addEventListener('click', () => {
-    // ... existing code ...
     updatePasswordVisibilityState();
-    // ... existing code ...
 });
 
 // Prevent password form submission

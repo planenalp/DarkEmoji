@@ -651,14 +651,6 @@ function toggleLanguageDropdown(e) {
     }
 }
 
-// Helper function to close dropdowns (now defined globally in index.js or here)
-// We define it here to keep language logic together, assuming cipherMenu is global
-function closeDropdowns() {
-    if (window.cipherMenu) window.cipherMenu.classList.remove('show');
-    if (languageDropdown) languageDropdown.classList.remove('show');
-}
-
-
 // --- Initial Setup and Event Listeners ---
 document.addEventListener('DOMContentLoaded', () => {
     // Ensure elements exist before proceeding
@@ -704,8 +696,6 @@ document.addEventListener('click', (e) => {
 
 // Expose the getTranslation function globally
 window.getTranslation = getTranslation;
-window.currentLanguage = currentLanguage; // index.js might need this for alerts if not passed
 window.setLanguage = setLanguage;
 window.toggleLanguageDropdown = toggleLanguageDropdown;
-window.closeDropdowns = closeDropdowns; // Make closeDropdowns available globally
 window.languageDropdown = languageDropdown; // Make dropdown accessible for closeDropdowns called from index.js 

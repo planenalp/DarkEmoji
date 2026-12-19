@@ -18,31 +18,6 @@ async function base64ToBinaryInWorker(base64String, onProgress = () => {}) {
   }
 }
 
-/**
- * Advanced interface: encode a binary string into Base64 in the Worker
- * For binary data: process raw bytes directly without UTF-8 encoding
- * @param {string} binaryString The binary string to encode
- * @param {function} [onProgress] Optional progress callback
- * @returns {Promise<string>} The encoded Base64 string
- */
-async function binaryToBase64InWorker(binaryString, onProgress = () => {}) {
-  try {
-    // Ensure the Worker is initialized
-    if (!persistentWorker) {
-      await initializePersistentWorker();
-    }
-    
-    // Use the persistent Worker for the task
-    return await callPersistentWorker({
-      task: 'binaryToBase64Task',
-      binaryString: binaryString
-    }, [/* no transferables */]);
-    } catch (error) {
-    console.error("Worker binary-to-Base64 conversion failed:", error);
-    throw error;
-  }
-}
-
 const optionAlgorithmSelectionMap = {
   'AES-256-GCM': 'AES-256-GCM',
   'ChaCha20-Poly1305': 'ChaCha20-Poly1305'
@@ -1854,7 +1829,6 @@ async function base64ToUnicodeInWorker(base64String, onProgress = () => {}) {
 // these functions may need to be attached to the window object instead
 if (typeof window !== 'undefined') {
   window.base64ToUnicodeInWorker = base64ToUnicodeInWorker;
-  window.binaryToBase64InWorker = binaryToBase64InWorker;
   window.base64ToBinaryInWorker = base64ToBinaryInWorker;
   window.extractEncryptionParametersInWorker = extractEncryptionParametersInWorker;
   window.createWorkerCompat = createWorkerCompat; // used by index.js to create uploadWorker
