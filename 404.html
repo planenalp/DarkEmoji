@@ -5,17 +5,26 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <!-- CSP: this page is fully self-contained (inline scripts/styles + data icon).
              Both inline scripts are allowed by their sha256 hashes — recompute them if either changes. -->
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GRUSfKUOw353Ybv2OgBBpN9BT2HxZQMnMnLhA7Ch+zA=' 'sha256-m4D7vPwcy/Px/ohc68lOLtJ0PUdMc5eHrcLlzwoLRLs='; style-src 'unsafe-inline'; img-src data:; base-uri 'self'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-tYuNplZ5ZTRw7EFOuAltRs1gT3Ln6qMzdWgz4qLeHJQ=' 'sha256-McoFVuZJCmC19fuIyepecMZjgT7+TazQ3iqajJIcIjk='; style-src 'unsafe-inline'; img-src data:; base-uri 'self'">
         <meta name="color-scheme" content="light dark">
+        <meta name="theme-color" content="#000000">
         <title>404</title>
         <script>
-            // Pick the random page theme before the first paint and paint it
-            // on <html>, so the browser canvas never shows a color that then
-            // flashes to the real background when the body script runs.
+            // Theme bootstrap, same rule as index.html / about.html: a stored
+            // manual choice wins; otherwise follow the system preference,
+            // defaulting to dark. Paint it on <html> before first paint so the
+            // canvas never flashes a wrong color before the body script runs.
             (function () {
-                var theme = Math.random() < 0.5 ? 'dark' : 'light';
+                var stored = null;
+                try { stored = localStorage.getItem('theme'); } catch (e) {}
+                var dark = stored ? stored !== 'light'
+                    : !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+                var theme = dark ? 'dark' : 'light';
                 window.__theme404 = theme;
-                document.documentElement.style.backgroundColor = theme === 'dark' ? '#000000' : '#face64';
+                document.documentElement.setAttribute('data-theme', theme);
+                document.documentElement.style.backgroundColor = dark ? '#000000' : '#face64';
+                var meta = document.querySelector('meta[name="theme-color"]');
+                if (meta) meta.setAttribute('content', dark ? '#000000' : '#face64');
             })();
         </script>
         <link id="favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz48c3ZnIGlkPSJOb0VkZ2UiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgdmlld0JveD0iMCAwIDE4MDAgMTgwMCI+PGRlZnM+PHN0eWxlPi5jbHMtMXtzdHJva2U6IzAwMDt9LmNscy0xLC5jbHMtMntmaWxsOm5vbmU7c3Ryb2tlLWxpbmVjYXA6cm91bmQ7c3Ryb2tlLW1pdGVybGltaXQ6MTA7c3Ryb2tlLXdpZHRoOjEwMHB4O30uY2xzLTN7ZmlsbDojZmFjZTY0O30uY2xzLTJ7c3Ryb2tlOiNmYWNlNjQ7fTwvc3R5bGU+PC9kZWZzPjxwYXRoIGlkPSJmYWNlQmlnUmlnaHQiIGQ9Ik0xODAwLDkwMEMxODAwLDQwMi45NCwxMzk3LjA2LDAsOTAwLDB2MTgwMGM0OTcuMDYsMCw5MDAtNDAyLjk0LDkwMC05MDBaIi8+PHBhdGggaWQ9ImZhY2VCaWdMZWZ0IiBjbGFzcz0iY2xzLTMiIGQ9Ik0wLDkwMGMwLDQ5Ny4wNiw0MDIuOTQsOTAwLDkwMCw5MDBWMEM0MDIuOTQsMCwwLDQwMi45NCwwLDkwMFoiLz48bGluZSBpZD0iZXllLWNyb3NzLTIiIGNsYXNzPSJjbHMtMSIgeDE9IjI1MCIgeTE9IjEwNTAiIHgyPSI3NTAiIHkyPSI1NTAiLz48bGluZSBpZD0iZXllLWNyb3NzLTEiIGNsYXNzPSJjbHMtMSIgeDE9Ijc1MCIgeTE9IjEwNTAiIHgyPSIyNTAiIHkyPSI1NTAiLz48Y2lyY2xlIGlkPSJleWUtY2lyY2xlIiBjbGFzcz0iY2xzLTIiIGN4PSIxMzAwIiBjeT0iODAwIiByPSIyNTAiLz48L3N2Zz4=">
@@ -211,6 +220,9 @@
                 // a narrow column instead of the whole page.
                 document.documentElement.style.backgroundColor = theme.background;
                 document.body.style.backgroundColor = theme.background;
+                document.documentElement.setAttribute('data-theme', theme.background === themes[0].background ? 'dark' : 'light');
+                const meta = document.querySelector('meta[name="theme-color"]');
+                if (meta) meta.setAttribute('content', theme.background);
 
                 // Apply text colors
                 const errorCode = document.getElementById('error-code');
@@ -219,14 +231,14 @@
                 errorMessage.style.color = theme.textColor;
             }
 
-            function toggleTheme() {
-                // Toggle between the two themes. The switch is a cross-fade
+            function setThemeByName(name, persist) {
+                // Switch between the two themes. The switch is a cross-fade
                 // between the two rendered states (View Transitions API),
                 // same idea as the main page: interpolating background and
                 // text colors makes them meet at a midtone mid-switch and
                 // the text briefly "flashes" away. Browsers without the API
                 // get an instant switch, which also has no flicker.
-                currentThemeIndex = currentThemeIndex === 0 ? 1 : 0;
+                currentThemeIndex = name === 'light' ? 1 : 0;
                 const set = () => {
                     document.documentElement.classList.add('theme-bypass');
                     applyTheme(themes[currentThemeIndex]);
@@ -240,12 +252,22 @@
                         document.documentElement.classList.remove('theme-bypass');
                     }));
                 }
+                if (persist) {
+                    try { localStorage.setItem('theme', name); } catch (e) {}
+                }
+            }
+
+            function toggleTheme() {
+                // Blank-area click toggles the same persisted preference the
+                // main page title uses, so index/about open in this theme too.
+                setThemeByName(currentThemeIndex === 0 ? 'light' : 'dark', true);
             }
 
             // Initialization flow
             function init() {
                 setVh();
-                // Use the theme already painted by the head script (random pick)
+                // Use the theme already chosen by the head script (stored
+                // manual choice, else system preference).
                 currentThemeIndex = window.__theme404 === 'light' ? 1 : 0;
                 applyTheme(themes[currentThemeIndex]);
             }
@@ -257,6 +279,29 @@
                 if (!logoLink.contains(e.target)) {
                     toggleTheme();
                 }
+            });
+
+            // Follow live system preference changes while no manual choice is
+            // stored (auto mode), exactly like index.js.
+            if (window.matchMedia) {
+                const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+                const onSystemThemeChange = (e) => {
+                    let stored = null;
+                    try { stored = localStorage.getItem('theme'); } catch (err) {}
+                    if (stored) return; // user chose manually: don't follow
+                    setThemeByName(e.matches ? 'dark' : 'light', false);
+                };
+                if (darkQuery.addEventListener) darkQuery.addEventListener('change', onSystemThemeChange);
+                else if (darkQuery.addListener) darkQuery.addListener(onSystemThemeChange); // older Safari
+            }
+
+            // Keep another open tab/page in sync when the theme preference changes
+            window.addEventListener('storage', function (e) {
+                if (e.key !== 'theme') return;
+                const name = e.newValue
+                    ? (e.newValue === 'light' ? 'light' : 'dark')
+                    : ((window.matchMedia && !window.matchMedia('(prefers-color-scheme: light)').matches) ? 'dark' : 'light');
+                setThemeByName(name, false);
             });
 
             // Keep the window resize listener
