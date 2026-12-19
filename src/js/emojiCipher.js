@@ -1186,7 +1186,54 @@ function decodeBase64ToBytesLocal(base64) {
   return out.subarray(0, written);
 }
 
+// ---------------------------------------------------------------------------
+// Paste-sanitizer: strips invisible *formatting control* characters that rich
+// text editors (contenteditable composers such as Bilibili's, OneNote, Word,
+// chat rich inputs) inject around text pasted into them. Real case: Bilibili's
+// composer added a leading U+200B (zero-width space) at position 0. Landing
+// inside the 24-glyph public header, it shifts the whole header sequence by one
+// glyph, so version/base/bodyLength decode to garbage and the header parser
+// rejects the ciphertext (INVALID_CIPHER) - even though the cipher body is
+// bit-perfect and the string is pixel-identical on screen.
+//
+// Safety proof (verified against every shipped alphabet: header-alphabet.json
+// + all 13 Emoji-vX.json libs, see test/_paste_cmp/scan_whitelist.mjs):
+//  * none of the whitelisted codepoints occurs inside ANY glyph of ANY alphabet,
+//    so stripping them can never alter a legal DarkEmoji ciphertext;
+//  * none of them ever appears inside a multi-codepoint glyph (ZWJ sequences,
+//    VS16 forms, keycaps, flags, skin tones), so a strip can never split one;
+//  * load-bearing characters are deliberately NOT whitelisted and pass through
+//    untouched: ZWJ U+200D, VS16 U+FE0F, emoji modifiers U+1F3FB..U+1F3FF, keycap
+//    U+20E3 (all confirmed present in the shipped alphabets).
+// ---------------------------------------------------------------------------
+const PASTE_FORMAT_CONTROL_RE = /[\u00AD\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
+
+// Strip ONLY the invisible formatting controls (no trimming). Used for text the user
+// wants encrypted: leading/trailing whitespace there is real content and must survive.
+function stripFormatControls(text) {
+  if (typeof text !== 'string' || text.length === 0) return text;
+  return text.replace(PASTE_FORMAT_CONTROL_RE, '');
+}
+
+// Full paste sanitizer for pasted CIPHERTEXT (and filenames): outer-whitespace trim +
+// control strip. The trim is safe on ciphertext strings because the full V8 trim()
+// whitespace set (37 codepoints) is proven absent from every shipped alphabet, so it can
+// only ever remove non-glyph noise that an editor appended.
+function sanitizePastedCiphertext(text) {
+  if (typeof text !== 'string' || text.length === 0) return text;
+  return stripFormatControls(text).trim();
+}
+
 async function encrypt(input, password, options, onProgress = () => {}) {
+    // Symmetric paste sanitizing (see stripFormatControls): text pasted into the
+    // encrypt box gets the format-control strip, so the live preview and the real run
+    // always encrypt the exact same string. NO trimming here - leading/trailing spaces
+    // and newlines in the user's text are real content and must survive into the body.
+    // File payloads (bytes/base64) are untouched by design.
+    if (input && typeof input === 'object') {
+        if (typeof input.text === 'string') input = { ...input, text: stripFormatControls(input.text) };
+        if (typeof input.filename === 'string') input = { ...input, filename: stripFormatControls(input.filename) };
+    }
     const __encT0 = performance.now();
     onProgress(0);
 
@@ -1525,6 +1572,15 @@ function makeGzTextInflater() {
  * @returns {Promise<{content:string, filename:string, isBase64Binary:boolean}>}
  */
 async function decrypt(finalEmojiString, password, options, onProgress = () => {}, envelope = null, streamSource = null) {
+    // Paste sanitizer for the ciphertext string (see sanitizePastedCiphertext). Rich text
+    // editors wrap pasted text with invisible formatting controls (real-world case: a
+    // leading U+200B from the Bilibili composer landing at header position 0 and breaking
+    // the 24-glyph public header). Only the pasted-string path is sanitized; streamed
+    // ciphertext files are this site's own bytes and carry no editor-injected controls.
+    // A clean string costs no copy: trim()/replace() return the original when nothing matched.
+    if (typeof finalEmojiString === 'string' && finalEmojiString) {
+        finalEmojiString = sanitizePastedCiphertext(finalEmojiString);
+    }
     // Ensure the persistent Worker is initialized to reduce jank during decryption
     if (!persistentWorker || !workerReady) {
         await initializePersistentWorker();
@@ -1565,7 +1621,10 @@ async function decrypt(finalEmojiString, password, options, onProgress = () => {
         let header = envelope;
         if (!header) {
             const alphabet = await getEnvelopeHeaderAlphabet();
-            const source = finalEmojiString || (streamSource && streamSource.headText) || '';
+            // Sanitize the small head sample as well: covers a ciphertext file that was saved
+            // out of a rich text editor (a leading U+200B baked into the file). Body chunks
+            // need no strip - format controls outside the alphabet are skipped by the decoder.
+            const source = sanitizePastedCiphertext(finalEmojiString || (streamSource && streamSource.headText) || '');
             if (!source) throw new Error('No ciphertext content to parse');
             header = decodeEnvelopeHeader(source, alphabet);
         }

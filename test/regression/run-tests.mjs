@@ -63,7 +63,7 @@ function loadEnvelope() {
   optionAlgorithmSelectionMap, optionIterationsCountMap, optionBaseValueMap,
   ENVELOPE_ALGORITHM_KEYS, ENVELOPE_ITERATION_KEYS, ENVELOPE_BASE_KEYS,
   ENVELOPE_KDF_KEYS, ENVELOPE_VERSION_KEYS, extractEncryptionParametersInWorker,
-  makeGzTextInflater
+  makeGzTextInflater, sanitizePastedCiphertext, stripFormatControls
 };`;
   // loadEmojiLibrary's Node branch calls require('fs'); expose it to the Function scope.
   globalThis.require = globalThis.require || createRequire(import.meta.url);
@@ -113,6 +113,10 @@ function loadLib(versionKey) {
 
 // ---------- 复刻主线程 encrypt 流水线（v6：驱动 encryptStreamInit/Feed/Final） ----------
 async function pipelineEncrypt({ password, algorithm, iterations, baseN, versionKey, salt, iv, filename, text, base64, isBinary, method, sc }) {
+  // Mirror the production paste sanitizer (emojiCipher.encrypt entry): the real encrypt()
+  // strips format controls from input.text / input.filename WITHOUT trimming.
+  if (typeof text === 'string') text = env.stripFormatControls(text);
+  if (typeof filename === 'string') filename = env.stripFormatControls(filename);
   salt = typeof salt === 'string' ? fromHex(salt) : salt;
   iv = typeof iv === 'string' ? fromHex(iv) : iv;
   const algoIndex = env.ENVELOPE_ALGORITHM_KEYS.indexOf(algorithm);
@@ -821,6 +825,85 @@ async function main() {
     const glyphs = env.encodeEnvelopeHeader(bytes, headerAlphabet);
     const decoded = env.decodeEnvelopeHeader(glyphs, headerAlphabet);
     if (decoded !== null) throw new Error('flags high bit not rejected');
+  });
+
+  // ---------- Paste sanitizer (rich-text-editor format-control injection) ----------
+  // Real-world case: the Bilibili composer (a contenteditable DIV) prefixes pasted text
+  // with a U+200B zero-width space. Landing at header position 0 it shifts the 24-glyph
+  // public header, parameter extraction fails and the ciphertext is rejected, even though
+  // the body is bit-perfect. The sanitizer strips only characters proven absent from every
+  // alphabet (header + all 13 version libs, see test/_paste_cmp/scan_whitelist.mjs).
+  const FMT = { ZWSP: '\u200B', ZWNJ: '\u200C', SHY: '\u00AD', WJ: '\u2060', BOM: '\uFEFF', LRE: '\u202A', LRI: '\u202D', PDF: '\u200E' };
+  const { cipherText: sanCipher } = await pipelineEncrypt({
+    password: 'pw-sanitize', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+    salt: fromHex('0a0b0c0d0e0f00010203040506070809'), iv: fromHex('00112233445566778899AABB'),
+    filename: 'san.txt', text: 'sanitize me',
+  });
+
+  test('消毒器：合法密文消毒后逐字符恒等（对任何已生成密文零影响）', async () => {
+    if (env.sanitizePastedCiphertext(sanCipher) !== sanCipher) {
+      throw new Error('sanitizer altered a clean ciphertext (must be a no-op)');
+    }
+  });
+
+  test('消毒器：B站形态（头前 ZWSP + 尾部空格/换行）消毒后可解', async () => {
+    const dirty = FMT.ZWSP + sanCipher + ' \n';
+    let threw = false;
+    try { await pipelineDecrypt(dirty, 'pw-sanitize'); } catch (e) { threw = true; }
+    if (!threw) throw new Error('un-sanitized header-contaminated ciphertext must fail');
+    const res = await pipelineDecrypt(env.sanitizePastedCiphertext(dirty), 'pw-sanitize');
+    assertEq(res.content, 'sanitize me', 'Bilibili-shaped ciphertext decrypts after sanitizing');
+  });
+
+  test('消毒器：白名单控制符（ZWSP/ZWNJ/软连/WJ/BOM/LRI/LRE/PDF）全部剥离', async () => {
+    const dirty = FMT.BOM + FMT.LRE + FMT.ZWSP + sanCipher.slice(0, 24)
+      + FMT.WJ + sanCipher.slice(24, 40) + FMT.SHY + sanCipher.slice(40)
+      + FMT.ZWNJ + FMT.LRI + FMT.PDF + '\r\n \t';
+    const res = await pipelineDecrypt(env.sanitizePastedCiphertext(dirty), 'pw-sanitize');
+    assertEq(res.content, 'sanitize me', 'all whitelisted controls stripped');
+  });
+
+  test('消毒器：承载载荷字符零接触（VS16/ZWJ/肤色修饰符/键帽符 原样保留）', async () => {
+    const loadBearing = '\uFE0F\u200D\u{1F3FB}\u{1F3FF}\u20E3';
+    if (env.sanitizePastedCiphertext(loadBearing) !== loadBearing) {
+      throw new Error('sanitizer touched a load-bearing character');
+    }
+    // Must survive as string content (never stripped as if it were a control char)
+    const sample = sanCipher + loadBearing;
+    const cleaned = env.sanitizePastedCiphertext(sample);
+    if (!cleaned.endsWith(loadBearing)) throw new Error('load-bearing tail was eaten');
+  });
+
+  test('消毒器：表外字形不被消毒器伪造为可解（真实密文头污染仍须 fail-closed）', async () => {
+    // A real (non-whitelisted) glyph inserted into the header must NOT be sanitized away:
+    // the AEAD fail-closed path has to keep rejecting tampered headers.
+    const glyphs = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(sanCipher)].map(s => s.segment);
+    const tampered = glyphs.slice(0, 12).concat([headerAlphabet[0]], glyphs.slice(12)).join('');
+    const clean = env.sanitizePastedCiphertext(tampered);
+    if (clean !== tampered) throw new Error('sanitizer removed a real glyph (must only strip controls)');
+    let threw = false;
+    try { await pipelineDecrypt(clean, 'pw-sanitize'); } catch (e) { threw = true; }
+    if (!threw) throw new Error('tampered header must fail closed');
+  });
+
+  test('加密侧对称消毒：文本含控制符时产物=干净文本产物（字节级恒等）', async () => {
+    // Same input, one copy wrapped in invisible controls => byte-identical ciphertext.
+    const base = {
+      password: 'pw-sym', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      salt: fromHex('11223344556677889900AABBCCDDEEFF'), iv: fromHex('0102030405060708090A0B0C'),
+      filename: 'sym.txt',
+    };
+    const clean = await pipelineEncrypt({ ...base, text: '  hello world\n' });
+    const dirty = await pipelineEncrypt({ ...base, text: FMT.BOM + FMT.ZWSP + '  hello world\n' + FMT.WJ });
+    if (clean.cipherText !== dirty.cipherText) {
+      throw new Error('encrypt-side sanitizing is not applied symmetrically');
+    }
+    // The strip must NEVER trim: user text keeps every real leading/trailing space.
+    const wsA = await pipelineEncrypt({ ...base, text: '  spaced  ' });
+    const wsB = await pipelineEncrypt({ ...base, text: 'spaced' });
+    if (wsA.cipherText === wsB.cipherText) {
+      throw new Error('leading/trailing whitespace in text was trimmed (data loss!)');
+    }
   });
 
   // 顺序执行（worker 是单实例，避免并发串扰）

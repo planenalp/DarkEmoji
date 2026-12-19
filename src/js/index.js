@@ -4054,7 +4054,11 @@ actionBtn.addEventListener('click', async () => { // Make the handler async
                 return; // stop further actions
             }
         } else {
-            inputContentForParamExtraction = inputText.value;
+            // Sanitize the pasted ciphertext before the 24-glyph header parse (see
+            // sanitizePastedCiphertext in emojiCipher.js): a rich text editor (Bilibili,
+            // OneNote, Word...) can prefix invisible formatting controls (a leading U+200B
+            // was the real-world case) which shift the header and break parameter extraction.
+            inputContentForParamExtraction = sanitizePastedCiphertext(inputText.value);
             // Progress to 3%: using input text directly, skip decoding
             updateProgress(3, 'Using text input');
         }
