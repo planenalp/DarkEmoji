@@ -4,6 +4,8 @@ Turn text and files into a long string of emoji — right in your browser. Zero 
 
 **Live site: <https://darkemoji.com>**
 
+The full technical walkthrough lives on the in-site **About** page (6 languages).
+
 ## Features
 
 - **Two ciphers, both authenticated (AEAD)**: AES-256-GCM (default) or ChaCha20-Poly1305. A tampered ciphertext or a wrong password fails loudly instead of silently returning garbage.
@@ -23,10 +25,6 @@ Turn text and files into a long string of emoji — right in your browser. Zero 
 
 Encryption and decryption happen entirely in your browser. There is no account, no analytics, no server component, and no telemetry. The only site-owned storage is two preferences (language, theme) in `localStorage`.
 
-## Format & compatibility
-
-The project is in its initial launch phase: the container format may still evolve with feature updates, so older ciphertexts are not guaranteed to decrypt with newer versions yet. Long-term backward compatibility and format versioning will be locked in after the format stabilizes. See the in-site **About** page for a full technical walkthrough (6 languages).
-
 ## Browser support
 
 Any modern evergreen browser (Chrome / Edge / Firefox / Safari). Argon2id with 1024/2048 MB is best used on desktop-class machines; mobile OSes may reclaim that much memory mid-run.
@@ -44,6 +42,8 @@ Released under the [MIT License](LICENSE). Vendored third-party libraries keep t
 把文本 / 文件加密成一串 Emoji 的纯前端工具。零后端、零上传，密钥只在你自己的浏览器里。
 
 **在线站点：<https://darkemoji.com>**
+
+完整的技术原理与安全说明请见站内 **About** 页（支持 6 种语言）。
 
 ## 功能特性
 
@@ -63,10 +63,6 @@ Released under the [MIT License](LICENSE). Vendored third-party libraries keep t
 ## 隐私说明
 
 加解密全程在你自己的浏览器内完成：没有账号、没有统计、没有服务端、没有数据上报。站点自身只使用 `localStorage` 保存两项偏好（语言、主题）。
-
-## 格式与兼容
-
-当前处于初始建站阶段：加密格式会随功能演进升级，旧版本密文暂不保证兼容；格式稳定后会补上长期向后兼容与格式版本化。完整的技术原理与安全说明请见站内 **About** 页（支持 6 种语言）。
 
 ## 浏览器支持
 
