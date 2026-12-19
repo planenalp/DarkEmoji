@@ -4621,8 +4621,15 @@ document.addEventListener('DOMContentLoaded', () => {
 // drops to ~51% mid-switch). A cross-fade composites two full-contrast
 // snapshots, so contrast never collapses. Browsers without the API get an
 // instant switch, which also has no flicker.
+function updateThemeColorMeta(dark) {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', dark ? '#000000' : '#face64');
+}
 function applyThemeAttribute(dark) {
-    const set = () => document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    const set = () => {
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        updateThemeColorMeta(dark);
+    };
     if (document.startViewTransition) {
         const vt = document.startViewTransition(() => {
             document.documentElement.classList.add('theme-bypass');
@@ -4663,6 +4670,7 @@ if (window.matchMedia) {
 
 // Initialize theme
 document.documentElement.setAttribute('data-theme', isDarkTheme ? 'dark' : 'light');
+updateThemeColorMeta(isDarkTheme);
 
 // Let non-native clickable elements with tabindex="0" + role="button" respond to Enter/Space
 document.addEventListener('keydown', (e) => {

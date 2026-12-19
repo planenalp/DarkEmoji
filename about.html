@@ -6,7 +6,7 @@
     <!-- CSP: same-origin assets and the bundled WebAssembly only.
          The inline bootstrap script is allowed by its sha256 hash — recompute it if that script changes.
          frame-ancestors is ignored in meta; it would need a response header. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-IlHyGRyauxB+vCucIjBzTQ556CFZap8upU3Ov8Bl8lU='; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-/AW/THUWREcrRrOuolKg81Kgw2uyIAjbDoSHyrAhP9Q='; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'">
     <title>About · DarkEmoji</title>
     <meta name="description" content="How DarkEmoji works: the client-side encryption pipeline, key derivation options, security model, privacy policy and disclaimer — full source under MIT.">
     <link rel="canonical" href="https://darkemoji.com/about.html">
@@ -27,6 +27,7 @@
     <meta name="color-scheme" content="light dark">
     <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
     <link rel="manifest" href="site.webmanifest">
+    <meta name="theme-color" content="#000000">
     <script>
         // Theme bootstrap: stored user choice wins; otherwise follow the system
         // preference, defaulting to dark.
@@ -35,6 +36,8 @@
             var dark = stored ? stored !== 'light'
                 : !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
             document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', dark ? '#000000' : '#face64');
         })();
         // Keep the body hidden until about.js has translated it (see the
         // html.i18n-boot rule in index.css), plus a 3s failsafe release.
@@ -49,6 +52,20 @@
             html.i18n-boot body { visibility: visible; }
         </style>
     </noscript>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      "name": "About · DarkEmoji",
+      "url": "https://darkemoji.com/about.html",
+      "description": "How DarkEmoji works: the client-side encryption pipeline, key derivation options, security model, privacy policy and disclaimer — full source under MIT.",
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "DarkEmoji",
+        "url": "https://darkemoji.com/"
+      }
+    }
+    </script>
     <link rel="stylesheet" href="src/css/index.css">
     <link rel="stylesheet" href="src/css/about.css">
 </head>

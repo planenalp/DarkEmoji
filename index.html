@@ -6,12 +6,13 @@
     <!-- CSP: same-origin assets, blob workers and the bundled WebAssembly only.
          The inline bootstrap script is allowed by its sha256 hash — recompute it if that script changes.
          frame-ancestors is ignored in meta; it would need a response header. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-O298pHducPhVRnmlN/HG9SeLz9dxevBV49NWJ8XhVQQ='; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-ON60lqb9Ztntm3Z1rN3ZJq5JU/Vc47LyqdwBV0Zdvos='; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'">
     <!-- Let the browser pick its pre-paint canvas color per system theme,
          so no dark/light flash before our stylesheet loads. -->
     <meta name="color-scheme" content="light dark">
     <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
     <link rel="manifest" href="site.webmanifest">
+    <meta name="theme-color" content="#000000">
     <title>DarkEmoji</title>
     <meta name="description" content="Turn text and files into emoji ciphertext — entirely in your browser. AES-256-GCM or ChaCha20-Poly1305, PBKDF2 or Argon2id, zero upload, MIT licensed.">
     <link rel="canonical" href="https://darkemoji.com/">
@@ -38,6 +39,8 @@
             var dark = stored ? stored !== 'light'
                 : !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
             document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', dark ? '#000000' : '#face64');
         })();
         // Keep the body hidden until language.js has translated it (see the
         // html.i18n-boot rule in index.css), so the English placeholder text
@@ -55,6 +58,25 @@
             html.i18n-boot body { visibility: visible; }
         </style>
     </noscript>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "DarkEmoji",
+      "url": "https://darkemoji.com/",
+      "description": "Turn text and files into emoji ciphertext — entirely in your browser. AES-256-GCM or ChaCha20-Poly1305, PBKDF2 or Argon2id, zero upload, MIT licensed.",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "Any modern web browser",
+      "browserRequirements": "Requires JavaScript and WebAssembly",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "license": "https://github.com/planenalp/DarkEmoji/blob/main/LICENSE"
+    }
+    </script>
     <link rel="stylesheet" href="src/css/index.css">
 </head>
 <body>
