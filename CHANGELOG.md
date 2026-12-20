@@ -3,6 +3,17 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 信封 vN 不是软件发布版本（「信封 vN」= 密文格式号，写在密文头部第 1 个字节）；软件当前正式版本为 v1.0（产品版本号，与格式号无关）。
 
+## 2026-12-20 · 第三十次推送（08:2x，v1.0 修订 5 —— PBKDF2 档位重构与信封 v9）
+
+**v1.0 第五次同日修订（含格式变更）：PBKDF2 彻底移除 100k → 500k/1M/5M/10M/50M/100M，Custom 首次默认 500k，100M 列入高成本档；Argon2id 内存标题精简为 Memory (MB, t=3)；信封 v8 → v9（v8 及更早密文全部作废）；`v1.0` 标签与 Release 再次平移，`DarkEmoji-v1.0.zip` 重传**
+
+- **⚠ 格式变更：信封 v8 → v9**（`ENVELOPE_VERSION = 0x09`；`NO_PASSWORD_SECRET = envelope-v9`；worker AAD 版本字节 `0x09`；`worker-sources.js` 重建）：PBKDF2 迭代档位映射删除 100k（原槽位 0），现为 `500k(0) / 1M(1) / 5M(2) / 10M(3) / 50M(4) / 100M(5)`；不再兼容旧密文——**所有旧 v8 及更早密文在头部校验阶段被明确拒绝**（按用户「彻底移除 100k、不考虑兼容性」决定）。`vectors.json` 经 `--gen` 重算（meta envelopeVersion 9、e2e iterations 500000、header iterationIndex 1）。
+- **PBKDF2 档位调整（`0e39e87`、`93291f8`）**：界面由 `100k/500k/1M/5M/10M/50M` 改为 `500k/1M/5M/10M/50M/100M`；Custom 首次默认由 100k 改为 **500k**（+ Base64 + v4.0），Standard 仍为 1M；`100M` 与 `50M` 同列高成本档（不做实时预览/后台校准，只显示算术预测 + 「迭代次数极高，加解密耗时较长」提示；预测约 12 秒，首次真跑后按本机实测校准）。
+- **KDF 内存标题精简（`e64cba1`）**：六语言 `optionArgon2MemLabel` 由「Argon2id Memory (MB, t=3)」改为「Memory (MB, t=3)」（内存（MB，t=3）/ 記憶體（MB，t=3）/ メモリ (MB, t=3) / 메모리 (MB, t=3) / Память (MB, t=3)）；About `optIter` 六语言前缀同步。
+- **About / README（六语言 / 中英）**：PBKDF2 范围 → 500k–100M；高成本档说明改为「最重的四个 KDF 档位（Argon2id 1024/2048 MB 与 PBKDF2 50M/100M）」；`optIter` 示例耗时更新为 `500k ≈ 0.05s、1M ≈ 0.1s、50M ≈ 5s、100M ≈ 10s`；产品/文案/测试中已无 100k 残留。
+- **验证**：回归 **46/46**（测试样例统一 100k→500k、forge 默认同步、header 向量 index 2→1、拒绝测试改为 v8(0x08) 拒绝 / 0x09 接受、新增 PBKDF2-100M 提取用例；约 33 秒）；`node --check` 8/8；`build_emoji.py` 幂等；无头 Chrome 三页全 200 / 0 异常（档位按钮 `500k…100M`、初始 1M、Custom 500k、100M 预测约 0:12 + 警告；About 文案渲染正常）；上线前审计第六轮 PASS WITH WARNINGS（BLOCKER 0；报告与隔离清单仅本地 `docs/`，无新增隔离项）。
+
+
 ## 2026-12-20 · 第二十九次推送（07:3x，v1.0 修订 4 —— 404 主题模式与全站同步，版本仍为 v1.0）
 
 **v1.0 第四次同日修订：404 页主题不再随机——与主页/About 同规则（手动存储优先、否则系统偏好、默认深色），点击空白切换并持久化同一 `localStorage.theme`，无手动选择时实时跟随系统，跨标签同步，`meta theme-color` 联动；`v1.0` 标签与 Release 再次平移，`DarkEmoji-v1.0.zip` 重传（源码 zip/tar.gz 仍由 GitHub 自动生成）**
