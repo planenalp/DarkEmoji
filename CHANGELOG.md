@@ -3,6 +3,16 @@
 > 记录每次推送到 GitHub 的改动。约定：每次 `git push` 前，在顶部追加一段「本次改动」再一起提交。
 > 信封 vN 不是软件发布版本（「信封 vN」= 密文格式号，写在密文头部第 1 个字节）；软件当前正式版本为 v1.0（产品版本号，与格式号无关）。
 
+## 2026-12-20 · 第三十二次推送（10:3x，v1.0 修订 7 —— 回主页链接改用站点根路径，版本仍为 v1.0）
+
+**v1.0 第七次同日修订：从 About 页（顶部标题、底部图标）与 404 页（中央图标）返回主页后，地址栏由 `https://darkemoji.com/index.html` 变为规范形式 `https://darkemoji.com/`；顺带修掉 404 在非根路径下点 Logo 弹回 404 的潜伏缺陷；`v1.0` 标签与 Release 再次平移，`DarkEmoji-v1.0.zip` 重传（源码 zip/tar.gz 仍由 GitHub 自动生成）**
+
+- **⚠ 格式：信封 v9 保持不变**（`ENVELOPE_VERSION=0x09`；`vectors.json` 零差异）。软件版本仍为 **v1.0**（页脚/README/头注未变）；`c825bbe` 算入 v1.0，`v1.0` tag 与 GitHub Release 同步平移至本次提交，附件重建替换。
+- **回主页地址栏回到规范根路径（`c825bbe`）**：About 顶部标题的点击跳转、About 底部图标 `#backBtn` 与 404 中央图标 `#logoLink` 的 `href` 原为相对路径 `index.html`，浏览器据此显示 `darkemoji.com/index.html`。现于 http(s) 下统一指向站点根 `/`（`about.js` 派生 `homeHref` 供标题与 `#backBtn` 共用；`404.html` 在脚本内给 `#logoLink` 设 `/`），与 `index.html` 早已声明的 `<link rel="canonical" href="https://darkemoji.com/">` 一致——两个 URL 服用的本就是同一份 `index.html`，内容、SEO 与既有外链均无差异。`file://`（双击下载包本地打开）保持 `index.html`，因该场景下 `/` 会指向磁盘根目录。404 内联脚本内容变动后按规则重算 `sha256`（`lxAPR1mr…`）并同步 CSP。
+- **顺带修掉 404 潜伏缺陷**：404 会替任意不存在的路径出页且地址栏 URL 保持不变（如 `darkemoji.com/xxx`），旧相对链接在该情形解析为 `/xxx/index.html`，点 Logo 会弹回 404 页；改为绝对根路径后正常回主页。
+- **验证**：无头 Chrome **14/14**——http(s) 下 `#backBtn` / `#aboutTitle` / `#logoLink` 三处点击后 `location.pathname` 均为 `/` 且主页已挂载、嵌套路径 `/some/deep/path` 的 404 Logo 解析到站点根并落 `/`、404 点空白换主题照旧触发且不导航；`file://` 下三处 `href` 保持 `index.html` 并打开 `/index.html`；0 异常、0 CSP 违规。`node --check` 通过、404 两段内联脚本哈希 2/2 匹配 CSP、回归 **46/46**。回归清单新增 **C12**（总数 60，全部正常/已修复）；上线前审计第七轮未跑（改动仅两文件、无格式面影响）。
+
+
 ## 2026-12-20 · 第三十一次推送（08:3x，v1.0 修订 6 —— 日语 About 链接翻译修正，版本仍为 v1.0）
 
 **v1.0 第六次同日修订：修正日语界面底部 About 链接仍显示英文 `About` 的漏翻（主页与 About 页两处，改为「概要」）；审计规范 Phase 1 补上跨语言同值扫描与逐语言渲染抽检；`v1.0` 标签与 Release 再次平移，`DarkEmoji-v1.0.zip` 重传**
