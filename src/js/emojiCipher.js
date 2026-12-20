@@ -6,12 +6,9 @@ const optionAlgorithmSelectionMap = {
   'ChaCha20-Poly1305': 'ChaCha20-Poly1305'
 };
 
-// Order matters: the array index is what the v8 header stores (iterationIndex),
-// so existing entries must never be removed or reordered. 100k stays as the
-// hidden legacy slot 0 (no longer offered in the UI) so existing ciphertexts
-// still decrypt; new tiers are appended at the end only.
+// Order matters: the array index is what the header stores (iterationIndex).
+// Envelope v9 lists 500k..100M as the PBKDF2 iteration tiers.
 const optionIterationsCountMap = {
-  'Iterations-100k': 100000,
   'Iterations-500k': 500000,
   'Iterations-1M': 1000000,
   'Iterations-5M': 5000000,
@@ -33,27 +30,27 @@ const optionBaseValueMap = {
 
   
 
-// ======== Envelope v8 header ========
+// ======== Envelope v9 header ========
 // Ciphertext = [public header: 24 glyphs][body: BaseN glyphs from the public cost alphabet]
 // The header is a fixed 30 bytes (240 bits = exactly 24 Base1024 glyphs), encoded with the frozen
 // header alphabet (assets/emoji/header-alphabet.json). Byte layout:
 //   [0..15] 16-byte random salt (kept plaintext)   [16..29] 14 field bytes XOR-masked by a salt-derived stream
-// Fields (after unmasking): magic 0xDE, version 0x08, flags (bit0 = has password), algorithm,
+// Fields (after unmasking): magic 0xDE, version 0x09, flags (bit0 = has password), algorithm,
 //   iteration, base, emoji-version, KDF tiers, bodyLength (uint48 little-endian).
 // v8 bodyLength semantics: total plaintext payload length (compressed stream incl. the 3-byte
 //   method marker, excluding IV and per-segment tags). Segment size (1 MiB) is a protocol constant
 //   implied by the version byte, so ciphertext total length = 12 + ceil(bodyLength/1MiB)*16 + bodyLength.
 // The header is not secret, but its tier bytes are folded into the KDF salt: tampering any field
-// derives a different key and fails AEAD. No backward compatibility (by design): any version != 0x08,
+// derives a different key and fails AEAD. No backward compatibility (by design): any version != 0x09,
 const ENVELOPE_MAGIC_HI = 0xDE;
-const ENVELOPE_VERSION = 0x08;
+const ENVELOPE_VERSION = 0x09;
 const ENVELOPE_HEADER_BYTES = 30;
 const ENVELOPE_HEADER_BASE = 1024;
 const ENVELOPE_HEADER_BITS_PER_CHAR = 10;
 const ENVELOPE_HEADER_CHARS = Math.ceil((ENVELOPE_HEADER_BYTES * 8) / ENVELOPE_HEADER_BITS_PER_CHAR); // 24
 // non-zero flags high bits, or unknown KDF tier is rejected. Full spec: notes/格式冻结与测试向量.md
 const ENVELOPE_HEADER_ALPHABET_KEY = 'header-alphabet';
-const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v8|no-password';
+const NO_PASSWORD_SECRET = 'DarkEmoji|envelope-v9|no-password';
 
 const ENVELOPE_ALGORITHM_KEYS = Object.keys(optionAlgorithmSelectionMap);
 const ENVELOPE_ITERATION_KEYS = Object.keys(optionIterationsCountMap);

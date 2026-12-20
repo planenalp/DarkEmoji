@@ -4,13 +4,13 @@
       "salt": "0f0e0d0c0b0a09080706050403020100",
       "hasPassword": true,
       "algorithmIndex": 0,
-      "iterationIndex": 2,
+      "iterationIndex": 1,
       "baseIndex": 5,
       "versionIndex": 8,
       "kdfIndex": 0,
       "bodyLength": 1234
     },
-    "glyphs": "🚴🍶😜❄️♑🥋🔣🕢1️⃣🌫️🆖🔣🍥🌥️8️⃣☝🏻🥀🗨️🏘️🎡🥄🍏🌀🖨️"
+    "glyphs": "🚴🍶😜❄️♑🥋🔣🕢1️⃣🌫️🆖🔣🍥🌥️⏮️☝🏻🖤🗨️🏘️🎡🥄🍏🌀🖨️"
   },
   "envelopeMaskStream": "35f876fd2ed807e48cdcba6736ea",
   "alphabets": [
@@ -319,7 +319,7 @@
       "id": "aes-1024-v12",
       "password": "correct-horse-battery-staple",
       "algorithm": "AES-256-GCM",
-      "iterations": 100000,
+      "iterations": 500000,
       "baseN": 1024,
       "versionKey": "Emoji-v12.0",
       "salt": "0f0e0d0c0b0a09080706050403020100",
@@ -327,13 +327,13 @@
       "filename": "hello.txt",
       "text": "DarkEmoji deterministic vector #1 (incompressible-ish)",
       "compression": "none",
-      "ciphertext": "🚴🍶😜❄️♑🥋🔣🕢1️⃣🌫️🆖🔣🍥🌥️8️⃣☝🏻🤣📿➿♍〽️🍏🌀🖨️❌🍘🔭⏳♿🈸🏇🚻⏫⏬🕡🏮🤟🌼🌯🍏🚃🧤🚻🐆🌹📳🎄🥗😾🥌🥧🍿🤠📩🍑🔽👏📂🍱💉😆🏉🥺🚗😕🐝🥶🌓👳⚪😬🔨🚷😷🍛🚑🧎🎱🤷🔒🗽📆🚝😵🔘🥬🐤🧐🧤🥽👇🤚💋🎋🦒🏊📖🛐😷🚿🧬🧅"
+      "ciphertext": "🚴🍶😜❄️♑🥋🔣🕢1️⃣🌫️🆖🔣🍥🌥️⏮️☝🏻🤣📿➿♍〽️🍏🌀🖨️❌🍘🔭⏳♿🈸🏇🚻⏫♉💛💾🙏🏤😩💴🏓👆🌹🥻🚱🤪👨🏈📦🕒🏸😻💁🛫💇🌎🥅🦔🌖🎵⭕🍀🛬♊🤥🦑👦👑🎁💱🔶😚⛵🧳✊😅🏃💮👺📑🏆⚡🐧📄🌒🤫🆑🏥🐹🦒🕍🚝🤫🚺✅📨🥬🦛🍝👕🤓🧧"
     },
     {
       "id": "chacha-64-v4",
       "password": "Tr0ub4dor&3",
       "algorithm": "ChaCha20-Poly1305",
-      "iterations": 100000,
+      "iterations": 500000,
       "baseN": 64,
       "versionKey": "Emoji-v4.0",
       "salt": "1112131415161718191a1b1c1d1e1f20",
@@ -341,13 +341,13 @@
       "filename": "note.txt",
       "text": "DarkEmoji deterministic vector #2",
       "compression": "none",
-      "ciphertext": "🍦🗣️🈺🤘✈️🚛🤰☦️🌪️♐☮️🔐🕘☯️🥝🛑💀😥🎻🍷🍵💋🐋🚖⏬♍♌♏⏫⛎⏫♌⏪❕⬜♉⏪⌚❌☔♏➰⛵✋⛺➖❓⬛⚽⏪⚪♈⚪⚓♑♏❕♐⚫♐♊⛲♑⭕⬜⚪❗❔♿✨♉🃏⬛❓⛲⚾➰♊⬛⛎♓✨❕✊♌❓☕⛽⛵⚾❌✋⛄✅♊♿❕◽♈❓⚾♿⏬⌛♊✋✨🀄🃏⌚➰✋❗♐⛲🃏⛲♏🆎♋⛲⚪➖♎"
+      "ciphertext": "🍦🗣️🈺🤘✈️🚛🤰☦️🌪️♐☮️🔐🕘☯️〰️🛑💀😥🎻🍷🍵💋🐋🚖⏬♍♌♏⏫⛎⏫♌⏪❕⬜♉⏪⌚❌☔❎⌛⚽⛄❕❗❎⏳⏪🆒⛵🆑♒♍♌⛵⏫❗✅⬜❓♉♐♒🆒⭐♑⛵♑🆒✊⬜⛅⏬➿⭕➖⛲⌛🆎⚡♌♈⚪✨➰♋♒♓♎✅❗⛲⛵🃏⛽◽⛄⛅⛪⚡➰♈⏳⛄♏⬜✋◽❗✨⏬❗✊♍⚫⛄⚽❎⭕♒⚫♑⬜"
     },
     {
       "id": "nopassword-aes-1024-v12",
       "password": "",
       "algorithm": "AES-256-GCM",
-      "iterations": 100000,
+      "iterations": 500000,
       "baseN": 1024,
       "versionKey": "Emoji-v12.0",
       "salt": "2122232425262728292a2b2c2d2e2f30",
@@ -355,12 +355,12 @@
       "filename": "public.txt",
       "text": "DarkEmoji deterministic vector #3 (no password)",
       "compression": "none",
-      "ciphertext": "🚀🦐♍🍮🚕🛬🕝⛪⛩️🔬🍈🕦🆖👐🔙🚨⬇️0️⃣🙂⚜️🎊🚫🚋‼️🍤😪🔵⛽🍐🔽🏓🟧🌼📴👠🌐🔊🎁😟💈💮👲🏮🤒📍💄🚯🛅🌝💬😎🚲🥶🏸🥎💠🕑🟦🍄🉑🍈🐾🐅🎡😛🦸🛃🥈🆔🧣🚾🍱🔙🕢📰😙💶🐖🆗🛷📊📴♎🍭🥑⛅😬🔑🌇🐚👾🐩🧭🦾💽💭🛴"
+      "ciphertext": "🚀🦐♍🍮🚕🛬🕝⛪⛩️🔬🍈🕦🆖👐🍣🚨⬇️0️⃣🙂⚜️🎊🚫🚋‼️🍤😪🔵⛽🍐🔽🏓🟧🌼📮👷🦊🟤🐱👑😡🍣👽🎇🔅🚄👬🎉⏩🎥🐍⏰😾🐡👗😦🍫🦄🤞🛐🥅♓👽🛂🥢👘🍠😦🚚🌙🥫👍🚒🐸💽🤡🍿💒🕍🍛👝🤏🙏🚰🕙🤔🏀➕👄🔵🛹🦩🍌🍯🕑🥉⏬🐓"
     }
   ],
   "meta": {
-    "generatedAt": "2026-12-18T18:34:24.417Z",
-    "envelopeVersion": 8,
+    "generatedAt": "2026-12-20T00:19:39.919Z",
+    "envelopeVersion": 9,
     "note": "冻结向量：由 --gen 从当前实现生成。修改格式前必须同步更新本文件并在 CHANGELOG 说明。"
   }
 }

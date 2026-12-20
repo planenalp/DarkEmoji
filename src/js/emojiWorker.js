@@ -222,12 +222,12 @@ async function __coopYield() {
 }
 
 
-// ======== Envelope v8: segmented AEAD, one streaming pipeline for every size ========
+// ======== Envelope v9: segmented AEAD, one streaming pipeline for every size ========
 // Body byte stream = [12B random base IV][seg0 ct||tag][seg1 ct||tag] ... [segN-1 ct||tag]
 // Each segment carries at most V8_SEGMENT_BYTES of *compressed plaintext* and its own 16B tag.
 // Nonce = baseIV[0..7] || uint32-LE segment index (12 bytes): 8 random prefix bytes + 4-byte index
 // (index cap 2^32 segments x 1 MiB = 4 PiB, far beyond the uint48 bodyLength field).
-// AAD = [0xDE, 0x08] || baseIV[0..7] || uint32-LE segment index || isFinal flag || flags byte ||
+// AAD = [0xDE, 0x09] || baseIV[0..7] || uint32-LE segment index || isFinal flag || flags byte ||
 //       bodyLength uint48-LE (final segment only; zero on every earlier segment)  => 22 bytes
 // Binds every segment to its exact position, to the stream end, to the has-password flag and - on
 // the final segment - to the declared body length, so any header field tamper fails authentication
@@ -250,7 +250,7 @@ function v8SegmentNonce(baseIv, segIdx) {
 function v8SegmentAad(baseIv, segIdx, isFinal, flags, finalBodyLength) {
   const a = new Uint8Array(V8_AAD_BYTES);
   a[0] = 0xDE;
-  a[1] = 0x08;
+  a[1] = 0x09;
   a.set(baseIv.subarray(0, 8), 2);
   const dv = new DataView(a.buffer);
   dv.setUint32(10, segIdx, true);
@@ -665,7 +665,7 @@ async function deriveKeyPBKDF2(password, saltString, iterations, saltBytes) {
     throw new Error('PBKDF2 salt must not be empty');
   }
   
-  // Defensive iteration cap: normally iterations come from fixed options (up to 50M);
+  // Defensive iteration cap: normally iterations come from fixed options (up to 100M);
   // this guards against an abnormal/tampered absurd value freezing the browser.
   const PBKDF2_MAX_ITERATIONS = 100000000;
   if (!Number.isFinite(iterations) || iterations <= 0 || iterations > PBKDF2_MAX_ITERATIONS) {
@@ -883,7 +883,7 @@ function jsChaChaDecrypt(ciphertext, key, nonce, aad) {
 // monolithic encryptData/decryptData were retired with envelope v7: every size now runs through
 // prepareCipher + the streaming sessions below.
 
-// ======== Envelope v8 streaming sessions ========
+// ======== Envelope v9 streaming sessions ========
 // One pipeline for every size: the main thread calls Init, then Feed(s), then Final.
 // A small input is simply "one Feed". There is no second path.
 
@@ -926,7 +926,7 @@ async function buildEncryptSession(data) {
   containerHeader[2] = (nameBytes.length >>> 8) & 0xFF;
   containerHeader.set(nameBytes, 3);
 
-  // Compression policy (v7.1 semantics on the v8 format):
+  // Compression policy (v7.1 semantics on the v9 format):
   //  - method 0 (whitelist hint from the UI): raw stream, decided up front.
   //  - method 2: "compress only if it pays". The first V8_PROBE_LIMIT bytes are buffered; when
   //    they are complete (overflow or finalize) they are deflated once as a probe. If the probe
@@ -1464,7 +1464,7 @@ self.onmessage = async function(e) {
       }, [cipherKey]);
     }
 
-    // ======== Envelope v8: streaming encrypt (one pipeline, every size) ========
+    // ======== Envelope v9: streaming encrypt (one pipeline, every size) ========
 
     else if (data.task === 'encryptStreamInit') {
       try {
@@ -1510,7 +1510,7 @@ self.onmessage = async function(e) {
       return;
     }
 
-    // ======== Envelope v8: streaming decrypt (same pipeline, glyphs in) ========
+    // ======== Envelope v9: streaming decrypt (same pipeline, glyphs in) ========
 
     else if (data.task === 'decryptStreamInit') {
       try {

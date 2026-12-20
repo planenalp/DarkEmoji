@@ -103,8 +103,8 @@ const OPTIMAL_EMOJI_FOR_BASE = {
 // ======== Presets: the three top buttons Standard / Max / Custom ========
 const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base1024', emoji: 'Emoji-v12.0' };
 const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-2048', encode: 'Base1024', emoji: 'Emoji-v12.0' };
-// Custom's first-click defaults: AES + PBKDF2 1M + Base64 + Emoji v4.0; afterwards the last custom selection is remembered
-const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base64', emoji: 'Emoji-v4.0' };
+// Custom's first-click defaults: AES + PBKDF2 500k + Base64 + Emoji v4.0; afterwards the last custom selection is remembered
+const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-500k', argon2Mem: 'Argon2id-64', encode: 'Base64', emoji: 'Emoji-v4.0' };
 let activePreset = 'standard'; // 'standard' | 'max' | 'custom'
 let customSnapshot = null;
 
@@ -1912,7 +1912,7 @@ outputButtons.copy.addEventListener('click', async () => {
             }
 
             // Check whether chunked handling is needed
-            const isLargeContent = textToCopy.length > 100000; // over 100k chars counts as large
+            const isLargeContent = textToCopy.length > 100000; // over 100000 chars counts as large
             
             // Check for a processed Blob cache
             let cachedBlob = outputCache.getProcessedBlob();

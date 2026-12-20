@@ -212,7 +212,7 @@ async function pipelineDecrypt(cipherText, password) {
 // 但 KDF 链与 pipelineDecrypt 完全一致（password+salt → cipherKey），保证可解。
 // Base256（1 字节 = 1 字形）时密文字节与字形一一对应，分段边界可精确操纵。
 // 返回 { cipherText, segRanges }（segRanges[i] = {start, end} 为该密文段在 cipherText 中的字形区间）
-async function forgeCipher({ password, algorithm = 'AES-256-GCM', iterations = 100000, baseN = 256, versionKey = 'Emoji-v12.0', salt, filename = 'c.bin', content, method = 0, finalIsFinalOverride }) {
+async function forgeCipher({ password, algorithm = 'AES-256-GCM', iterations = 500000, baseN = 256, versionKey = 'Emoji-v12.0', salt, filename = 'c.bin', content, method = 0, finalIsFinalOverride }) {
   const emojiLibrary = loadLib(versionKey);
   if (emojiLibrary.length < baseN) throw new Error('forge: library smaller than baseN');
   const algoIndex = env.ENVELOPE_ALGORITHM_KEYS.indexOf(algorithm);
@@ -253,7 +253,7 @@ async function forgeCipher({ password, algorithm = 'AES-256-GCM', iterations = 1
     new DataView(nonce.buffer).setUint32(8, i, true);
     const isFinal = (finalIsFinalOverride !== undefined && i === N - 1) ? finalIsFinalOverride : (i === N - 1);
     const aad = new Uint8Array(22);
-    aad[0] = 0xDE; aad[1] = 0x08; aad.set(ivB.subarray(0, 8), 2);
+    aad[0] = 0xDE; aad[1] = 0x09; aad.set(ivB.subarray(0, 8), 2);
     new DataView(aad.buffer).setUint32(10, i, true);
     aad[14] = isFinal ? 1 : 0;
     aad[15] = hasPassword ? 1 : 0;
@@ -352,7 +352,7 @@ async function main() {
   // ============ 2) 冻结向量（vectors.json） ============
   const headerParams = {
     salt: '0f0e0d0c0b0a09080706050403020100',
-    hasPassword: true, algorithmIndex: 0, iterationIndex: 2, baseIndex: 5, versionIndex: 8, kdfIndex: 0, bodyLength: 1234,
+    hasPassword: true, algorithmIndex: 0, iterationIndex: 1, baseIndex: 5, versionIndex: 8, kdfIndex: 0, bodyLength: 1234,
   };
 
   test('信封头：固定盐 → 固定 24 字形（冻结）', async () => {
@@ -407,19 +407,19 @@ async function main() {
   const e2eCases = [
     {
       id: 'aes-1024-v12', password: 'correct-horse-battery-staple',
-      algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: '0f0e0d0c0b0a09080706050403020100', iv: '0b0a09080706050403020100',
       filename: 'hello.txt', text: 'DarkEmoji deterministic vector #1 (incompressible-ish)',
     },
     {
       id: 'chacha-64-v4', password: 'Tr0ub4dor&3',
-      algorithm: 'ChaCha20-Poly1305', iterations: 100000, baseN: 64, versionKey: 'Emoji-v4.0',
+      algorithm: 'ChaCha20-Poly1305', iterations: 500000, baseN: 64, versionKey: 'Emoji-v4.0',
       salt: '1112131415161718191a1b1c1d1e1f20', iv: '1514131211100f0e0d0c0b0a',
       filename: 'note.txt', text: 'DarkEmoji deterministic vector #2',
     },
     {
       id: 'nopassword-aes-1024-v12', password: '',
-      algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: '2122232425262728292a2b2c2d2e2f30', iv: '2b2a29282726252423222120',
       filename: 'public.txt', text: 'DarkEmoji deterministic vector #3 (no password)',
     },
@@ -446,7 +446,7 @@ async function main() {
   // ============ 3) 行为校验 ============
   test('往返：随机盐/iv 加密后能解密还原（文本 + deflate 压缩）', async () => {
     const { cipherText } = await pipelineEncrypt({
-      password: 'pw-1', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-1', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'big.txt', text: 'a'.repeat(20000), method: 2,
     });
@@ -459,7 +459,7 @@ async function main() {
     const binBytes = webcrypto.getRandomValues(new Uint8Array(5000));
     const b64 = Buffer.from(binBytes).toString('base64');
     const { cipherText } = await pipelineEncrypt({
-      password: 'pw-2', algorithm: 'ChaCha20-Poly1305', iterations: 100000, baseN: 256, versionKey: 'Emoji-v5.0',
+      password: 'pw-2', algorithm: 'ChaCha20-Poly1305', iterations: 500000, baseN: 256, versionKey: 'Emoji-v5.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'blob.bin', base64: b64, isBinary: true, method: 2,
     });
@@ -471,7 +471,7 @@ async function main() {
   test('往返：白名单语义 method=0 无压缩 + 解压字段 none', async () => {
     const payload = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64'); // fake png bytes
     const { cipherText, compression } = await pipelineEncrypt({
-      password: 'pw-wl', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-wl', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'photo.png', base64: payload, isBinary: true, method: 0,
     });
@@ -485,7 +485,7 @@ async function main() {
     const rnd = webcrypto.getRandomValues(new Uint8Array(4096));
     const b64 = Buffer.from(rnd).toString('base64');
     const { cipherText, compression } = await pipelineEncrypt({
-      password: 'pw-probe', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-probe', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'noise.bin', base64: b64, isBinary: true, method: 2,
     });
@@ -496,7 +496,7 @@ async function main() {
 
   test('探测保留：可压缩文本 method=2 → 实际 deflate 且往返一致', async () => {
     const { cipherText, compression } = await pipelineEncrypt({
-      password: 'pw-probe2', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-probe2', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'rep.txt', text: 'hello'.repeat(20000), method: 2,
     });
@@ -514,7 +514,7 @@ async function main() {
     Buffer.from(randomBytes(half)).copy(payload, 0);
     const b64 = payload.toString('base64');
     const { cipherText, compression, segments } = await pipelineEncrypt({
-      password: 'pw-probe3', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-probe3', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'big.bin', base64: b64, isBinary: true, method: 2,
     });
@@ -528,7 +528,7 @@ async function main() {
     const payload = new Uint8Array(randomBytes(16 * 1024 * 1024 + 1));
     const b64 = Buffer.from(payload).toString('base64');
     const { cipherText, compression, segments } = await pipelineEncrypt({
-      password: 'pw-probe4', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-probe4', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'big.bin', base64: b64, isBinary: true, method: 2,
     });
@@ -563,7 +563,7 @@ async function main() {
   test('gz 端到端：密文 gzip 后经流式解压完整解密（method=0 文本）', async () => {
     const text = 'DarkEmoji gz end-to-end 🚀 payload line\n'.repeat(8000);
     const { cipherText } = await pipelineEncrypt({
-      password: 'pw-gz-e2e', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-gz-e2e', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'e2e.txt', text, method: 0,
     });
@@ -590,7 +590,7 @@ async function main() {
     const rnd = webcrypto.getRandomValues(new Uint8Array(40000));
     const b64 = Buffer.from(rnd).toString('base64');
     const { cipherText } = await pipelineEncrypt({
-      password: 'pw-sc', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-sc', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'big.bin', base64: b64, isBinary: true, method: 0, sc: scTiny,
     });
@@ -604,7 +604,7 @@ async function main() {
     let threw = '';
     try {
       await pipelineEncrypt({
-        password: 'pw-inj1', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+        password: 'pw-inj1', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
         salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
         filename: 'big.bin', base64: b64, isBinary: true, method: 0,
         sc: { ...scTiny, injectGlyphCorruptionAt: 80 }, // 全检区（前 4096 密文字节内）
@@ -621,7 +621,7 @@ async function main() {
     let encErr = null, cipherText = null;
     try {
       const r = await pipelineEncrypt({
-        password: 'pw-inj2', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+        password: 'pw-inj2', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
         salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
         filename: 'big.bin', base64: b64, isBinary: true, method: 0,
         sc: { ...scTiny, injectGlyphCorruptionAt: 9000 }, // 抽样区中部
@@ -712,7 +712,7 @@ async function main() {
 
   test('空正文：0 字节内容往返（至少一段契约）', async () => {
     const { cipherText } = await pipelineEncrypt({
-      password: 'pw-empty', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 64, versionKey: 'Emoji-v4.0',
+      password: 'pw-empty', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 64, versionKey: 'Emoji-v4.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'empty.txt', text: '', method: 2,
     });
@@ -725,8 +725,7 @@ async function main() {
     // custom combo collapse onto Standard. Drive the REAL extractor across representative tiers.
     const cases = [
       { id: 'Standard',       algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'PBKDF2' },
-      { id: 'Custom-default', algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base64',   versionKey: 'Emoji-v4.0',  kdfKey: 'PBKDF2' },
-      { id: 'Legacy-100k',    algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-100k', baseKey: 'Base64',   versionKey: 'Emoji-v4.0',  kdfKey: 'PBKDF2' },
+      { id: 'Custom-default', algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-500k', baseKey: 'Base64',   versionKey: 'Emoji-v4.0',  kdfKey: 'PBKDF2' },
       { id: 'PBKDF2-100M',    algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-100M', baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'PBKDF2' },
       { id: 'Maximum',        algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'Argon2id-2048' },
       { id: 'Argon-std-like', algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'Argon2id-256' },
@@ -760,7 +759,7 @@ async function main() {
 
   test('篡改检测：改一个正文字形 → 解密必须失败（AEAD）', async () => {
     const { cipherText } = await pipelineEncrypt({
-      password: 'pw-3', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-3', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: fromHex('0f0e0d0c0b0a09080706050403020100'), iv: fromHex('0b0a09080706050403020100'),
       filename: 't.txt', text: 'tamper me',
     });
@@ -777,7 +776,7 @@ async function main() {
 
   test('错误密码 → 解密失败', async () => {
     const { cipherText } = await pipelineEncrypt({
-      password: 'correct', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'correct', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 't.txt', text: 'secret',
     });
@@ -788,7 +787,7 @@ async function main() {
 
   test('无密码密文：空密码可解，正文内容正确', async () => {
     const { cipherText } = await pipelineEncrypt({
-      password: '', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: '', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: webcrypto.getRandomValues(new Uint8Array(16)), iv: webcrypto.getRandomValues(new Uint8Array(12)),
       filename: 'pub.txt', text: 'not secret',
     });
@@ -798,21 +797,21 @@ async function main() {
     assertEq(res.content, 'not secret', 'no-password content');
   });
 
-  test('头字段拒绝：版本不是 0x08（v7 密文）→ null，0x08 正常解码', async () => {
+  test('头字段拒绝：版本不是 0x09（v8 密文）→ null，0x09 正常解码', async () => {
     const salt = fromHex(headerParams.salt);
     const good = env.buildEnvelopeHeaderBytes({ ...headerParams, salt });
     const goodGlyphs = env.encodeEnvelopeHeader(good, headerAlphabet);
     const decoded = env.decodeEnvelopeHeader(goodGlyphs, headerAlphabet);
-    if (decoded === null) throw new Error('legal v8 header rejected');
-    // 手工构造 v7 头（version=0x07）：解码必须返回 null（明确不兼容，不静默）
+    if (decoded === null) throw new Error('legal v9 header rejected');
+    // 手工构造 v8 头（version=0x08）：解码必须返回 null（明确不兼容，不静默）
     const fields = new Uint8Array(14);
-    fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = 0x07; fields[2] = 1;
+    fields[0] = env.ENVELOPE_MAGIC_HI; fields[1] = 0x08; fields[2] = 1;
     const bytes = new Uint8Array(30);
     bytes.set(salt, 0);
     for (let i = 0; i < 14; i++) bytes[16 + i] = fields[i] ^ env.envelopeFieldStreamByte(salt, i);
     const oldGlyphs = env.encodeEnvelopeHeader(bytes, headerAlphabet);
     if (env.decodeEnvelopeHeader(oldGlyphs, headerAlphabet) !== null) {
-      throw new Error('v7 (0x07) header not rejected');
+      throw new Error('v8 (0x08) header not rejected');
     }
   });
 
@@ -838,7 +837,7 @@ async function main() {
   // contaminants are cleaned, and in-alphabet characters are NEVER touched (fail-closed stays).
   const FMT = { ZWSP: '\u200B', ZWNJ: '\u200C', SHY: '\u00AD', WJ: '\u2060', BOM: '\uFEFF', LRE: '\u202A', LRI: '\u202D', PDF: '\u200E' };
   const { cipherText: sanCipher } = await pipelineEncrypt({
-    password: 'pw-sanitize', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+    password: 'pw-sanitize', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
     salt: fromHex('0a0b0c0d0e0f00010203040506070809'), iv: fromHex('00112233445566778899AABB'),
     filename: 'san.txt', text: 'sanitize me',
   });
@@ -923,7 +922,7 @@ async function main() {
     // behavior, unrelated to gates), so the BOM sits mid-text here.
     const text = 'x' + FMT.BOM + FMT.ZWSP + '  spaced  \n' + FMT.WJ;
     const { cipherText } = await pipelineEncrypt({
-      password: 'pw-sym', algorithm: 'AES-256-GCM', iterations: 100000, baseN: 1024, versionKey: 'Emoji-v12.0',
+      password: 'pw-sym', algorithm: 'AES-256-GCM', iterations: 500000, baseN: 1024, versionKey: 'Emoji-v12.0',
       salt: fromHex('11223344556677889900AABBCCDDEEFF'), iv: fromHex('0102030405060708090A0B0C'),
       filename: 'sym.txt', text,
     });
