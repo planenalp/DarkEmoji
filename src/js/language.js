@@ -314,7 +314,7 @@ const translations = {
         outputPlaceholderEncrypt: '出力 Emoji',
         outputPlaceholderDecrypt: 'テキストまたは元のファイルを出力',
         downloadText: 'ダウンロード',
-        aboutLinkText: 'About',
+        aboutLinkText: '概要',
         githubLinkText: 'GitHub',
         alertNoInput: 'テキストまたはファイルが入力されていません。',
         alertNoContentToDownload: 'ダウンロードする内容がありません。',
