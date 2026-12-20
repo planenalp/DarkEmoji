@@ -5,7 +5,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <!-- CSP: this page is fully self-contained (inline scripts/styles + data icon).
              Both inline scripts are allowed by their sha256 hashes — recompute them if either changes. -->
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-tYuNplZ5ZTRw7EFOuAltRs1gT3Ln6qMzdWgz4qLeHJQ=' 'sha256-McoFVuZJCmC19fuIyepecMZjgT7+TazQ3iqajJIcIjk='; style-src 'unsafe-inline'; img-src data:; base-uri 'self'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-tYuNplZ5ZTRw7EFOuAltRs1gT3Ln6qMzdWgz4qLeHJQ=' 'sha256-lxAPR1mrYj73C6kLFkP/Xrhvt7dVMm4oaj4OGYgvCdk='; style-src 'unsafe-inline'; img-src data:; base-uri 'self'">
         <meta name="color-scheme" content="light dark">
         <meta name="theme-color" content="#000000">
         <title>404</title>
@@ -274,6 +274,17 @@
 
             // Clicking anywhere outside the logo toggles the theme
             const logoLink = document.getElementById('logoLink');
+            // Home target: "/" is the site root over http(s), so the address bar keeps
+            // showing darkemoji.com/ instead of the physical file name
+            // darkemoji.com/index.html (both serve the very same index.html). It is also
+            // the only correct value here: this page is served for every unknown path
+            // (darkemoji.com/anything), where a relative "index.html" would resolve to
+            // /anything/index.html and land back on the 404 page. Under file:// (double
+            // clicking the downloaded zip) "/" points at the filesystem root, so
+            // index.html has to stay there.
+            if (location.protocol === 'http:' || location.protocol === 'https:') {
+                logoLink.setAttribute('href', '/');
+            }
             document.addEventListener('click', function(e) {
                 // Toggle only when the click target is outside logoLink and its children
                 if (!logoLink.contains(e.target)) {

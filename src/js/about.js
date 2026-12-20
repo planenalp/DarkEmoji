@@ -452,7 +452,15 @@
         // Translated: release the i18n-boot gate set in the page <head>.
         document.documentElement.classList.remove('i18n-boot');
         const title = document.getElementById('aboutTitle');
-        const goHome = () => { location.href = 'index.html'; };
+        // Home target: "/" is the site root over http(s), so the address bar keeps
+        // showing darkemoji.com/ instead of the physical file name
+        // darkemoji.com/index.html (both serve the very same index.html).
+        // Under file:// (opening the downloaded zip by double-click) "/" would point
+        // at the filesystem root, so index.html has to stay there.
+        const homeHref = (location.protocol === 'http:' || location.protocol === 'https:') ? '/' : 'index.html';
+        const goHome = () => { location.href = homeHref; };
+        const backBtn = document.getElementById('backBtn');
+        if (backBtn) backBtn.setAttribute('href', homeHref);
         title.addEventListener('click', goHome);
         title.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goHome(); }
