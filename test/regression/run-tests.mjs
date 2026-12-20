@@ -725,7 +725,9 @@ async function main() {
     // custom combo collapse onto Standard. Drive the REAL extractor across representative tiers.
     const cases = [
       { id: 'Standard',       algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'PBKDF2' },
-      { id: 'Custom-default', algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-100k', baseKey: 'Base64',   versionKey: 'Emoji-v4.0',  kdfKey: 'PBKDF2' },
+      { id: 'Custom-default', algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base64',   versionKey: 'Emoji-v4.0',  kdfKey: 'PBKDF2' },
+      { id: 'Legacy-100k',    algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-100k', baseKey: 'Base64',   versionKey: 'Emoji-v4.0',  kdfKey: 'PBKDF2' },
+      { id: 'PBKDF2-100M',    algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-100M', baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'PBKDF2' },
       { id: 'Maximum',        algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'Argon2id-2048' },
       { id: 'Argon-std-like', algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base1024', versionKey: 'Emoji-v12.0', kdfKey: 'Argon2id-256' },
       { id: 'Argon-custom',   algorithmKey: 'AES-256-GCM',      iterationKey: 'Iterations-1M',   baseKey: 'Base512',  versionKey: 'Emoji-v11.0', kdfKey: 'Argon2id-256' },

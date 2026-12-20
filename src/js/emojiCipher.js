@@ -6,13 +6,18 @@ const optionAlgorithmSelectionMap = {
   'ChaCha20-Poly1305': 'ChaCha20-Poly1305'
 };
 
+// Order matters: the array index is what the v8 header stores (iterationIndex),
+// so existing entries must never be removed or reordered. 100k stays as the
+// hidden legacy slot 0 (no longer offered in the UI) so existing ciphertexts
+// still decrypt; new tiers are appended at the end only.
 const optionIterationsCountMap = {
   'Iterations-100k': 100000,
   'Iterations-500k': 500000,
   'Iterations-1M': 1000000,
   'Iterations-5M': 5000000,
   'Iterations-10M': 10000000,
-  'Iterations-50M': 50000000
+  'Iterations-50M': 50000000,
+  'Iterations-100M': 100000000
 };
 
 const optionBaseValueMap = {
@@ -730,7 +735,7 @@ async function deriveKeyMaterial(password, kdfSalt, params, onProgress) {
  * Sets up the initial parameters required for encryption based on user selections.
  * @param {object} options - User selected options.
  * @param {string} options.selectedAlgorithm - e.g., 'AES-256-GCM'
- * @param {string} options.selectedIterations - e.g., 'Iterations-100k'
+ * @param {string} options.selectedIterations - e.g., 'Iterations-1M'
  * @param {string} options.selectedBase - e.g., 'Base64'
  * @param {string} options.selectedKdf - 'PBKDF2' | 'Argon2id' (default PBKDF2)
  * @param {string} options.selectedEmojiVersion - e.g., 'Emoji-v13.1'
@@ -1378,7 +1383,7 @@ async function encrypt(input, password, options, onProgress = () => {}) {
     // monotonically increasing. v6.2 remap (user-observed, 100MB photo / 1GB video): every stage
     // before the streaming body (setup / KDF / hkdf) finishes within ~1s for any file size, so
     // the pre-stream band is compressed 28% -> 7% and the linear byte-driven body owns 93%.
-    // Exception kept: with max KDF parameters (PBKDF2 50M / Argon2 2048MB) the key-derivation band
+    // Exception kept: with max KDF parameters (PBKDF2 50M/100M / Argon2 2048MB) the key-derivation band
     // (3..6%) absorbs the extra wall time, exactly as the high-parameter case is meant to feel.
     let overallProgress = 0;
     const STAGE_WEIGHTS = [

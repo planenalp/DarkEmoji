@@ -9,7 +9,7 @@ The full technical walkthrough lives on the in-site **About** page (6 languages)
 ## Features
 
 - **Two ciphers, both authenticated (AEAD)**: AES-256-GCM (default) or ChaCha20-Poly1305. A tampered ciphertext or a wrong password fails loudly instead of silently returning garbage.
-- **Key derivation you can choose**: PBKDF2 (100k – 50M iterations, default 1M) or Argon2id (64 – 2048 MB memory, default 64 MB) for strong GPU/offline-cracking resistance.
+- **Key derivation you can choose**: PBKDF2 (500k – 100M iterations, default 1M) or Argon2id (64 – 2048 MB memory, default 64 MB) for strong GPU/offline-cracking resistance.
 - **Text and files**: paste text or drop a file, get emoji back; drop the emoji string back to restore the original. The 30-byte header embeds every parameter, so ciphertexts decrypt regardless of which options were used.
 - **Efficient emoji encoding**: choose an emoji Unicode version and output base; the tool auto-locks each version to its size-optimal base (roughly 3–4× the original size).
 - **Fully client-side**: all crypto runs locally in Web Workers. Nothing is sent anywhere — the site works even as a static page on GitHub Pages.
@@ -28,7 +28,7 @@ Encryption and decryption happen entirely in your browser. There is no account, 
 
 ## Browser support
 
-Any modern evergreen browser (Chrome / Edge / Firefox / Safari). Argon2id with 1024/2048 MB is best used on desktop-class machines; mobile OSes may reclaim that much memory mid-run. On the three heaviest KDF tiers (Argon2id 1024/2048 MB and PBKDF2 50M) the page skips the live preview and background timing calibration and shows an estimated size and time with a memory or time warning; clicking Encrypt or Decrypt still runs the real job.
+Any modern evergreen browser (Chrome / Edge / Firefox / Safari). Argon2id with 1024/2048 MB is best used on desktop-class machines; mobile OSes may reclaim that much memory mid-run. On the four heaviest KDF tiers (Argon2id 1024/2048 MB and PBKDF2 50M/100M) the page skips the live preview and background timing calibration and shows an estimated size and time with a memory or time warning; clicking Encrypt or Decrypt still runs the real job.
 
 ## License
 
@@ -49,7 +49,7 @@ Copyright © 2025–2026 planenalp. Released under the [MIT License](LICENSE); t
 ## 功能特性
 
 - **两种认证加密（AEAD）算法**：AES-256-GCM（默认）或 ChaCha20-Poly1305。密文被篡改或密码错误时解密会明确失败，不会悄悄返回错误数据。
-- **密钥派生可选**：PBKDF2（10 万 – 5000 万次迭代，默认 100 万）或 Argon2id（64 – 2048 MB 内存，默认 64 MB），后者能大幅提高 GPU / 离线爆破成本。
+- **密钥派生可选**：PBKDF2（50 万 – 1 亿次迭代，默认 100 万）或 Argon2id（64 – 2048 MB 内存，默认 64 MB），后者能大幅提高 GPU / 离线爆破成本。
 - **文本与文件皆可**：粘贴文本或拖入文件即可得到 Emoji 密文，把密文原样贴回即可还原。30 字节头部内嵌全部参数，解密时自动识别，与当前选项无关。
 - **高效的 Emoji 编码**：可选 Emoji Unicode 版本与输出 Base，工具会自动锁定每个版本体积最优的 Base 组合（密文约为原文的 3–4 倍）。
 - **完全本地计算**：全部加解密在浏览器内的 Web Worker 中完成，数据不经过任何服务器，静态托管（GitHub Pages）即可运行。
@@ -68,7 +68,7 @@ Copyright © 2025–2026 planenalp. Released under the [MIT License](LICENSE); t
 
 ## 浏览器支持
 
-各大现代浏览器（Chrome / Edge / Firefox / Safari）均可使用。Argon2id 选 1024/2048 MB 档位时建议在桌面设备使用，移动端系统可能在运行中回收该量级内存。在最重的三个 KDF 档位（Argon2id 1024/2048 MB 与 PBKDF2 50M）下，页面不做实时预览与后台耗时校准，改为显示估算的体积/耗时并附内存或耗时提示；点击加密/解密时照常执行。
+各大现代浏览器（Chrome / Edge / Firefox / Safari）均可使用。Argon2id 选 1024/2048 MB 档位时建议在桌面设备使用，移动端系统可能在运行中回收该量级内存。在最重的四个 KDF 档位（Argon2id 1024/2048 MB 与 PBKDF2 50M/100M）下，页面不做实时预览与后台耗时校准，改为显示估算的体积/耗时并附内存或耗时提示；点击加密/解密时照常执行。
 
 ## 开源协议
 

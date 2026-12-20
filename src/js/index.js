@@ -103,8 +103,8 @@ const OPTIMAL_EMOJI_FOR_BASE = {
 // ======== Presets: the three top buttons Standard / Max / Custom ========
 const PRESET_STANDARD = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base1024', emoji: 'Emoji-v12.0' };
 const PRESET_MAX = { encrypt: 'AES-256-GCM', kdf: 'Argon2id', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-2048', encode: 'Base1024', emoji: 'Emoji-v12.0' };
-// Custom's first-click defaults: AES + PBKDF2 100k + Base64 + Emoji v4.0; afterwards the last custom selection is remembered
-const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-100k', argon2Mem: 'Argon2id-64', encode: 'Base64', emoji: 'Emoji-v4.0' };
+// Custom's first-click defaults: AES + PBKDF2 1M + Base64 + Emoji v4.0; afterwards the last custom selection is remembered
+const CUSTOM_DEFAULT_STATE = { encrypt: 'AES-256-GCM', kdf: 'PBKDF2', iterations: 'Iterations-1M', argon2Mem: 'Argon2id-64', encode: 'Base64', emoji: 'Emoji-v4.0' };
 let activePreset = 'standard'; // 'standard' | 'max' | 'custom'
 let customSnapshot = null;
 
@@ -776,15 +776,16 @@ function currentKdfConfigKey() {
     return `PBKDF2|${getSelectedOptionValue('iterations')}`;
 }
 // High-cost KDF tiers: Argon2id 1024/2048 MiB (1-2 GiB of memory for a single derivation;
-// low-memory devices may fail or crash) and PBKDF2 50M iterations (several seconds per
-// derivation). On these tiers the live preview and the background calibration never run a
-// real KDF: the Output box shows the arithmetic size/time prediction only, with the tier
-// warning appended. One uniform rule on every device (no device detection).
+// low-memory devices may fail or crash) and PBKDF2 50M/100M iterations (several to ~a dozen
+// seconds per derivation). On these tiers the live preview and the background calibration
+// never run a real KDF: the Output box shows the arithmetic size/time prediction only, with
+// the tier warning appended. One uniform rule on every device (no device detection).
 // Keys match currentKdfConfigKey(); the decrypt side composes 'PBKDF2|' + header.iterationKey.
 const HIGH_COST_KDF_TIERS = {
     'Argon2id-1024': 'argon-1g',
     'Argon2id-2048': 'argon-2g',
     'PBKDF2|Iterations-50M': 'pbkdf2-50m',
+    'PBKDF2|Iterations-100M': 'pbkdf2-100m',
 };
 function highCostKdfTier(kdfKey) {
     return HIGH_COST_KDF_TIERS[kdfKey] || null;
@@ -793,11 +794,11 @@ function currentHighCostKdfTier() {
     return highCostKdfTier(currentKdfConfigKey());
 }
 // Factual warning copy appended to predictions: both Argon2id tiers share one key ({0} = the
-// memory size in GB), PBKDF2 50M has its own.
+// memory size in GB), PBKDF2 50M/100M share the slow-derivation warning.
 function highCostKdfWarning(tier) {
     if (tier === 'argon-1g') return window.getTranslation('predArgonMemWarn', '1');
     if (tier === 'argon-2g') return window.getTranslation('predArgonMemWarn', '2');
-    if (tier === 'pbkdf2-50m') return window.getTranslation('predPbkdf2SlowWarn');
+    if (tier === 'pbkdf2-50m' || tier === 'pbkdf2-100m') return window.getTranslation('predPbkdf2SlowWarn');
     return '';
 }
 function fixedCostEstimateMs(key) {
@@ -1102,7 +1103,7 @@ async function updateDecryptTimePrediction() {
     if (!header || !(header.bodyLength > 0)) return;
 
     const kdfKey = header.kdfKey;                              // 'Argon2id-256' | 'PBKDF2'
-    // Same tier key shape as the encrypt side ('PBKDF2|Iterations-50M'): the fixed-cost
+    // Same tier key shape as the encrypt side ('PBKDF2|Iterations-50M' / 'PBKDF2|Iterations-100M'): the fixed-cost
     // arithmetic and the high-cost tier lookup both key off it (PBKDF2 iterations live in
     // header.iterationKey, not in header.kdfKey).
     const tierKey = kdfKey === 'PBKDF2' ? `PBKDF2|${header.iterationKey}` : kdfKey;
@@ -1205,7 +1206,7 @@ function scheduleLiveEmojiPreview() {
         return;
     }
     // Debounce 100ms to coalesce keystrokes. 0 works too (no queue when busy), but every keypress triggers a full encrypt;
-    // ~30-60ms at 100k iterations and tens of seconds at 50M — pure waste that also occupies the worker.
+    // ~0.1s at 1M iterations and tens of seconds at 50M/100M — pure waste that also occupies the worker.
     __livePreviewTimer = setTimeout(() => {
         __livePreviewPromise = runLiveEmojiPreview(__livePreviewToken).catch(() => {});
     }, 100);
@@ -5599,7 +5600,7 @@ function getSelectedOptionValue(optionType) {
         case 'kdf':
             return currentKdf === 'Argon2id' ? (currentArgon2Mem || 'Argon2id-64') : 'PBKDF2';
         case 'iterations':
-            return currentIterations || 'Iterations-100k';
+            return currentIterations || 'Iterations-1M';
         case 'base':
             return currentEncode || 'Base64';
         case 'emojiVersion':
